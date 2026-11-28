@@ -80,7 +80,7 @@ def main() -> int:
                 frame = args.out_dir / f"_mode_{i}.png"
                 win.grab().save(str(frame))
                 frames.append(Image.open(frame).convert("P",
-                                                        palette=Image.ADAPTIVE))
+                                                        palette=Image.Palette.ADAPTIVE))
             if frames:
                 gif = args.out_dir / "board_modes.gif"
                 frames[0].save(gif, save_all=True, append_images=frames[1:],

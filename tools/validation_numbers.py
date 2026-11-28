@@ -10,6 +10,8 @@ tests/test_acpdn_engine.py); this script only reports the figures.
 """
 from __future__ import annotations
 
+from typing import Any
+
 import math
 import sys
 from pathlib import Path
@@ -201,7 +203,7 @@ def sandbox():
     from fypa.altium.loader import load_project, solve_problem_adaptive
 
     loaded = load_project(prj)
-    solution = solve_problem_adaptive(loaded, M.Mesher.Config())[0]
+    solution: Any = solve_problem_adaptive(loaded, M.Mesher.Config())[0]
     drops, cond = {}, {}
     for layer, ls in zip(solution.problem.layers, solution.layer_solutions):
         if "|" not in layer.name:
