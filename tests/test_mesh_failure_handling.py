@@ -407,7 +407,7 @@ def test_schedule_cli_altium_import_skips_unset_mesh(monkeypatch, tmp_path):
 
     monkeypatch.setattr(
         project_open, "_open_altium_project_at",
-        lambda win, prj, pcb, *, clean=False, force_solve=False: opened.update(
+        lambda win, prj, pcb, *, clean=False, force_solve=False, ask_board_only=True: opened.update(
             {"prj": prj, "pcb": pcb, "clean": clean,
              "force_solve": force_solve},
         ),
@@ -573,7 +573,7 @@ def test_cli_mesh_overrides_resync_the_settings_widgets(monkeypatch, tmp_path):
     opened: dict = {}
     monkeypatch.setattr(
         project_open, "_open_altium_project_at",
-        lambda win, prj, pcb, *, clean=False, force_solve=False:
+        lambda win, prj, pcb, *, clean=False, force_solve=False, ask_board_only=True:
             opened.update({"force_solve": force_solve}),
     )
     pcb = tmp_path / "Main.PcbDoc"

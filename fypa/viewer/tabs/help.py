@@ -165,6 +165,17 @@ no one set of properties applies across roles.</p>
     from the design as read; click the chip, or <b>File &gt; Reload
     Design</b> (<kbd>Ctrl+R</kbd>), to read the project again and solve
     with the same setup. Altium and KiCad designs only.</li>
+  <li><b>Board only</b> - <i>File &gt; Import Altium Design</i> also takes a
+    lone <code>.PcbDoc</code> for when you don't have the project. It has no
+    schematic, so schematic <code>PDN_*</code> parameters, assembly variants
+    and schematic part values are not read; FYPA offers the board's
+    <code>.PrjPcb</code> when it finds one, and warns otherwise (turn the
+    warning back on in Settings &gt; General options). Use the
+    <code>.PrjPcb</code> whenever you have it. A KiCad board with no
+    <code>.kicad_sch</code> of the same name beside it gets a shorter
+    warning under the same setting: most of what FYPA needs is on the
+    board, but schematic-only fields, DNP marks and power symbols are not
+    read.</li>
   <li><b>Mode</b> - Voltage / Voltage Drop / Current Density /
     Power Density. Voltage Drop measures each rail from its own source
     (0 V there, negative toward the loads), so several rails shown

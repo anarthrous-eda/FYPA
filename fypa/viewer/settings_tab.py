@@ -32,6 +32,7 @@ from fypa.viewer.prefs import (
     load_markers_always_on_top,
     load_mesh_max_workers,
     load_minres_budget_s,
+    load_show_board_only_warning,
     load_show_bridge_notice,
     load_show_setup_chooser,
     load_solve_in_subprocess,
@@ -42,6 +43,7 @@ from fypa.viewer.prefs import (
     save_markers_always_on_top,
     save_mesh_max_workers,
     save_minres_budget_s,
+    save_show_board_only_warning,
     save_show_bridge_notice,
     save_show_setup_chooser,
     save_solve_in_subprocess,
@@ -403,6 +405,21 @@ class _SettingsTabMixin:
         self._settings_setup_chooser_check.toggled.connect(
             lambda checked: save_show_setup_chooser(bool(checked)))
         gen_layout.addWidget(self._settings_setup_chooser_check)
+
+        self._settings_board_only_check = QCheckBox(
+            "Warn when importing a board without its schematic")
+        self._settings_board_only_check.setChecked(load_show_board_only_warning())
+        self._settings_board_only_check.setToolTip(
+            "When checked, FYPA first explains what is left out when it "
+            "imports a board without its schematic: an Altium .PcbDoc it "
+            "finds no .PrjPcb for (schematic PDN parameters, assembly "
+            "variants), or a KiCad board with no .kicad_sch beside it. When "
+            "FYPA does find an Altium board's .PrjPcb it always offers it, "
+            "whatever this is set to. Persists across launches."
+        )
+        self._settings_board_only_check.toggled.connect(
+            lambda checked: save_show_board_only_warning(bool(checked)))
+        gen_layout.addWidget(self._settings_board_only_check)
 
         # No-current via opacity - fade level (3D) of via-barrel sections that
         # carry no current on the selected rail. Persisted immediately and

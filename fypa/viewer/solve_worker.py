@@ -1032,8 +1032,10 @@ class _SolveWorker(QThread):
                 # cache above re-extracts only the half that changed. A clean
                 # load re-extracts both but refreshes them.
                 _extract_cache_dir = None
+                from fypa.design_source import is_board_only_path
                 if (pcbdoc_resolved is not None
-                        and self._prjpcb_path.suffix.lower() == ".prjpcb"):
+                        and (self._prjpcb_path.suffix.lower() == ".prjpcb"
+                             or is_board_only_path(self._prjpcb_path))):
                     from fypa.cli import _project_cache_dir
                     _extract_cache_dir = _project_cache_dir(
                         self._prjpcb_path, pcbdoc_resolved)
@@ -1796,8 +1798,12 @@ def _choose_pcbdoc(parent: QWidget | None, prjpcb_path: Path,
     user can pick. ``default``, when supplied and present in the list, is
     pre-selected (handy for re-runs of a previously-chosen board).
 
-    A KiCad project has exactly one board, the ``.kicad_pcb`` itself.
+    A KiCad project has exactly one board, the ``.kicad_pcb`` itself, and so
+    does an Altium ``.PcbDoc`` imported without its project.
     """
+    from fypa.design_source import is_board_only_path
+    if is_board_only_path(prjpcb_path):
+        return True, prjpcb_path
     from fypa.kicad import is_kicad_path
     if is_kicad_path(prjpcb_path):
         try:

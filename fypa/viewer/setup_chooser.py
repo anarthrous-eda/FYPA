@@ -90,6 +90,14 @@ _NO_SCHEMATIC_REASON = {
     ROUTE_MANUAL: "Needs a schematic netlist, which Gerber files don't carry.",
 }
 
+# A PcbDoc imported without its project has parts and nets but no schematic:
+# only the route that edits the schematic is out.
+_BOARD_ONLY_REASON = ("Needs the Altium project - this board was imported "
+                      "without its .PrjPcb. Import the project to use it.")
+_FYPA_STORE_NOTE_BOARD_ONLY = (
+    "Saved beside the board (.board-only.fypa-setup.json) and restored when "
+    "it is imported again without its project; changed parts are flagged.")
+
 
 class SetupChooserDialog(QDialog):
     """Four-card chooser. After ``exec()``, :attr:`route` is the picked
@@ -97,10 +105,13 @@ class SetupChooserDialog(QDialog):
     and :meth:`dont_show_again` says whether the box was ticked."""
 
     def __init__(self, parent=None, *, has_schematic: bool = True,
-                 on_load: bool = True, tool: str = "Altium") -> None:
+                 on_load: bool = True, tool: str = "Altium",
+                 board_only: bool = False) -> None:
         super().__init__(parent)
         # "Altium" or "KiCad": names the schematic route and words its how-to.
         self._tool = tool
+        # An Altium PcbDoc imported without its project.
+        self._board_only = bool(board_only)
         self.setWindowTitle("Set up sources and sinks")
         self.route: str | None = None
         self._has_schematic = bool(has_schematic)
@@ -182,6 +193,14 @@ class SetupChooserDialog(QDialog):
         reason = None if self._has_schematic else _NO_SCHEMATIC_REASON.get(route)
         if route == ROUTE_ALTIUM and self._has_schematic:
             title = f"Define in {self._tool}"
+        if self._board_only and self._has_schematic:
+            if route == ROUTE_ALTIUM:
+                reason = _BOARD_ONLY_REASON
+                badge = ""
+            elif route == ROUTE_BOARD:
+                badge = "Recommended for this design"
+            if store == _FYPA_STORE_NOTE:
+                store = _FYPA_STORE_NOTE_BOARD_ONLY
         # Without a schematic the board is the only route, so it is *the*
         # recommendation rather than one of two.
         if not self._has_schematic:
@@ -382,10 +401,11 @@ def open_setup_chooser(window, *, on_load: bool = False) -> None:
     offers "Don't show this again" and honours the saved preference."""
     from fypa.viewer.prefs import save_show_setup_chooser
 
-    from fypa.design_source import tool_name
+    from fypa.design_source import is_board_only, tool_name
+    meta = getattr(window, "metadata", None)
     dlg = SetupChooserDialog(window, has_schematic=_has_schematic(window),
-                             on_load=on_load,
-                             tool=tool_name(getattr(window, "metadata", None)))
+                             on_load=on_load, tool=tool_name(meta),
+                             board_only=is_board_only(meta))
     dlg.exec()
     if dlg.dont_show_again():
         save_show_setup_chooser(False)

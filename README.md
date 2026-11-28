@@ -457,6 +457,11 @@ python FYPA.py report      out.pkl report.pdf         # design report (.html or 
 python FYPA.py gerber-gui  path\to\gerber_folder      # import a board from Gerber + Excellon files
 ```
 
+A lone Altium `.PcbDoc` is accepted in place of the `.PrjPcb` when you
+don't have the project (board only: no schematic `PDN_*` parameters or
+assembly variants - FYPA logs what is missing and names the project if it
+finds one beside the board). Use the `.PrjPcb` whenever you have it.
+
 ### KiCad designs (beta)
 
 Every command that takes a `.PrjPcb` also takes a KiCad `.kicad_pro` or

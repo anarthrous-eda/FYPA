@@ -87,6 +87,13 @@ _BRIDGE_NOTICE_QS_KEY = "ui/show_bridge_notice"
 _SETUP_CHOOSER_QS_KEY = "ui/show_setup_chooser"
 
 
+# Whether importing a board without its schematic warns about what that
+# leaves out: an Altium .PcbDoc with no .PrjPcb found for it, or a KiCad board
+# with no .kicad_sch beside it. On by default. The prompt offering the
+# Altium project FYPA found beside a board is always shown.
+_BOARD_ONLY_WARNING_QS_KEY = "ui/show_board_only_warning"
+
+
 
 
 def _recent_settings():
@@ -376,10 +383,17 @@ def recent_project_label(entry: dict) -> str:
         parent = p.parent.name
         label = f"{p.name} - {parent}" if parent else p.name
         pcbdoc = entry.get("pcbdoc_path")
+        from fypa.design_source import is_board_only_path
         from fypa.kicad import is_kicad_path
         if is_kicad_path(p):
             # One board per KiCad project, and it is the path itself.
+            from fypa.design_source import is_kicad_without_schematic
+            if is_kicad_without_schematic(p) and p.exists():
+                return f"{label} [KiCad, no schematic]"
             return f"{label} [KiCad]"
+        if is_board_only_path(p):
+            # A PcbDoc imported without its .PrjPcb: the path is the board.
+            return f"{label} [board only]"
         if pcbdoc:
             label += f" [{Path(pcbdoc).name}]"
         return label
@@ -394,6 +408,11 @@ def recent_project_tooltip(entry: dict) -> str:
         return entry["path"]
     if kind == "altium":
         parts = [entry["prjpcb_path"]]
+        from fypa.design_source import is_board_only_path
+        if is_board_only_path(entry["prjpcb_path"]):
+            parts.append("Board only - imported without its .PrjPcb, so no "
+                         "schematic PDN parameters or variants.")
+            return "\n".join(parts)
         pcbdoc = entry.get("pcbdoc_path")
         if pcbdoc:
             parts.append(pcbdoc)
@@ -601,6 +620,39 @@ def save_show_bridge_notice(enabled: bool) -> None:
     except Exception as e:
         logging.getLogger(__name__).debug(
             "Could not persist bridge-notice preference (%s); ignoring.", e,
+        )
+
+
+def load_show_board_only_warning() -> bool:
+    """Read whether a board-only Altium import (a .PcbDoc with no .PrjPcb
+    found for it) shows its warning first. Defaults to ``True``."""
+    try:
+        from PySide6.QtCore import QSettings
+        qs = QSettings(_THEME_QS_ORG, _THEME_QS_APP)
+        val = qs.value(_BOARD_ONLY_WARNING_QS_KEY, True)
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, str):
+            return val.strip().lower() in ("1", "true", "yes", "on")
+        return bool(int(val))
+    except Exception as e:
+        logging.getLogger(__name__).debug(
+            "Could not read board-only-warning preference (%s); using "
+            "default.", e,
+        )
+    return True
+
+
+def save_show_board_only_warning(enabled: bool) -> None:
+    """Persist whether a board-only Altium import shows its warning."""
+    try:
+        from PySide6.QtCore import QSettings
+        qs = QSettings(_THEME_QS_ORG, _THEME_QS_APP)
+        qs.setValue(_BOARD_ONLY_WARNING_QS_KEY, bool(enabled))
+    except Exception as e:
+        logging.getLogger(__name__).debug(
+            "Could not persist board-only-warning preference (%s); ignoring.",
+            e,
         )
 
 

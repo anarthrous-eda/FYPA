@@ -176,8 +176,17 @@ def collect_design_issues(metadata: dict | None, *,
             designators=_find_designators(text, designators),
             nets=found_nets))
 
-    from fypa.design_source import GERBER, KICAD, source_kind
+    from fypa.design_source import (GERBER, KICAD, board_only_summary,
+                                    is_board_only, is_kicad_no_schematic,
+                                    kicad_no_schematic_summary, source_kind)
     kind_now = source_kind(metadata)
+    # Always listed - also once the import warning is switched off - so the
+    # missing schematic stays visible for as long as the design is.
+    if is_board_only(metadata):
+        add(NOTE, "board-only", "Board only (no project)", board_only_summary())
+    if is_kicad_no_schematic(metadata):
+        add(NOTE, "kicad-no-schematic", "No schematic",
+            kicad_no_schematic_summary(str(metadata.get("prjpcb_path") or "")))
     fix_where = {KICAD: "in KiCad", GERBER: "in the design and export the "
                  "Gerbers again"}.get(kind_now, "in Altium")
     if kind_now == KICAD:

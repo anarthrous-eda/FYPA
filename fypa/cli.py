@@ -111,8 +111,10 @@ __version__ = "2.1.0"
 
 # --- argparse setup -----------------------------------------------------------
 
-_PROJECT_ARG_HELP = ("Design to load: an Altium .PrjPcb, or a KiCad .kicad_pcb / "
-                     ".kicad_pro (beta)")
+_PROJECT_ARG_HELP = ("Design to load: an Altium .PrjPcb, an Altium .PcbDoc on its "
+                     "own (board only: no schematic PDN_* parameters or variants "
+                     "- use the .PrjPcb when you have it), or a KiCad .kicad_pcb "
+                     "/ .kicad_pro (beta)")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -804,6 +806,11 @@ def _project_file_fingerprints(prjpcb_path: Path) -> dict[str, tuple[float, int]
     from fypa.kicad import is_kicad_path
     if is_kicad_path(prjpcb_abs):
         return _kicad_input_fingerprints(prjpcb_abs)
+    from fypa.design_source import is_board_only_path
+    if is_board_only_path(prjpcb_abs):
+        # A board imported without its project: the board is the only input.
+        fp = _stat_fingerprint(prjpcb_abs)
+        return {str(prjpcb_abs): fp} if fp is not None else {}
     files: dict[str, tuple[float, int] | None] = {}
     files[str(prjpcb_abs)] = _stat_fingerprint(prjpcb_abs)
     try:
@@ -2131,7 +2138,48 @@ def main(argv: list[str] | None = None) -> int:
     prj = getattr(args, "prjpcb", None)
     if isinstance(prj, Path) and prj.suffix.lower() == ".kicad_pro":
         args.prjpcb = prj.with_suffix(".kicad_pcb")
+    if isinstance(prj, Path):
+        _warn_if_board_only(args)
     return _DISPATCH[args.command](args)
+
+
+def _warn_if_board_only(args: argparse.Namespace) -> None:
+    """A lone .PcbDoc on the command line: say what that leaves out (the GUI
+    asks; the command line never blocks, so it logs) and name the project
+    beside it when there is one. A KiCad board with no .kicad_sch beside it
+    gets its own, shorter warning."""
+    from fypa.design_source import (BOARD_ONLY_MISSING, BOARD_ONLY_STILL_READ,
+                                    KICAD_NO_SCHEMATIC_MISSING,
+                                    KICAD_NO_SCHEMATIC_STILL_READ,
+                                    find_owning_project, is_board_only_path,
+                                    is_kicad_without_schematic,
+                                    kicad_schematic_path)
+    log = logging.getLogger(__name__)
+    if is_kicad_without_schematic(args.prjpcb):
+        sch = kicad_schematic_path(args.prjpcb).name
+        lines = [f"No schematic: {sch} is not beside {args.prjpcb.name}, so "
+                 "the board is read on its own.", "  Not available:"]
+        lines += [f"    - {head}: {body}"
+                  for head, body in KICAD_NO_SCHEMATIC_MISSING]
+        lines.append(f"  {KICAD_NO_SCHEMATIC_STILL_READ}")
+        log.warning("\n".join(lines))
+        return
+    if not is_board_only_path(args.prjpcb):
+        return
+    if getattr(args, "pcbdoc", None):
+        log.warning("--pcbdoc is ignored: %s is the board itself.",
+                    args.prjpcb.name)
+        args.pcbdoc = None
+    owner = find_owning_project(args.prjpcb)
+    lines = [f"Board only: {args.prjpcb.name} is loaded without its .PrjPcb, so "
+             "it has no schematic."]
+    if owner is not None:
+        lines.append(f"  It belongs to {owner} - pass that instead to read the "
+                     "schematic PDN parameters and variants.")
+    lines.append("  Not available:")
+    lines += [f"    - {head}: {body}" for head, body in BOARD_ONLY_MISSING]
+    lines.append(f"  {BOARD_ONLY_STILL_READ}")
+    log.warning("\n".join(lines))
 
 
 if __name__ == "__main__":

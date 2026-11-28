@@ -39,6 +39,8 @@ from fypa.project_file import CopperName, EditorDirective
 log = logging.getLogger(__name__)
 
 SIDECAR_SUFFIX = ".fypa-setup.json"
+# The setup of a board imported without its .PrjPcb (see sidecar_path).
+BOARD_ONLY_SIDECAR_SUFFIX = ".board-only" + SIDECAR_SUFFIX
 # A setup set aside by a clean import (see set_aside_setup).
 BACKUP_SUFFIX = ".bak"
 SCHEMA_VERSION = 1
@@ -64,9 +66,18 @@ _RELATED = "related"
 
 def sidecar_path(prjpcb_path: Path, pcbdoc_path: Path | None) -> Path:
     """``<Board>.fypa-setup.json`` beside the PcbDoc (beside the PrjPcb when
-    the PcbDoc isn't known)."""
+    the PcbDoc isn't known).
+
+    A board imported without its project (the design path is the
+    ``.PcbDoc`` itself) keeps its setup in ``<Board>.board-only.fypa-setup.json``
+    instead, so the two ways of importing the same board never read or
+    overwrite each other's setup. (Its per-user copy is apart already: the
+    cache folder is keyed on the design path.)"""
+    from fypa.design_source import is_board_only_path
     anchor = Path(pcbdoc_path) if pcbdoc_path else Path(prjpcb_path)
-    return anchor.with_name(anchor.stem + SIDECAR_SUFFIX)
+    suffix = (BOARD_ONLY_SIDECAR_SUFFIX if is_board_only_path(prjpcb_path)
+              else SIDECAR_SUFFIX)
+    return anchor.with_name(anchor.stem + suffix)
 
 
 def fallback_path(prjpcb_path: Path, pcbdoc_path: Path | None) -> Path:
@@ -1083,7 +1094,14 @@ def load_setup_file(path: Path) -> SavedSetup | str:
         path = beside
         name = path.name.lower()
     elif name.endswith((".pcbdoc", ".prjpcb")):
-        beside = sidecar_path(path, path if name.endswith(".pcbdoc") else None)
+        if name.endswith(".pcbdoc"):
+            # The setup made with its project, else one made on the board
+            # alone (imported without the .PrjPcb).
+            candidates = [path.with_name(path.stem + SIDECAR_SUFFIX),
+                          path.with_name(path.stem + BOARD_ONLY_SIDECAR_SUFFIX)]
+            beside = next((p for p in candidates if p.is_file()), candidates[0])
+        else:
+            beside = sidecar_path(path, None)
         if not beside.is_file():
             return (f"{path.name} has no saved setup beside it "
                     f"({beside.name}). Set it up in FYPA first, or pick its "

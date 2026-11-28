@@ -52,6 +52,28 @@ The import then behaves like an Altium one: it solves straight away if
 **Settings > General options > Solve automatically on Altium / KiCad
 import** is ticked, and it appears in **Recent** with a **KiCad** tag.
 
+A KiCad project is one folder of same-named files: `Board.kicad_pro`
+(settings - unlike Altium's `.PrjPcb` it doesn't list the other files),
+`Board.kicad_pcb` and `Board.kicad_sch`, the root sheet, which KiCad names
+after the project. FYPA finds the schematic by that name. If
+`Board.kicad_sch` is not beside the board (only the board was sent, say),
+FYPA warns before reading the board on its own. Less is lost than for an
+Altium board without its project, because Update PCB from Schematic copies
+symbol fields onto the footprints and KiCad 10 keeps variants in the
+board. Without the schematic, FYPA cannot read:
+
+- `PDN_*` fields and part values that are only on the symbols,
+- the schematic net names in `PDN_*_NET` fields (see 10.4),
+- Do not populate set only on a symbol,
+- power symbols, which Auto setup uses to recognise rails.
+
+Tick *Don't show this again* to skip the warning. It shares its setting with
+the Altium board-only warning: *Settings > General options > Warn when
+importing a board without its schematic*. The design still carries a **No
+schematic** note in Design issues, Recent tags it **KiCad, no schematic**,
+and the command line logs the same warning. Put the schematic beside the
+board and use **File > Reload Design** to read it.
+
 **File > Reload Design** (`Ctrl+R`) re-reads the KiCad files, and the
 **DESIGN CHANGED** chip on the menu bar appears when you save the board or
 schematic in KiCad after FYPA has read them.

@@ -604,20 +604,13 @@ class _FileMenuMixin:
         QTimer.singleShot(0, lambda: _retire_viewer(self))
 
     def _on_menu_open_project(self, *, clean: bool = False) -> None:
-        """File > Import Altium Design[ (Clean)]  →  pick a .PrjPcb and
-        load it into this viewer. Clean ignores caches; both paths honour
-        the auto-solve preference."""
-        from fypa.viewer.project_open import _open_altium_project_at
-        path_str, _ = QFileDialog.getOpenFileName(
-            self,
-            "Import Altium project (clean)" if clean else "Import Altium project",
-            self._menu_start_dir(),
-            "Altium project (*.PrjPcb);;All files (*)",
-            options=_file_dialog_options(),
-        )
-        if not path_str:
-            return
-        _open_altium_project_at(self, Path(path_str), None, clean=clean)
+        """File > Import Altium Design[ (Clean)]  →  pick a .PrjPcb (or a
+        lone .PcbDoc, board only) and load it into this viewer. Clean
+        ignores caches; both paths honour the auto-solve preference."""
+        from fypa.viewer.project_open import _open_altium_project_at, pick_altium_design
+        path = pick_altium_design(self, self._menu_start_dir(), clean=clean)
+        if path is not None:
+            _open_altium_project_at(self, path, None, clean=clean)
 
     def _on_menu_open_kicad(self, *, clean: bool = False) -> None:
         """File > Import KiCad Design (beta)[, Clean]: pick a .kicad_pro or

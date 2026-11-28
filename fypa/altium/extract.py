@@ -2125,16 +2125,26 @@ def extract_project(prjpcb_path: str | Path,
     :func:`fypa.kicad.extract.extract_kicad_project` instead (one board per
     project, so ``pcbdoc_selector`` is ignored; the read is fast enough that
     it is not cached).
+
+    A ``.PcbDoc`` path is an Altium board imported without its project
+    (:func:`fypa.design_source.is_board_only_path`): only the board is read
+    (``pcbdoc_selector`` is ignored) and the schematic fields are empty.
     """
+    from fypa.design_source import is_board_only_path
     from fypa.kicad import is_kicad_path
     if is_kicad_path(prjpcb_path):
         from fypa.kicad.extract import extract_kicad_project
         return extract_kicad_project(prjpcb_path)
     prjpcb_path = Path(prjpcb_path)
+    board_only = is_board_only_path(prjpcb_path)
     if not prjpcb_path.exists():
-        raise FileNotFoundError(f"PrjPcb not found: {prjpcb_path}")
+        raise FileNotFoundError(
+            f"{'PcbDoc' if board_only else 'PrjPcb'} not found: {prjpcb_path}")
 
-    log.info("Loading Altium project: %s", prjpcb_path)
+    if board_only:
+        log.info("Loading Altium board without its project: %s", prjpcb_path)
+    else:
+        log.info("Loading Altium project: %s", prjpcb_path)
     # Drop annotation memoization from any previous project so a reload of the
     # same path cannot reuse stale child-sheet / resolver state.
     from fypa.altium.annotations import clear_annotation_caches
@@ -2161,11 +2171,18 @@ def _extract_project(prjpcb_path: Path, pcbdoc_selector, cache_dir,
         return design
 
     cache_dir = Path(cache_dir) if cache_dir is not None else None
+    # A .PcbDoc imported on its own (fypa.design_source.is_board_only_path):
+    # the board half only, and an empty schematic half.
+    from fypa.design_source import is_board_only_path
+    board_only = is_board_only_path(prjpcb_path)
 
     # --- board half ----------------------------------------------------------
-    target = _target_pcbdoc_path_from_project(prjpcb_path, pcbdoc_selector)
-    if target is None:
-        target = _target_pcbdoc_path(get_design(), pcbdoc_selector)
+    if board_only:
+        target = prjpcb_path.resolve()
+    else:
+        target = _target_pcbdoc_path_from_project(prjpcb_path, pcbdoc_selector)
+        if target is None:
+            target = _target_pcbdoc_path(get_design(), pcbdoc_selector)
     pcb_fields = None
     pcb_fp = pcb_extract_fingerprint(target) if (
         cache_dir is not None and target is not None) else None
@@ -2190,6 +2207,13 @@ def _extract_project(prjpcb_path: Path, pcbdoc_selector, cache_dir,
                                  pcb_fields, "PCB extract")
 
     # --- schematic half ------------------------------------------------------
+    if board_only:
+        return ExtractedProject(
+            prjpcb_path=prjpcb_path,
+            sheet_netlists={},
+            **{**BOARD_ONLY_SCH_FIELDS, "schdoc_paths": {}},
+            **pcb_fields,
+        )
     sch_fields = None
     sch_path = cache_dir / SCH_EXTRACT_CACHE_NAME if cache_dir is not None else None
     if read_cache and sch_path is not None:
@@ -2206,6 +2230,16 @@ def _extract_project(prjpcb_path: Path, pcbdoc_selector, cache_dir,
         **sch_fields,
         **pcb_fields,
     )
+
+
+# The schematic half of a board imported without its project: nothing.
+BOARD_ONLY_SCH_FIELDS: dict[str, Any] = {
+    "sch_components": (),
+    "sch_sheet_symbols": (),
+    "compiled_netlist": None,
+    "schdoc_paths": {},
+    "physical_sheet_names": (),
+}
 
 
 def _extract_sch_fields(design, prjpcb_path: Path) -> dict[str, Any]:

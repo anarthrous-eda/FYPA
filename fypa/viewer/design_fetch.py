@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QProgressDialog,
 )
 
+from fypa.design_source import ALTIUM_DESIGN_FILTER
 from fypa.viewer.theme import _file_dialog_options
 
 log = logging.getLogger(__name__)
@@ -88,7 +89,7 @@ class _DesignFetchMixin:
             self, f"Locate the {tool} project", start,
             ("KiCad project or board (*.kicad_pro *.kicad_pcb);;"
              "Altium project (*.PrjPcb);;All files (*)") if kicad else
-            ("Altium project (*.PrjPcb);;"
+            (f"{ALTIUM_DESIGN_FILTER};;"
              "KiCad project or board (*.kicad_pro *.kicad_pcb);;All files (*)"),
             options=_file_dialog_options())
         if not path_str:
@@ -99,7 +100,8 @@ class _DesignFetchMixin:
         # Keep the same board in a multi-PCB project when it's beside it
         # (a KiCad project has one board, the file just picked).
         new_pcb = None
-        if new_prj.suffix.lower() == ".kicad_pcb":
+        from fypa.design_source import is_board_only_path
+        if new_prj.suffix.lower() == ".kicad_pcb" or is_board_only_path(new_prj):
             new_pcb = new_prj
         elif pcb is not None and (new_prj.parent / pcb.name).is_file():
             new_pcb = new_prj.parent / pcb.name
@@ -133,8 +135,11 @@ class _DesignFetchMixin:
                 if loaded is None:
                     from fypa.altium.loader import load_project
 
+                    from fypa.design_source import is_board_only_path
                     cache_dir = (_project_cache_dir(prj, pcb)
-                                 if pcb is not None and prj.suffix.lower() == ".prjpcb"
+                                 if pcb is not None and (
+                                     prj.suffix.lower() == ".prjpcb"
+                                     or is_board_only_path(prj))
                                  else None)
                     loaded = load_project(prj, pcbdoc_selector=pcb,
                                           no_auto_bridge=no_bridge,

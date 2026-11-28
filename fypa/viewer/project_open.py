@@ -31,14 +31,37 @@ from fypa.viewer.settings_tab import _SettingsTabMixin
 from fypa.viewer.solve_worker import _choose_pcbdoc, _SolveProgressUpdater, _SolveWorker
 
 
+_ALTIUM_PICK = ("Pick a .PrjPcb (or a .PcbDoc on its own when you don't have "
+                "the project)")
+
+
+def pick_altium_design(parent, start_dir: str = "", *,
+                       clean: bool = False) -> Path | None:
+    """File dialog for File > Import Altium Design[ (Clean)]: a ``.PrjPcb``,
+    or a ``.PcbDoc`` for a board-only import. ``None`` when cancelled."""
+    from PySide6.QtWidgets import QFileDialog
+
+    from fypa.design_source import ALTIUM_DESIGN_FILTER
+    from fypa.viewer.theme import _file_dialog_options
+    path_str, _ = QFileDialog.getOpenFileName(
+        parent,
+        "Import Altium design (clean)" if clean else "Import Altium design",
+        start_dir,
+        f"{ALTIUM_DESIGN_FILTER};;Altium project (*.PrjPcb);;"
+        "Altium board (*.PcbDoc);;All files (*)",
+        options=_file_dialog_options(),
+    )
+    return Path(path_str) if path_str else None
+
+
 def _altium_import_auto_solve_status_tip(auto_solve: bool) -> str:
     if auto_solve:
         return (
-            "Pick a .PrjPcb; reuse the cached solution if the project is "
+            f"{_ALTIUM_PICK}; reuse the cached solution if the design is "
             "unchanged, otherwise extract + solve."
         )
     return (
-        "Pick a .PrjPcb; load the design info, then press Solve "
+        f"{_ALTIUM_PICK}; load the design info, then press Solve "
         "in the viewer to run the simulation."
     )
 
@@ -157,12 +180,12 @@ def _canonical_design_path(path: Path) -> Path:
 def _altium_import_clean_status_tip(auto_solve: bool) -> str:
     if auto_solve:
         return (
-            "Pick a .PrjPcb; ignore any cached design info or solution and "
+            f"{_ALTIUM_PICK}; ignore any cached design info or solution and "
             "the setup saved beside the board (kept as a .bak), and "
             "re-extract + re-solve from scratch."
         )
     return (
-        "Pick a .PrjPcb; ignore any cached design info or solution and "
+        f"{_ALTIUM_PICK}; ignore any cached design info or solution and "
         "the setup saved beside the board (kept as a .bak), and "
         "re-extract from scratch (press Solve when ready)."
     )
@@ -498,6 +521,8 @@ def _schedule_cli_altium_import(window, target: dict) -> None:
         Path(pcbdoc) if pcbdoc else None,
         clean=bool(target.get("clean", False)),
         force_solve=bool(target.get("force_solve", False)),
+        # The command line logged what a board-only import leaves out.
+        ask_board_only=False,
     )
 
 
@@ -511,14 +536,21 @@ def _open_altium_project_at(
     clean: bool = False,
     from_recent: bool = False,
     force_solve: bool = False,
+    ask_board_only: bool = True,
 ) -> None:
-    """Import an Altium ``.PrjPcb`` or a KiCad board without a file dialog
-    when possible.
+    """Import an Altium ``.PrjPcb`` or ``.PcbDoc``, or a KiCad board, without
+    a file dialog when possible.
 
     ``force_solve`` overrides the persisted "Solve automatically on Altium
     import" preference. The CLI sets it when the user passed a mesh or
     adaptive-gain flag: those mean nothing without a solve, so deferring to a
     GUI checkbox there parses the flags and silently discards them.
+
+    A ``.PcbDoc`` on its own is a board-only import
+    (:mod:`fypa.viewer.board_only_prompt`): the user is offered the board's
+    project first. A KiCad board with no ``.kicad_sch`` beside it gets the
+    no-schematic warning. ``ask_board_only=False`` skips both - the command
+    line, which logs the same warnings and must never block on a prompt.
     """
     if _reject_if_solve_running(window):
         return
@@ -537,6 +569,22 @@ def _open_altium_project_at(
             entry["pcbdoc_path"] = str(pcbdoc_path)
         _remove_recent_project_entry(entry)
         return
+
+    from fypa.design_source import is_board_only_path
+    if is_board_only_path(prjpcb_path):
+        if ask_board_only:
+            from fypa.viewer.board_only_prompt import resolve_board_only_import
+            picked = resolve_board_only_import(window, prjpcb_path)
+            if picked is None:
+                return
+            prjpcb_path, pcbdoc_path = picked
+        else:
+            pcbdoc_path = prjpcb_path
+    elif ask_board_only:
+        # A KiCad board with no .kicad_sch beside it (no-op otherwise).
+        from fypa.viewer.board_only_prompt import confirm_kicad_without_schematic
+        if not confirm_kicad_without_schematic(window, prjpcb_path):
+            return
 
     selected_pcbdoc = pcbdoc_path
     if selected_pcbdoc is not None and not selected_pcbdoc.exists():

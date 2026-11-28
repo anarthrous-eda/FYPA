@@ -2084,6 +2084,9 @@ def _prjpcb_parameters(prjpcb_path) -> dict[str, str]:
     with ``Name=`` / ``Value=``), keyed by lower-cased name. Empty on any
     read error."""
     out: dict[str, str] = {}
+    from fypa.design_source import is_board_only_path
+    if is_board_only_path(prjpcb_path):
+        return out          # no project file: the path is the (binary) board
     try:
         text = Path(prjpcb_path).read_text(encoding="utf-8", errors="replace")
     except Exception:
@@ -3699,12 +3702,17 @@ def build_solve_metadata(
 
     from fypa.altium.variants import variant_metadata
 
+    from fypa.design_source import is_kicad_without_schematic
     from fypa.kicad import is_kicad_path
 
     return {
         # "kicad" for a KiCad design; absent for Altium (the long-standing
         # default) - see fypa.design_source.source_kind.
         **({"source_kind": "kicad"} if is_kicad_path(proj.prjpcb_path) else {}),
+        # A KiCad board read without its .kicad_sch beside it (recorded here,
+        # as the disk may differ when the solve is opened again later).
+        **({"kicad_no_schematic": True}
+           if is_kicad_without_schematic(proj.prjpcb_path) else {}),
         "project_name": proj.prjpcb_path.stem,
         "prjpcb_path": str(proj.prjpcb_path),
         "pcbdoc_path": str(proj.pcbdoc_path),

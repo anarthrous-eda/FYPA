@@ -46,6 +46,7 @@ from fypa.viewer.project_open import (
     _altium_import_auto_solve_status_tip,
     _altium_import_clean_status_tip,
     _kicad_import_status_tip,
+    pick_altium_design,
     pick_kicad_design,
     _headless_platform,
     _open_altium_project_at,
@@ -148,7 +149,7 @@ class LauncherWindow(_SettingsTabMixin, QMainWindow):
             f"<p style='color:{t['accent']};'>No project loaded.</p>"
             f"<p style='color:{t['fg_dim']};'>"
             f"<a href='open-project' style='{link_style}'>Import Altium Design&hellip;</a>"
-            " (Ctrl+O) to pick a <code>.PrjPcb</code>,<br>"
+            " (Ctrl+O) to pick a <code>.PrjPcb</code> (or a lone <code>.PcbDoc</code>),<br>"
             f"<a href='open-project-clean' style='{link_style}'>Import Altium Design (Clean)&hellip;</a>"
             " (Ctrl+Shift+L) to start fresh - no caches, no saved setup,<br>"
             f"<a href='import-gerber' style='{link_style}'>Import Gerber Files&hellip;</a>"
@@ -388,16 +389,9 @@ class LauncherWindow(_SettingsTabMixin, QMainWindow):
             record_recent_gerber(result, pseudo)
 
     def _on_menu_open_project(self, *, clean: bool = False) -> None:
-        path_str, _ = QFileDialog.getOpenFileName(
-            self,
-            "Import Altium project (clean)" if clean else "Import Altium project",
-            "",
-            "Altium project (*.PrjPcb);;All files (*)",
-            options=_file_dialog_options(),
-        )
-        if not path_str:
-            return
-        _open_altium_project_at(self, Path(path_str), None, clean=clean)
+        path = pick_altium_design(self, "", clean=clean)
+        if path is not None:
+            _open_altium_project_at(self, path, None, clean=clean)
 
     def _on_menu_open_kicad(self, *, clean: bool = False) -> None:
         """File > Import KiCad Design (beta)[, Clean]: the Altium import path

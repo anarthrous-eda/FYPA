@@ -497,7 +497,9 @@ Every source, sink, regulator and series element you set up in FYPA -
 on the board, with Auto setup or with Manual setup - is also saved
 automatically to `<Board>.fypa-setup.json`, next to the `.PcbDoc`. There
 is nothing to press: the file is rewritten a moment after each change,
-and deleted again if you remove everything.
+and deleted again if you remove everything. A board imported without its
+`.PrjPcb` saves to `<Board>.board-only.fypa-setup.json` instead, so a
+board-only setup and the project's setup never mix.
 
 The next time that design is imported (*File > Import Altium Design*,
 or from the Recent list), FYPA reads the file back and checks every

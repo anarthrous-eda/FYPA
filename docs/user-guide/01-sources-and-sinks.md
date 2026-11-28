@@ -696,6 +696,44 @@ currently focused project. Setup is documented in the
 registered, right-clicking *Run* in the Script Editor opens a console
 window and launches the viewer on the focused `.PrjPcb`.
 
+### Importing a board without its project
+
+If you only have the `.PcbDoc`, *File > Import Altium Design* accepts it too
+(the file dialog lists `.PrjPcb` and `.PcbDoc`). **Use the `.PrjPcb` whenever
+you have it**: a board on its own has no schematic, so FYPA cannot read
+
+- the `PDN_*` parameters on the schematic (parameters an ECO copied onto the
+  board's components are still read, but local sheet net names in them cannot
+  be resolved),
+- the assembly variants - every part is treated as fitted,
+- the part values on the schematic that find 0 Ω links, Net Ties and
+  low-value resistors (the values on the board's components are used),
+- changes to the schematic - the **DESIGN CHANGED** chip only watches the
+  board.
+
+Copper, stackup, nets, parts and pads all come from the board, so once the
+sources and sinks are set up (on the board, with Auto setup or with Manual
+setup) the results are as accurate as from the project.
+
+When you pick a `.PcbDoc`, FYPA looks for the `.PrjPcb` that lists it, in the
+board's folder and the folder above:
+
+- **Project found** - FYPA asks whether to import the project instead
+  (**Import Project** is the default). This is always asked.
+- **No project found** - a warning lists what will be missing, with
+  **Choose Project…** to pick the `.PrjPcb` yourself. Tick *Don't show this
+  again* to skip it; *Settings > General options > Warn when importing a
+  board without its schematic* turns it back on (the same setting covers a
+  KiCad board with no `.kicad_sch`, see 10.3).
+
+A board-only design carries a **Board only (no project)** note in the Design
+issues panel, is marked `[board only]` in the Recent list, and its report
+names the source. Its setup is saved to `<Board>.board-only.fypa-setup.json`,
+apart from the project's `<Board>.fypa-setup.json`, so the two never read or
+overwrite each other's setup (see 2.9 of the editor guide). From the command
+line, pass the `.PcbDoc` in place of the `.PrjPcb`; the same warning is
+logged instead of asked.
+
 ### Re-opening recent work
 
 When FYPA starts with no project, the start window has a **Recent**
@@ -705,7 +743,7 @@ newest first, with a coloured tag for the type:
 
 | Tag | What it is | Icons |
 |---|---|---|
-| **Altium** | A `.PrjPcb` you imported | **Load** - import reusing the cached design info / solve; **Clean** - ignore the caches and the saved setup (kept as a `.bak`, see 2.9) and re-extract |
+| **Altium** | A `.PrjPcb` you imported (or a `.PcbDoc`, marked `[board only]`) | **Load** - import reusing the cached design info / solve; **Clean** - ignore the caches and the saved setup (kept as a `.bak`, see 2.9) and re-extract |
 | **Gerber** | A Gerber file set you imported | **Load** - re-import with the same layer mapping and stackup (no dialogs) |
 | **Project** | A `.fypa` project file you opened | **Load** - open it |
 | **Solution** | A solution `.pkl` you loaded with **Load Solution…** | **Load** - load it |
