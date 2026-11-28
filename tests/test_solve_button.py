@@ -124,6 +124,15 @@ def test_it_is_a_labelled_button_with_the_play_icon(viewer):
     assert on != off                             # greyed when disabled
 
 
+def test_it_is_half_as_wide_again_as_its_label_needs(viewer):
+    btn = viewer._solve_btn
+    natural = QPushButton.sizeHint(btn).width()
+    assert btn.minimumWidth() == btn.maximumWidth()   # fixed width
+    assert btn.width() == round(natural * 1.5)
+    btn.setEnabled(True)                              # greyed or not, same
+    assert btn.width() == round(natural * 1.5)
+
+
 def test_with_changes_to_solve_it_is_on_and_names_the_shortcut(viewer):
     viewer._refresh_solve_button()
     btn = viewer._solve_btn

@@ -505,6 +505,7 @@ class _AttachedPdnMixin:
     # with a tooltip that says why when there is not.
 
     _SOLVE_GREEN = "#2ca92c"
+    _SOLVE_WIDTH_SCALE = 1.5
 
     def _build_solve_button(self):
         from PySide6.QtCore import QSize, Qt
@@ -519,6 +520,9 @@ class _AttachedPdnMixin:
         btn.clicked.connect(lambda _checked=False: self._on_solve_requested())
         self._solve_btn = btn
         self._restyle_solve_button()
+        # Half as wide again as the text and icon need, so the window's main
+        # action stands out in the tab row; the label stays centred.
+        btn.setFixedWidth(round(btn.sizeHint().width() * self._SOLVE_WIDTH_SCALE))
         return btn
 
     def _restyle_solve_button(self) -> None:

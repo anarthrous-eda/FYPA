@@ -238,7 +238,7 @@ a switching node or pre-inductor net).
 
 To override the inferred pad set for one terminal (e.g. a single rail on
 a simple part), use `PDN_P_PINS` / `PDN_N_PINS` as documented in the
-[main README](../../README.md). For multi-rail ICs those lists are awkward
+[parameter reference](../parameter-reference.md). For multi-rail ICs those lists are awkward
 in a SchLib because channel indices (`PDN` / `PDN1` / …) are board-specific.
 
 ### Restricting which pins may join (allowlist)
@@ -397,7 +397,7 @@ here) or a channel-defining terminal param is set; the value may be
 inherited from the unindexed template (`PDN_I` when `PDN1_I` is omitted).
 Indices can be sparse (gaps allowed). The same scheme works for every
 role - use `PDN<n>_V` for sources/regulators, `PDN<n>_R` for series parts.
-See the [main README](../../README.md#multi-channel-directives) for the
+See the [parameter reference](../parameter-reference.md#multi-channel-directives) for the
 full reference.
 
 When indexed channels exist, the unindexed form stays a directive only if

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="200" viewBox="0 0 480 200">
+  <!-- AC hero: |Z| against frequency with a target mask and resonance peaks. -->
+  <rect width="480" height="200" rx="14" fill="#140f1e"/>
+  <g stroke="#3a3150" stroke-width="1">
+    <path d="M40 30 V160 M120 30 V160 M200 30 V160 M280 30 V160 M360 30 V160 M440 30 V160"/>
+    <path d="M40 30 H440 M40 73 H440 M40 116 H440 M40 160 H440"/>
+  </g>
+  <path d="M40 110 H360" stroke="#ff5c7a" stroke-width="2.5" stroke-dasharray="8 5"/>
+  <path d="M360 110 V160" stroke="#ff5c7a" stroke-width="1.5" stroke-dasharray="3 4" opacity="0.7"/>
+  <path d="M40 132 C80 132 100 132 120 128 C140 124 150 92 160 92 C172 92 180 146 196 148
+           C212 150 222 96 236 96 C250 96 256 150 272 150 C288 150 296 82 310 80
+           C322 78 330 120 344 112 C362 100 390 60 440 40"
+        fill="none" stroke="#ff9e57" stroke-width="3.5" stroke-linecap="round"/>
+  <path d="M154 84 l6 -10 l6 10 z" fill="#ffd166"/>
+  <path d="M304 72 l6 -10 l6 10 z" fill="#ff5c7a"/>
+  <path d="M40 140 C120 140 200 120 280 86 C330 64 380 50 440 46" fill="none" stroke="#7aa2ff"
+        stroke-width="1.5" stroke-dasharray="2 4" opacity="0.8"/>
+  <text x="240" y="186" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#d9cdea">impedance at every probe · plane resonances · decoupling</text>
+</svg>

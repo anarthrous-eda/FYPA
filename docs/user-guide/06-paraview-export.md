@@ -132,5 +132,5 @@ all apply unchanged - FYPA's output is plain VTK from that point on.
 
 - Looking for the bigger picture of what each `PDN_*` parameter does
   and how the FEM works under the hood? See the
-  [main README](../../README.md) and the
+  [parameter reference](../parameter-reference.md) and the
   [via resistance model](../via_resistance_model.md).

@@ -79,7 +79,12 @@ def _configure_mkl_threads() -> None:
     _mkl_threads_configured = True  # set first: don't retry on failure
     try:
         # pypardiso already located and loaded mkl_rt; reuse that handle.
-        libmkl = _pypardiso.PyPardisoSolver().libmkl
+        first = _pypardiso.PyPardisoSolver()
+        # Later solvers skip pypardiso's library search (see
+        # pdnsolver.fem.remember_mkl_path).
+        from pdnsolver.fem import remember_mkl_path
+        remember_mkl_path(first)
+        libmkl = first.libmkl
         libmkl.MKL_Set_Num_Threads(ctypes.c_int(_PARDISO_THREADS))
         log.debug("MKL PARDISO thread count pinned to %d", _PARDISO_THREADS)
     except Exception as e:  # environment-dependent - never fatal

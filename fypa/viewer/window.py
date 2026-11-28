@@ -40,6 +40,7 @@ from fypa.viewer.copper_layers import _CopperLayersMixin
 from fypa.viewer.panels.layers import _LayerPanelMixin
 from fypa.viewer.panels.overlays import _OverlayPanelMixin
 from fypa.viewer.prefs import load_via_no_current_opacity
+from fypa.viewer.product_mode import _ProductModeMixin
 from fypa.viewer.probes import _ProbeMixin
 from fypa.viewer.render import _RenderMixin
 from fypa.viewer.report_export import _ReportExportMixin
@@ -47,6 +48,7 @@ from fypa.viewer.session import _viewer_has_adaptive_smps
 from fypa.viewer.settings_tab import _SettingsTabMixin
 from fypa.viewer.tabs.bridges import _BridgesTabMixin
 from fypa.viewer.tabs.capacitors import _CapacitorsTabMixin
+from fypa.viewer.tabs.capmodels import _CapModelsTabMixin
 from fypa.viewer.tabs.impedance import _ImpedanceTabMixin
 from fypa.viewer.tabs.messages import _MessagesTabMixin
 from fypa.viewer.tabs.nodes import _NodesTabMixin
@@ -100,6 +102,7 @@ class PdnViewer(
     _ViasTabMixin,
     _BridgesTabMixin,
     _CapacitorsTabMixin,
+    _CapModelsTabMixin,
     _ImpedanceTabMixin,
     _MessagesTabMixin,
     _FixesTabMixin,
@@ -109,6 +112,7 @@ class PdnViewer(
     _GlobalFocusMixin,
     _DesignWatchMixin,
     _DesignIssuesMixin,
+    _ProductModeMixin,
     QMainWindow,
 ):
     """Main window - composes the side panel and the matplotlib plot area.

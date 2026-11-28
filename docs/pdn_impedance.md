@@ -11,8 +11,49 @@ designer actually signs off on, and it is only meaningful *because* of the
 other two: every capacitor's series resonance sits where its **mounted** loop
 inductance puts it, not where its datasheet ESL alone would.
 
-The implementation lives in [fypa/caploop/impedance.py](../fypa/caploop/impedance.py)
-and [fypa/caploop/packages.py](../fypa/caploop/packages.py).
+The lumped model lives in [fypa/caploop/impedance.py](../fypa/caploop/impedance.py)
+and [fypa/caploop/packages.py](../fypa/caploop/packages.py). The
+position-dependent levels - quasi-static and plane solve - live in
+[fypa/acpdn/](../fypa/acpdn/) and are described in
+[Three levels](#three-levels) below; the user-facing walkthrough is
+[user-guide/11-ac-impedance.md](user-guide/11-ac-impedance.md).
+
+## Three levels
+
+| Level | Model | Position | Resonances |
+|---|---|---|---|
+| Lumped | Every branch in parallel (this document) | No | No |
+| Quasi-static | Static plane-pair inductance, resistance and capacitance between every port ([cavity.py](../fypa/acpdn/cavity.py), no modes) | Yes | No |
+| Plane solve | The plane pair as a lossy 2-D cavity, by modal expansion | Yes | Yes |
+
+**The plane-pair equation.** Between a rail plane and its return plane, the
+inter-plane voltage obeys `∇·(∇V / Z_ser) − Y_sh·V = −J` with
+`Z_ser = jωμ0h + Z_s,rail + Z_s,return` (plane inductance plus each plane's
+skin-effect surface impedance, `1/(σt)` at DC) and
+`Y_sh = jωε0εr(1 − j·tanδ)/h`. On the same P1 triangles the DC solver uses this
+is `(K/Z_ser + Y_sh·M)V = I` ([pdnsolver/fem.py](../pdnsolver/fem.py)).
+
+**Why modal.** Every frequency shares the same real `K` and `M`, so one
+eigen-decomposition `Kφ = λMφ` gives `V = Z_ser Σ φφᵀI/(λ + Z_ser·Y_sh)` at
+all frequencies. The constant mode of each island is the plane capacitance,
+handled exactly; modes above twice the top of the sweep are folded into a
+static correction (the full static solution minus the kept modes' static
+parts). Only real factorisations are needed, which keeps PARDISO usable.
+
+**Ports.** Each capacitor, the regulator and each probe is a finite-size
+equipotential port over its escape vias. Branches attach as shunt
+admittances: `Z_loaded = (1 + Z·Y_b)⁻¹Z`. Changing a capacitor, a group model
+or a case changes only `Y_b`, so it needs no new field solve.
+
+**Validation.** [tests/test_acpdn_engine.py](../tests/test_acpdn_engine.py)
+checks the solver against the analytic rectangular-cavity double sum
+(transfer impedance within 5 % to 1.2 GHz, resonances within 1 %), the plane
+capacitance, the low-frequency limit, reciprocity and the network reduction.
+
+**What changes from the lumped model.** The quasi-static level adds the planes'
+own spreading resistance and inductance between the regulator, each capacitor
+and the probe, so its low-frequency floor is the regulator *plus* the plane
+resistance to that probe, and its curves differ from probe to probe.
 
 ## The target mask (SWPA222A §4)
 
@@ -70,34 +111,44 @@ the last self-resonance.
 
 Every input above the plot persists per rail in the `.fypa` project file.
 
-## The SMD package library
+## The capacitor library
 
 A capacitor's own ESL and ESR are properties of the *component*, not the board,
 so no amount of layout extraction can produce them. Rather than demand a vendor
-S-parameter model per part, FYPA ships typical MLCC values per SMD case size,
-shown in an editable table on the Impedance tab:
+S-parameter model per part, FYPA ships cited typical values
+([fypa/acpdn/library.py](../fypa/acpdn/library.py)), shown on the **Cap
+Models** tab's Library page with their source and a confidence rating:
 
-| Package | ESL (nH) | ESR (mΩ) | | Package | ESL (nH) | ESR (mΩ) |
-|---|---|---|---|---|---|---|
-| 01005 | 0.20 | 60 | | 1206 | 0.90 | 12 |
-| 0201  | 0.30 | 40 | | 1210 | 1.00 | 10 |
-| 0402  | 0.45 | 25 | | 1812 | 1.40 | 10 |
-| 0603  | 0.60 | 20 | | 2220 | 1.80 | 10 |
-| 0805  | 0.70 | 15 | | | | |
+* **MLCC ESL per case size**, from the Intel/Altera PDN Tool 2.0 library where
+  it has a value (0201 0.30, 0402 0.40, 0603 0.50, 0805 0.60, 1206 1.00 nH),
+  Xilinx UG483 for 1210, and estimates for 01005, 1812, 2220 and the
+  reverse-geometry sizes. The other published figures for each size are
+  listed beside it: they disagree by up to 3x, mostly because of the
+  measurement fixture.
+* **MLCC ESR by capacitance**, interpolated on log capacitance from the same
+  Intel table (for example 0402: 161 mΩ at 1 nF, 28 mΩ at 100 nF, 7 mΩ at
+  4.7 µF). One ESR per case size is right near 100 nF and off by up to 6x at
+  1 nF. The Intel digits were read from the user guide's screenshots and are
+  marked unverified until checked against the spreadsheet.
+* **Tantalum ESL by EIA case letter** (KYOCERA AVX; Vishay's figures listed
+  as the alternative) and a starting ESR per case marked *check datasheet*,
+  because tantalum ESR is a property of the part number.
+* **Polymer and aluminium**: one example per family; aluminium electrolytic
+  ESL by can diameter (Vishay) where the footprint gives the diameter.
 
-Reverse-geometry parts (0204, 0306, 0508, 0612) put the terminations on the
-long edges and are listed with correspondingly lower ESL.
+Capacitors are grouped by type, package and value (or package only), and a
+group can hold several candidate models with one in use. Resolution order for
+each part: per-part override, then the group's model, then the library.
 
-ESL grows with body length - the current has further to travel between
-terminations - and ESR falls with electrode area. Editing a cell changes every
-capacitor of that case size at once. Only the packages you actually edit are
-written to the project file, so a project that never touched a value inherits
-later revisions of the built-in default.
+The MLCC package table (Cap Models > Library) still edits a whole case size:
+an edited ESL applies to every part of the size, and an edited ESR replaces
+the by-value lookup with that one value. Only edited sizes are written to the
+project file, so a project that never touched a value inherits later
+revisions of the built-in defaults.
 
-These are good enough to place a rail's anti-resonances within roughly a factor
-of two, which is what a first-pass review needs. **For a sign-off number,
-override the handful of capacitors that set the minimum** with values from the
-vendor's model.
+These place a rail's anti-resonances within roughly a factor of two, which is
+what a first-pass review needs. **For a sign-off number, set the groups that
+set the minimum** from the vendor's model.
 
 ### Package detection, and what "SMD only" means
 
@@ -174,22 +225,22 @@ choices, so setting one never disturbs another.
 
 ## What is not modelled
 
-* **Plane resonances.** This is a lumped model. It cannot see the board
-  becoming a cavity a half-wavelength across, so trust it below the first plane
-  resonance - a few hundred MHz on a typical board, lower for a large plane.
-  (The Tier-2 FEM's port matrix is the groundwork for lifting this.)
-* **Cap↔cap mutual inductance.** The
-  [`CavityMatrix`](../fypa/caploop/tier2_fem.py) that Tier 2 produces holds the
-  off-diagonal coupling terms, but the lumped rollup does not yet use them.
-  They would raise the anti-resonance peaks slightly when many capacitors share
-  one cavity.
+* **Plane resonances** (lumped level). The lumped model cannot see the board
+  becoming a cavity a half-wavelength across; the plane-solve level does.
+* **Cap↔cap mutual inductance** (lumped level). The quasi-static and plane
+  levels include it through the shared plane pair.
+* **Coupling between plane pairs** is modelled by the distributed levels as
+  series via inductance at via clusters (closed-form via-pair loops), not by
+  a full 3-D field solve; via barrel resistance between pairs is left out.
 * **Frequency-dependent ESR** (dielectric loss, skin effect) and the DC bias
   and temperature derating of MLCC capacitance - a 100 nF X5R at 80 % of its
   rated voltage is not 100 nF. Override `C (µF)` on the part to model the
   effective value if it matters.
 * **The IC's package and die capacitance**, which take over above F_MAX.
-* **Multiple VRM phases** or a frequency-dependent regulator output impedance;
-  the VRM is a single series R + L.
+* The regulator defaults to a series R + L preset for its type, marked
+  *assumed* (the band below its loop bandwidth is not judged). The Impedance
+  tab's *Advanced* VRM settings add phases, the four-element model and an
+  imported output impedance.
 
 ## Reading the plot
 

@@ -1871,57 +1871,13 @@ class _ProbeMixin:
             if w is not None:
                 w.setParent(None)
                 w.deleteLater()
-        # Re-add in strip order (setup, results, then the rest) - the same
-        # order _build_ui uses. Every stored tab index is refreshed here.
-        self._topology_tab_index = self.tabs.addTab(
-            self._build_topology_tab(), "Topology",
-        )
-        self._topology_populated = False
-        self._properties_tab_index = self.tabs.addTab(
-            self._build_properties_tab(), "Properties")
-        self._bridges_table_populated = False
-        self._bridges_tab_index = self.tabs.addTab(
-            self._build_bridges_tab(), "Bridges",
-        )
-        self._update_bridges_tab_title()
-        self._nodes_tab_index = self.tabs.addTab(
-            self._build_nodes_tab(), "Nodes",
-        )
-        self._update_nodes_tab_title(getattr(self, "_nodes_warn_count", 0))
-        # The report's tables went with the old tab - back to the Run page.
-        self._fixes_populated = False
-        self._fixes_tab_index = self.tabs.addTab(
-            self._build_fixes_tab(), "Fixes",
-        )
-        self._vias_tab_index = self.tabs.addTab(
-            self._build_vias_tab(), "Vias",
-        )
-        self._update_vias_tab_title(getattr(self, "_vias_warn_count", 0))
-        self._caps_tab_index = self.tabs.addTab(
-            self._build_capacitors_tab(), "Capacitors",
-        )
-        # Rebuilding replaced the table widget - force a fresh populate on
-        # next activation (rows cache is kept; only the Qt items are gone).
-        self._caps_table_populated = False
-        self._caps_click_handler_wired = False
-        self._update_caps_tab_title(getattr(self, "_caps_warn_count", 0))
-        self._impedance_tab_index = self.tabs.addTab(
-            self._build_impedance_tab(), "Impedance",
-        )
-        # The figure and its axes were destroyed with the old tab widget.
-        self._impedance_populated = False
-        # The previous Messages-tab listener is dropped on tab teardown
-        # below (the QObject signaller is destroyed with its parent);
-        # rebuilding here re-installs a fresh listener against the same
-        # global buffer so the new tab keeps receiving live records.
-        self._messages_signaller = None
-        self._messages_listener = None
-        self._messages_tab_index = self.tabs.addTab(
-            self._build_messages_tab(), "Messages",
-        )
-        self._settings_tab_index = self.tabs.addTab(
-            self._build_settings_tab(), "Settings")
-        self._help_tab_index = self.tabs.addTab(self._build_help_tab(), "Help")
+        # Re-add from the same table _build_ui uses (fypa.viewer.ui_build.
+        # _TAB_SPECS); every stored tab index is refreshed here. Rebuilding
+        # replaces each tab's widgets, so its populate flags reset - the row
+        # caches behind them are kept.
+        from fypa.viewer.ui_build import _TAB_SPECS
+        for spec in _TAB_SPECS:
+            self._add_spec_tab(spec, rebuild=True)
         self._rebuild_tab_strip()
         # New tab widgets (and theme colours): re-apply Global Focus to them.
         self._sync_global_focus()
@@ -1941,6 +1897,9 @@ class _ProbeMixin:
             ) or (
                 current_tab_text.startswith("Impedance")
                 and label.startswith("Impedance")
+            ) or (
+                current_tab_text.startswith("Cap Models")
+                and label.startswith("Cap Models")
             ):
                 self.tabs.setCurrentIndex(i)
                 break

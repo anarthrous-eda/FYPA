@@ -119,9 +119,20 @@ class SavedSetup:
     held: list[HeldEntry] = field(default_factory=list)
     design: str = ""
     path: Path | None = None
+    # The AC setup and the per-capacitor overrides (include, target, value,
+    # package, ESL / ESR), so they travel with the design like the
+    # directives do. Neither affects the DC solve, so neither is part of
+    # setup_hash.
+    ac_setup: dict[str, Any] = field(default_factory=dict)
+    cap_overrides: list[dict[str, Any]] = field(default_factory=list)
 
     def is_empty(self) -> bool:
+        """No DC setup to restore (the AC part is restored separately -
+        see :meth:`has_ac`)."""
         return not (self.directives or self.copper_names or self.held)
+
+    def has_ac(self) -> bool:
+        return bool(self.ac_setup or self.cap_overrides)
 
 
 def _to_doc(setup: SavedSetup) -> dict[str, Any]:
@@ -136,7 +147,13 @@ def _to_doc(setup: SavedSetup) -> dict[str, Any]:
         ],
         "copper_names": [c.to_dict() for c in setup.copper_names],
         "held": [h.to_dict() for h in setup.held],
+        "ac_setup": dict(setup.ac_setup),
+        "cap_overrides": [dict(c) for c in setup.cap_overrides],
     }
+
+
+def _as_dict(raw: Any) -> dict[str, Any]:
+    return {str(k): v for k, v in raw.items()} if isinstance(raw, dict)         else {}
 
 
 def _from_doc(doc: dict[str, Any], path: Path) -> SavedSetup:
@@ -164,6 +181,9 @@ def _from_doc(doc: dict[str, Any], path: Path) -> SavedSetup:
               if isinstance(h, dict)],
         design=str(doc.get("design") or ""),
         path=path,
+        ac_setup=_as_dict(doc.get("ac_setup")),
+        cap_overrides=[dict(c) for c in doc.get("cap_overrides") or []
+                       if isinstance(c, dict)],
     )
 
 
@@ -234,7 +254,10 @@ def save_setup(prjpcb_path: Path, pcbdoc_path: Path | None,
                copper_names: list[CopperName], *,
                extracted=None,
                held: list[HeldEntry] | None = None,
-               previous: SavedSetup | None = None) -> Path | None:
+               previous: SavedSetup | None = None,
+               ac_setup: dict[str, Any] | None = None,
+               cap_overrides: list[dict[str, Any]] | None = None
+               ) -> Path | None:
     """Write the sidecar and return where it went (``None`` if nowhere could
     be written, or when there is nothing to save and no file to clear).
 
@@ -247,6 +270,8 @@ def save_setup(prjpcb_path: Path, pcbdoc_path: Path | None,
     With nothing left to save (every entry removed) the file is deleted
     rather than left to bring old entries back on the next import."""
     held = list(held or [])
+    ac_setup = dict(ac_setup or {})
+    cap_overrides = [dict(c) for c in cap_overrides or []]
     beside = sidecar_path(prjpcb_path, pcbdoc_path)
     targets = [beside]
     try:
@@ -254,7 +279,8 @@ def save_setup(prjpcb_path: Path, pcbdoc_path: Path | None,
     except Exception:  # noqa: BLE001 - no cache dir is not fatal
         pass
 
-    if not directives and not copper_names and not held:
+    if (not directives and not copper_names and not held and not ac_setup
+            and not cap_overrides):
         for p in targets:
             try:
                 if p.exists():
@@ -297,6 +323,7 @@ def save_setup(prjpcb_path: Path, pcbdoc_path: Path | None,
         directives=list(directives), copper_names=list(copper_names),
         anchors=anchors, held=held,
         design=Path(pcbdoc_path).name if pcbdoc_path else Path(prjpcb_path).name,
+        ac_setup=ac_setup, cap_overrides=cap_overrides,
     )
     text = json.dumps(_to_doc(setup), indent=2)
     for i, path in enumerate(targets):

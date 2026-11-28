@@ -143,9 +143,16 @@ class LauncherWindow(_SettingsTabMixin, QMainWindow):
         link_style = (
             f"color:{t['accent']}; text-decoration:underline; font-weight:600;"
         )
-        label = QLabel(
+        # The product title sits above the mode cards; the rest of the
+        # welcome text below them.
+        title = QLabel(
             "<div style='text-align:center;'>"
             f"<h2 style='color:{t['fg']}; margin-top:2px; margin-bottom:0;'>{product_title_html(t)}</h2>"
+            "</div>")
+        title.setTextFormat(Qt.RichText)
+        title.setAlignment(Qt.AlignCenter)
+        label = QLabel(
+            "<div style='text-align:center;'>"
             f"<p style='color:{t['accent']};'>No project loaded.</p>"
             f"<p style='color:{t['fg_dim']};'>"
             f"<a href='open-project' style='{link_style}'>Import Altium Design&hellip;</a>"
@@ -178,7 +185,8 @@ class LauncherWindow(_SettingsTabMixin, QMainWindow):
         label.linkActivated.connect(self._on_welcome_link)
         layout.setSpacing(0)
         layout.addStretch(1)
-        fangs_pm = _load_fypa_fangs_pixmap(256)
+        # Smaller than before: the mode cards share the screen with it.
+        fangs_pm = _load_fypa_fangs_pixmap(150)
         if fangs_pm is not None:
             fangs_label = QLabel()
             fangs_label.setPixmap(fangs_pm)
@@ -190,6 +198,10 @@ class LauncherWindow(_SettingsTabMixin, QMainWindow):
             text_label.setPixmap(text_pm)
             text_label.setAlignment(Qt.AlignCenter)
             layout.addWidget(text_label)
+        layout.addWidget(title)
+        # DC or AC + DC: the product mode the next design opens in.
+        from fypa.viewer.product_mode import build_mode_cards
+        layout.addWidget(build_mode_cards(centre))
         layout.addWidget(label)
         # "Solve automatically on Altium import" now lives on the Settings tab
         # (General options); the import path reads the persisted pref directly.

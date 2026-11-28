@@ -33,6 +33,7 @@ class _FakeViewer:
     _cap_net_layer_shapes = PdnViewer._cap_net_layer_shapes
     _caploop_package_library = PdnViewer._caploop_package_library
     _compute_cap_report = PdnViewer._compute_cap_report
+    _ac_setup = PdnViewer._ac_setup
     _get_or_compute_cap_rows = PdnViewer._get_or_compute_cap_rows
     _caploop_settings = PdnViewer._caploop_settings
     _cap_l_best_nh = PdnViewer._cap_l_best_nh

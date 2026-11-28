@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="200" viewBox="0 0 480 200">
+  <!-- DC hero: a power plane shaded by IR drop, source to loads. -->
+  <defs>
+    <linearGradient id="drop" x1="0" y1="0" x2="1" y2="0.3">
+      <stop offset="0" stop-color="#fde725"/>
+      <stop offset="0.35" stop-color="#5ec962"/>
+      <stop offset="0.65" stop-color="#21918c"/>
+      <stop offset="1" stop-color="#3b528b"/>
+    </linearGradient>
+  </defs>
+  <rect width="480" height="200" rx="14" fill="#101820"/>
+  <rect x="24" y="24" width="432" height="152" rx="8" fill="#0b3d2e" stroke="#2f6f57" stroke-width="2"/>
+  <path d="M40 40 H300 L340 80 H440 V160 H200 L170 130 H40 Z" fill="url(#drop)" opacity="0.95"/>
+  <circle cx="300" cy="120" r="14" fill="#101820" opacity="0.85"/>
+  <circle cx="120" cy="70" r="5" fill="#101820" opacity="0.7"/>
+  <circle cx="380" cy="60" r="5" fill="#101820" opacity="0.7"/>
+  <rect x="52" y="86" width="34" height="34" rx="4" fill="#202a36" stroke="#fde725" stroke-width="2"/>
+  <text x="69" y="108" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" fill="#fde725">VR</text>
+  <rect x="392" y="112" width="40" height="40" rx="4" fill="#202a36" stroke="#9fb8ff" stroke-width="2"/>
+  <text x="412" y="137" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" fill="#9fb8ff">IC</text>
+  <path d="M90 104 C180 104 260 150 388 132" fill="none" stroke="#ffffff" stroke-width="2" stroke-dasharray="6 5" opacity="0.7"/>
+  <text x="240" y="194" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#c9d6e3">IR drop · current density · via current</text>
+</svg>

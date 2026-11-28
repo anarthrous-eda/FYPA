@@ -560,8 +560,6 @@ class _GlobalFocusMixin:
         if chip is None or not rails:
             return
         menu = QMenu(self)
-        head = menu.addAction("Show only this rail on every tab:")
-        head.setEnabled(False)
         for rail in rails:
             act = menu.addAction(rail)
             act.setCheckable(True)

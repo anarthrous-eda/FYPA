@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass
+from collections.abc import Callable
+
 import matplotlib as _mpl
 from fypa.gl_mesh_viewer import GLMeshViewer
 from fypa.spacemouse_nav import SpaceMouseController
@@ -40,6 +43,63 @@ from fypa.viewer.widgets import (
     OutlineToggleButton,
     SidebarToggleButton,
     TransparencyButton,
+)
+
+
+
+@dataclass(frozen=True)
+class TabSpec:
+    """One page of the main tab widget after the Board.
+
+    ``resets`` are attributes set before the tab is built (its lazy-populate
+    flags); ``after_init`` / ``after_rebuild`` run once it is added - at
+    construction and after a theme rebuild respectively. ``modes`` lists the
+    product modes the tab shows in (see fypa.viewer.product_mode)."""
+    index_attr: str
+    builder: str
+    title: str
+    resets: tuple[tuple[str, object], ...] = ()
+    init_resets: tuple[tuple[str, object], ...] = ()
+    rebuild_resets: tuple[tuple[str, object], ...] = ()
+    after_init: Callable | None = None
+    after_rebuild: Callable | None = None
+    modes: tuple[str, ...] = ("dc", "ac")
+
+
+_TAB_SPECS: tuple[TabSpec, ...] = (
+    TabSpec("_topology_tab_index", "_build_topology_tab", "Topology",
+            resets=(("_topology_populated", False),)),
+    TabSpec("_properties_tab_index", "_build_properties_tab", "Properties"),
+    TabSpec("_bridges_tab_index", "_build_bridges_tab", "Bridges",
+            resets=(("_bridges_table_populated", False),),
+            after_init=lambda w: w._update_bridges_tab_title(),
+            after_rebuild=lambda w: w._update_bridges_tab_title()),
+    TabSpec("_capmodels_tab_index", "_build_capmodels_tab", "Cap Models",
+            resets=(("_capmodels_populated", False),), modes=("ac",)),
+    TabSpec("_nodes_tab_index", "_build_nodes_tab", "Nodes",
+            init_resets=(("_nodes_table_populated", False),),
+            after_rebuild=lambda w: w._update_nodes_tab_title(
+                getattr(w, "_nodes_warn_count", 0))),
+    TabSpec("_fixes_tab_index", "_build_fixes_tab", "Fixes",
+            resets=(("_fixes_populated", False),)),
+    TabSpec("_vias_tab_index", "_build_vias_tab", "Vias",
+            init_resets=(("_vias_table_populated", False),),
+            after_rebuild=lambda w: w._update_vias_tab_title(
+                getattr(w, "_vias_warn_count", 0))),
+    TabSpec("_caps_tab_index", "_build_capacitors_tab", "Capacitors",
+            resets=(("_caps_table_populated", False),),
+            rebuild_resets=(("_caps_click_handler_wired", False),),
+            after_init=lambda w: w._update_caps_tab_title(),
+            after_rebuild=lambda w: w._update_caps_tab_title(
+                getattr(w, "_caps_warn_count", 0)),
+            modes=("ac",)),
+    TabSpec("_impedance_tab_index", "_build_impedance_tab", "Impedance",
+            resets=(("_impedance_populated", False),), modes=("ac",)),
+    TabSpec("_messages_tab_index", "_build_messages_tab", "Messages",
+            rebuild_resets=(("_messages_signaller", None),
+                            ("_messages_listener", None))),
+    TabSpec("_settings_tab_index", "_build_settings_tab", "Settings"),
+    TabSpec("_help_tab_index", "_build_help_tab", "Help"),
 )
 
 
@@ -695,111 +755,17 @@ class _UiBuildMixin:
             "PdnViewer init: pre-tabs done (%.2fs)",
             time.monotonic() - self._init_t0,
         )
-        _t = time.monotonic()
-        self._topology_populated = False
-        self._topology_tab_index = self.tabs.addTab(
-            self._build_topology_tab(), "Topology",
-        )
-        self._init_log.info("PdnViewer init: Topology tab (%.2fs)", time.monotonic() - _t)
-
-        # Properties tab - the editable base properties plus the read-only report of
-        # the metadata bundle that ships with the solve pickle. Built once at
-        # construction; refreshed on each new result.
-        _t = time.monotonic()
-        self._properties_tab_index = self.tabs.addTab(
-            self._build_properties_tab(), "Properties")
-        self._init_log.info("PdnViewer init: Properties tab (%.2fs)", time.monotonic() - _t)
-
-        # Bridges - every part that joins two nets, and what FYPA did with
-        # it. Cheap to build (the candidate scan already ran during the
-        # solve), but populated lazily like its neighbours for consistency.
-        # Last of the setup tabs: everything after it reports a result.
-        _t = time.monotonic()
-        self._bridges_table_populated = False
-        self._bridges_tab_index = self.tabs.addTab(
-            self._build_bridges_tab(), "Bridges")
-        self._update_bridges_tab_title()
-        self._init_log.info("PdnViewer init: Bridges tab (%.2fs)",
-                            time.monotonic() - _t)
-
-        # Nodes tab - sortable, filterable table of every directive node's
-        # voltage / drop / current density / power density. The empty
-        # table structure is built up-front (cheap); the actual row
-        # population (one QTableWidgetItem per node × N columns + a voltage
-        # interpolator per (layer, net)) is deferred to the first time the
-        # user navigates to this tab - see :meth:`_on_tabs_current_changed`.
-        # Without this, opening a viewer on a board with thousands of nodes
-        # blocks the GUI thread for several seconds.
-        _t = time.monotonic()
-        self._nodes_table_populated = False
-        self._nodes_tab_index = self.tabs.addTab(self._build_nodes_tab(), "Nodes")
-        self._init_log.info("PdnViewer init: Nodes tab (%.2fs)", time.monotonic() - _t)
-
-        # Fixes - where extra copper would help each load most. Ranking the
-        # loads samples every pin, so it's populated on first open.
-        self._fixes_populated = False
-        self._fixes_tab_index = self.tabs.addTab(self._build_fixes_tab(), "Fixes")
-
-        # Vias tab - sortable, filterable table of every via's worst-segment
-        # current + power dissipation. Same lazy-populate treatment as the
-        # Nodes tab; on a 7 000-via board the populate step alone took
-        # 35 seconds of blocked GUI thread. The empty structure plus a
-        # placeholder row are built up-front so the tab isn't visually
-        # empty if the user immediately clicks it.
-        _t = time.monotonic()
-        self._vias_table_populated = False
-        self._vias_tab_index = self.tabs.addTab(self._build_vias_tab(), "Vias")
-        self._init_log.info("PdnViewer init: Vias tab (%.2fs)", time.monotonic() - _t)
-
-        # Capacitors tab - decoupling-cap loop-inductance analysis. Same
-        # lazy-populate treatment; unlike Nodes/Vias there's no deferred
-        # warning-count init either, because the row build includes a
-        # per-net copper-shape union (seconds on a big board) that we don't
-        # want to pay invisibly at startup - the tab reads "Capacitors ?"
-        # until the first open, then carries the ⚠ count.
-        _t = time.monotonic()
-        self._caps_table_populated = False
-        self._caps_tab_index = self.tabs.addTab(
-            self._build_capacitors_tab(), "Capacitors")
-        self._update_caps_tab_title()
-        self._init_log.info("PdnViewer init: Capacitors tab (%.2fs)",
-                            time.monotonic() - _t)
-
-        # Impedance tab - per-rail Z(f) against a target mask, built on the
-        # loop inductances the Capacitors tab extracts. Same lazy populate:
-        # the plot needs those rows.
-        _t = time.monotonic()
-        self._impedance_populated = False
-        self._impedance_tab_index = self.tabs.addTab(
-            self._build_impedance_tab(), "Impedance")
-        self._init_log.info("PdnViewer init: Impedance tab (%.2fs)",
-                            time.monotonic() - _t)
-
-        # Messages tab - sortable, filterable view of every log record
-        # captured since the process started (see fypa.log_buffer). Lets
-        # the user audit loader / solver / editor warnings without
-        # opening fypa.log directly.
-        _t = time.monotonic()
-        self._messages_tab_index = self.tabs.addTab(
-            self._build_messages_tab(), "Messages",
-        )
-        self._init_log.info("PdnViewer init: Messages tab (%.2fs)",
-                            time.monotonic() - _t)
-
-        # Settings tab - tunable physics + meshing + display knobs and a
-        # Re-run button. Changes apply on the next solve (Re-run opens a
-        # fresh viewer with the new solution).
-        _t = time.monotonic()
-        self._settings_tab_index = self.tabs.addTab(
-            self._build_settings_tab(), "Settings")
-        self._init_log.info("PdnViewer init: Settings tab (%.2fs)", time.monotonic() - _t)
-
-        # Help tab - static reference for hotkeys + mouse controls. Built
-        # once at construction; never updates.
-        _t = time.monotonic()
-        self._help_tab_index = self.tabs.addTab(self._build_help_tab(), "Help")
-        self._init_log.info("PdnViewer init: Help tab (%.2fs)", time.monotonic() - _t)
+        # Every tab after the Board, from one table (_TAB_SPECS) shared with
+        # the theme rebuild, so the two can't drift apart. Order is the
+        # strip's display order within each group.
+        for spec in _TAB_SPECS:
+            _t = time.monotonic()
+            self._add_spec_tab(spec, rebuild=False)
+            self._init_log.info("PdnViewer init: %s tab (%.2fs)", spec.title,
+                                time.monotonic() - _t)
         self._rebuild_tab_strip()
+        # The DC / AC + DC mode switch, at the menu bar's right-hand end.
+        self._build_product_mode_chip()
         # The Global Focus control rides on the menu bar above the Nodes tab.
         self._build_global_focus_chip()
         self._sync_global_focus()
@@ -807,6 +773,8 @@ class _UiBuildMixin:
         self._init_design_watch()
         # The design's setup problems, along the bottom of every tab.
         self._refresh_design_issues()
+        # A project last used in the other product mode says so.
+        self._note_project_mode()
         self._init_log.info(
             "PdnViewer init: all tabs done (total %.2fs)",
             time.monotonic() - self._init_t0,
@@ -854,6 +822,20 @@ class _UiBuildMixin:
         self._refresh_view_menu_labels()
         # Pan, wheel zoom, and resize handlers are wired to the GL viewer
         # via signals connected when the viewer was created.
+
+    def _add_spec_tab(self, spec: TabSpec, *, rebuild: bool) -> int:
+        """Build one registered tab, add it, and record its index."""
+        for attr, value in spec.resets:
+            setattr(self, attr, value)
+        for attr, value in (spec.rebuild_resets if rebuild
+                            else spec.init_resets):
+            setattr(self, attr, value)
+        index = self.tabs.addTab(getattr(self, spec.builder)(), spec.title)
+        setattr(self, spec.index_attr, index)
+        after = spec.after_rebuild if rebuild else spec.after_init
+        if after is not None:
+            after(self)
+        return index
 
     # --- Grouped tab strip ---------------------------------------------------
 
@@ -912,6 +894,12 @@ class _UiBuildMixin:
             return
 
         def idx(attr: str) -> int:
+            # A tab the product mode hides (fypa.viewer.product_mode) is left
+            # out of the strip; its page stays built, so switching back is
+            # instant and keeps its state.
+            visible = getattr(self, "_tab_visible_in_mode", None)
+            if visible is not None and not visible(attr):
+                return -1
             return getattr(self, attr, -1)
 
         strip.rebuild([
@@ -925,7 +913,8 @@ class _UiBuildMixin:
                      caption="VIEWS", key="views", tone="accent",
                      tone_end="dim"),
             TabGroup([idx("_properties_tab_index"),
-                      idx("_bridges_tab_index")],
+                      idx("_bridges_tab_index"),
+                      idx("_capmodels_tab_index")],
                      caption="SETUP", key="setup", tone="accent"),
             TabGroup([idx(attr) for attr, _stack in self._RESULT_TABS],
                      caption="RESULTS", key="results", tone="dim"),

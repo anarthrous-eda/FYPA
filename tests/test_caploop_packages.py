@@ -162,13 +162,18 @@ def test_non_smd_footprints_are_unclassified(footprint):
 
 
 def test_defaults_are_monotonic_in_body_size():
-    """ESL grows and ESR falls as the body gets longer - if a default is ever
-    edited into an implausible value this catches it."""
+    """ESL grows as the body gets longer - if a default is ever edited into
+    an implausible value this catches it. The package ESR is the Intel PDN
+    Tool value at 100 nF, which is *not* monotonic in body size (0805 is
+    lower than 0603 in that table); it must match the by-value table."""
+    from fypa.acpdn.library import mlcc_esr_ohm
+
     order = ["01005", "0201", "0402", "0603", "0805", "1206", "1210"]
     esls = [DEFAULT_PACKAGE_MODELS[p].esl_h for p in order]
-    esrs = [DEFAULT_PACKAGE_MODELS[p].esr_ohm for p in order]
     assert esls == sorted(esls)
-    assert esrs == sorted(esrs, reverse=True)
+    for p in order:
+        assert DEFAULT_PACKAGE_MODELS[p].esr_ohm == pytest.approx(
+            mlcc_esr_ohm(p, 100e-9))
 
 
 def test_default_values_are_in_a_plausible_band():

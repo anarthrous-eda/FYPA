@@ -599,7 +599,7 @@ keep their setup.
 
 The editor covers SOURCE, SINK and SERIES directives. REGULATOR
 directives, with their four terminals and gain factor, are still
-schematic-only - see the [main README](../../README.md#source-vs-regulator--when-to-use-which)
+schematic-only - see the [parameter reference](../parameter-reference.md#source-vs-regulator---when-to-use-which)
 for that flow.
 
 Once you have the PDN set up - schematic, editor, or a mix - the rest

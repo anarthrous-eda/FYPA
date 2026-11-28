@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fypa.viewer.ac_state import _AcStateMixin
 from fypa.viewer.numeric import _parse_capacitance_f
 from fypa.viewer.session import _run_background_load
 from fypa.viewer.solve_worker import _CapLoopWorker
@@ -74,6 +75,9 @@ _CAPS_TABLE_COLUMNS: tuple[tuple[str, bool], ...] = (
     ("L2 (nH)",     True),
     ("L3 (nH)",     True),
     ("Flags",       False),
+    # Good / Marginal / Poorly connected / Not on a plane / No model, with
+    # the reason in the tooltip - no solve needed (fypa.acpdn.inputs.rating).
+    ("Rating",      False),
 )
 
 
@@ -82,7 +86,50 @@ _CAPS_COL: dict[str, int] = {
 }
 
 
-class _CapacitorsTabMixin:
+def _apply_derating(row: dict, cap, model, group_key: str,
+                    ac_setup) -> None:
+    """Effective capacitance (DC bias, temperature, ageing), the
+    dielectric-loss factor and the tolerance for one row
+    (fypa.acpdn.derate). ``capacitance_f`` stays the nominal value the C
+    column shows; the analysis reads ``capacitance_eff_f``."""
+    from fypa.acpdn.derate import derate, dissipation_factor
+
+    grp = ac_setup.groups.get(group_key)
+    dielectric = (grp.dielectric if grp is not None and grp.dielectric
+                  else getattr(cap, "dielectric", None))
+    rated = (grp.rated_v if grp is not None and grp.rated_v
+             else cap.voltage_rating_v)
+    imported = model.table is not None
+    d = derate(model.cap_type, model.package, dielectric,
+               cap.design_voltage_v, rated,
+               enabled=ac_setup.derating and not imported,
+               dc_bias_pct=grp.dc_bias_pct if grp is not None else None,
+               temp_pct=grp.temp_pct if grp is not None else 0.0,
+               ageing_pct=grp.ageing_pct if grp is not None else 0.0)
+    active = grp.active_model() if grp is not None else None
+    if active is not None and active.capacitance_f \
+            and not row.get("capacitance_is_override"):
+        row["capacitance_f"] = active.capacitance_f
+    c_nom = row.get("capacitance_f")
+    row["dielectric"] = dielectric
+    row["derating"] = d
+    row["capacitance_eff_f"] = (None if c_nom is None
+                                else c_nom * d.factor)
+    row["df"] = (dissipation_factor(model.cap_type, dielectric)
+                 if ac_setup.freq_esr and not imported else 0.0)
+    default_tol = (5.0 if dielectric == "C0G" else
+                   20.0 if model.cap_type in (
+                       "tant_mno2", "tant_polymer", "al_elec",
+                       "al_polymer", "polymer_chip") else 10.0)
+    row["tolerance_pct"] = (grp.tolerance_pct if grp is not None
+                            and grp.tolerance_pct is not None
+                            else default_tol)
+    row["model_table"] = model.table
+    if imported:
+        row["model_known"] = True
+
+
+class _CapacitorsTabMixin(_AcStateMixin):
     """The Capacitors tab and its Tier-2 / Tier-3 solves."""
 
     # --- Capacitors tab ------------------------------------------------------
@@ -358,32 +405,60 @@ class _CapacitorsTabMixin:
     _CAPLOOP_RAIL_DEFAULTS = {
         "ripple_pct": 5.0,
         "transient_current_a": 1.0,
-        "f_max_hz": 40e6,
-        "vrm_r_ohm": 0.002,
-        "vrm_l_h": 5e-9,
+        "f_max_hz": 100e6,
+        "vrm_r_ohm": 0.001,
+        "vrm_l_h": 20e-9,
     }
 
     def _caploop_rail_config(self, rail: str) -> dict:
-        """Target-mask and VRM parameters for one rail, from the project file
-        with the defaults filled in."""
-        stored = {}
-        if getattr(self, "_project", None) is not None:
-            stored = (self._project.viewer_settings.get("caploop_rails")
-                      or {}).get(rail) or {}
+        """The rail's default target (ripple, transient current, cut-off)
+        and its regulator R-L, from the AC setup (fypa.acpdn.setup)."""
         cfg = dict(self._CAPLOOP_RAIL_DEFAULTS)
-        for key in cfg:
-            if key in stored:
+        try:
+            r = self._imp_rail_ac(rail)
+        except Exception:  # noqa: BLE001 - fall back to the defaults
+            logging.getLogger(__name__).debug("rail AC setup", exc_info=True)
+            return cfg
+        pd = r.probe_defaults or {}
+        for key in ("ripple_pct", "transient_current_a", "f_max_hz"):
+            if key in pd:
                 try:
-                    cfg[key] = float(stored[key])
+                    cfg[key] = float(pd[key])
                 except (TypeError, ValueError):
                     pass
+        cfg["vrm_r_ohm"] = float(r.vrm.r_ohm)
+        cfg["vrm_l_h"] = float(r.vrm.l_h)
         return cfg
 
     def _set_caploop_rail_config(self, rail: str, cfg: dict) -> None:
+        """Store the rail default target and the R-L values. Probes whose
+        target still follows the calculator take the new values."""
+        r = self._imp_rail_ac(rail)
+        r.probe_defaults = {k: float(cfg[k]) for k in
+                            ("ripple_pct", "transient_current_a", "f_max_hz")
+                            if k in cfg}
+        if "vrm_r_ohm" in cfg and "vrm_l_h" in cfg:
+            if (abs(float(cfg["vrm_r_ohm"]) - r.vrm.r_ohm) > 1e-15
+                    or abs(float(cfg["vrm_l_h"]) - r.vrm.l_h) > 1e-18):
+                r.vrm.assumed = False
+                r.vrm_from_preset = False
+            r.vrm.r_ohm = float(cfg["vrm_r_ohm"])
+            r.vrm.l_h = float(cfg["vrm_l_h"])
+        for p in r.probes:
+            t = p.target
+            if t.kind == "flat" and t.derived:
+                t.ripple_pct = r.probe_defaults.get("ripple_pct",
+                                                    t.ripple_pct)
+                t.transient_current_a = r.probe_defaults.get(
+                    "transient_current_a", t.transient_current_a)
+                t.f_cutoff_hz = r.probe_defaults.get("f_max_hz",
+                                                     t.f_cutoff_hz)
+                t.recompute()
+        # Kept for older builds reading the same project file.
         proj = self._ensure_project()
         rails = proj.viewer_settings.setdefault("caploop_rails", {})
         rails[rail] = {k: float(v) for k, v in cfg.items()}
-        self._display_dirty = True
+        self._ac_setup_changed()
 
     def _cap_net_layer_shapes(self, extracted):
         """Per-(layer, net) copper shapes for the capacitor analysis, cached
@@ -489,6 +564,9 @@ class _CapacitorsTabMixin:
                      time.monotonic() - _t1, len(base))
         caps = apply_cap_overrides(
             base, self._rail_to_members, directives, includes, targets)
+        from fypa.acpdn.inputs import rating, resolve_row
+        ac_setup = self._ac_setup()
+        limit_nh = ac_setup.loop_l_limit_nh
         rows: list[dict] = []
         for cap in caps:
             t1 = mounted_inductance(cap, settings)
@@ -498,14 +576,22 @@ class _CapacitorsTabMixin:
             # label - it changes no geometry, so the identity cache (which a
             # package override does not key) stays valid.
             package = pkg_over.get(cap.designator, cap.package)
-            # Part parasitics: the package library supplies the default, an
-            # explicit per-part override wins. A part the library can't
-            # classify has neither until the user supplies one.
-            model = library.get(package)
-            esl_h = esl_over.get(cap.designator,
-                                 model.esl_h if model else None)
-            esr_ohm = esr_over.get(cap.designator,
-                                   model.esr_ohm if model else None)
+            # Part parasitics (fypa.acpdn.library.resolve): a per-part
+            # override wins, then the capacitor's group model on the
+            # Capacitor Models tab, then the cited library default for its
+            # type and package (MLCC ESR by value, tantalum by case letter).
+            probe_row = {
+                "cap": cap, "package": package,
+                "capacitance_f": cap_over.get(cap.designator,
+                                              cap.capacitance_f),
+                "esl_is_override": cap.designator in esl_over,
+                "esr_is_override": cap.designator in esr_over,
+                "esl_override_h": esl_over.get(cap.designator),
+                "esr_override_ohm": esr_over.get(cap.designator),
+            }
+            model, group_key = resolve_row(probe_row, ac_setup, library)
+            esl_h = model.esl_h
+            esr_ohm = model.esr_ohm
             rows.append({
                 "cap": cap,
                 "designator": cap.designator,
@@ -555,7 +641,23 @@ class _CapacitorsTabMixin:
                 "x_mm": cap.center_xy[0],
                 "y_mm": cap.center_xy[1],
                 "layer_id": cap.mount_layer_id,
+                "footprint": cap.footprint,
+                "esl_override_h": esl_over.get(cap.designator),
+                "esr_override_ohm": esr_over.get(cap.designator),
+                "cap_type": model.cap_type,
+                "lib_package": model.package,
+                "group_key": group_key,
+                "model_origin": model.origin,
+                "model_source": model.source_text,
+                "model_confidence": model.confidence,
+                "model_known": model.known,
+                "check_datasheet": model.check_datasheet,
+                "includes_mounting": model.includes_mounting,
+                "cost": model.cost,
             })
+            rows[-1]["rating"], rows[-1]["rating_reason"] = rating(
+                rows[-1], limit_nh)
+            _apply_derating(rows[-1], cap, model, group_key, ac_setup)
         log.info("Caps report: rows built %.2fs (%d caps)",
                  time.monotonic() - _t1, len(rows))
         if not rows:
@@ -668,6 +770,15 @@ class _CapacitorsTabMixin:
         update_title = getattr(self, "_update_caps_tab_title", None)
         if update_title is not None:
             update_title(count)
+        # The AC notes in the Design issues strip read these rows.
+        refresh = getattr(self, "_refresh_design_issues", None)
+        if refresh is not None and getattr(self, "_issues_panel",
+                                           None) is not None:
+            try:
+                refresh()
+            except Exception:  # noqa: BLE001 - a status strip, never fatal
+                logging.getLogger(__name__).debug("issues refresh",
+                                                  exc_info=True)
 
     def _invalidate_caps_cache(self, *, repopulate: bool = True,
                               heavy: bool = False) -> None:
@@ -877,6 +988,11 @@ class _CapacitorsTabMixin:
 
             package_label = format_package_label(
                 row.get("package"), footprint_convention)
+            if not row.get("package") and row.get("cap_type"):
+                from fypa.acpdn.library import package_label as _lib_label
+                package_label = _lib_label(row.get("cap_type"),
+                                           row.get("lib_package"),
+                                           footprint_convention)
 
             cells = (
                 None,  # action
@@ -900,6 +1016,7 @@ class _CapacitorsTabMixin:
                 row.get("l2_nh"),
                 row.get("l3_nh"),
                 ", ".join(row.get("flags", ())) or "-",
+                row.get("rating") or "-",
             )
             for c, (col_label, is_numeric) in enumerate(cols):
                 if c in (self._CAPS_ACTION_COL, self._CAPS_USE_COL):
@@ -955,6 +1072,11 @@ class _CapacitorsTabMixin:
                             "press Compute Tier 2/3.")
                 if col_label == "Flags":
                     item.setToolTip(self._cap_flags_tooltip(row))
+                if col_label == "Rating":
+                    item.setToolTip(row.get("rating_reason") or "")
+                    if row.get("rating") in ("Poorly connected", "No model",
+                                             "Not on a plane"):
+                        item.setForeground(warn_fg)
                 if col_label == "C (µF)":
                     item.setToolTip(self._cap_value_tooltip(row))
                     if row.get("capacitance_is_override"):
@@ -993,10 +1115,19 @@ class _CapacitorsTabMixin:
                             "removes the part from the impedance model.")
                         item.setForeground(action_fg)
                     else:
-                        item.setToolTip(
-                            f"Typical equivalent series {what} for a "
-                            f"{package_label} package. Double-click to "
-                            "override this part.")
+                        src = row.get("model_source") or ""
+                        conf = row.get("model_confidence") or ""
+                        tip = (f"Typical equivalent series {what} for a "
+                               f"{package_label} package"
+                               + (f" ({src}, confidence {conf})" if src
+                                  else "") + ".")
+                        if row.get("check_datasheet"):
+                            tip += (" This type's ESR depends on the part "
+                                    "number - check the datasheet.")
+                        tip += (" Double-click to override this part, or set "
+                                "a model for its whole group on Capacitor "
+                                "Models.")
+                        item.setToolTip(tip)
                         item.setForeground(muted_fg)
                 if col_label == "Target":
                     item.setToolTip(
@@ -1317,6 +1448,13 @@ class _CapacitorsTabMixin:
         # Display-dirty, not project-dirty: an include/target choice never
         # stales the FEM solve, it only changes this tab's analysis.
         self._display_dirty = True
+        # Capacitor overrides travel with the design in the setup sidecar.
+        try:
+            from fypa.viewer.setup_restore import schedule_setup_save
+            schedule_setup_save(self)
+        except Exception:  # noqa: BLE001 - saving must never break an edit
+            logging.getLogger(__name__).debug("sidecar save failed",
+                                              exc_info=True)
         self._invalidate_caps_cache()
         # Every one of these overrides is an input to the impedance model --
         # C and the parasitics directly, include/target through which branches
@@ -1508,6 +1646,12 @@ class _CapacitorsTabMixin:
                 skipped += 1
                 reason = row["l2_reason"]
                 skip_reasons[reason] = skip_reasons.get(reason, 0) + 1
+
+        # Ratings read the best available loop inductance, which just moved.
+        from fypa.acpdn.inputs import rating
+        limit_nh = self._ac_setup().loop_l_limit_nh
+        for row in rows:
+            row["rating"], row["rating_reason"] = rating(row, limit_nh)
 
         # Per-rail rollup: what each IC sees with its caps in parallel.
         from fypa.caploop.tier3 import rail_rollup

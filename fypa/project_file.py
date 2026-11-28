@@ -491,6 +491,11 @@ class ProjectFile:
     # WhatIfScenario.to_dict, so loading a .fypa doesn't import numpy.
     # ``result_pickle`` inside each is made relative on save.
     what_ifs: list[dict[str, Any]] = field(default_factory=list)
+    # AC analysis setup (probes, regulator models, capacitor groups, cases,
+    # virtual capacitors) - a plain dict from fypa.acpdn.setup.AcSetup.to_dict
+    # so loading a .fypa doesn't import the AC stack. Additive: older files
+    # lack it and older builds ignore it, so the schema version is unchanged.
+    ac_setup: dict[str, Any] = field(default_factory=dict)
 
     # ---- Gerber-import fields (schema v2) --------------------------------
     # Populated when the project was imported from Gerber files instead of
@@ -545,6 +550,7 @@ class ProjectFile:
                 {**dict(w), "result_pickle": _rel(w.get("result_pickle"), base)}
                 for w in self.what_ifs if isinstance(w, dict)
             ],
+            "ac_setup": dict(self.ac_setup),
             "source_kind": self.source_kind,
             "gerber_files": [_rel(p, base) for p in self.gerber_files],
             "drill_files": [_rel(p, base) for p in self.drill_files],
@@ -607,6 +613,9 @@ class ProjectFile:
                 {**dict(w), "result_pickle": _abs(w.get("result_pickle"), base)}
                 for w in doc.get("what_ifs", []) if isinstance(w, dict)
             ],
+            # Additive: older files have no AC setup.
+            ac_setup=(dict(doc.get("ac_setup"))
+                      if isinstance(doc.get("ac_setup"), dict) else {}),
             source_kind=str(doc.get("source_kind", "altium")),
             gerber_files=[_abs(p, base) for p in doc.get("gerber_files", [])
                           if p],

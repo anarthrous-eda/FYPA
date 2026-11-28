@@ -521,6 +521,7 @@ class _DesignIssuesMixin:
         issues = collect_design_issues(
             md if isinstance(md, dict) else None,
             bridges_as_warnings=bridges)
+        issues = list(issues) + self._ac_design_issues()
         changed = tuple(issues) != self._design_issues
         self._design_issues = tuple(issues)
         if changed:
@@ -543,6 +544,50 @@ class _DesignIssuesMixin:
         if fresh and panel is not None:
             if show_issue_summary(self, issues):
                 panel.set_expanded(True)
+
+    def _ac_design_issues(self) -> list:
+        """AC-mode notes from the capacitor rows, once they exist: parts
+        with no model (left out of every impedance level) and parts whose
+        ESR is only a starting value. Never errors - the AC analysis is
+        optional."""
+        from fypa.design_issues import NOTE, WARNING, DesignIssue
+
+        mode = getattr(self, "_product_mode", None)
+        if mode is not None and mode() != "ac":
+            return []
+        rows = getattr(self, "_caps_rows_cache", None) or []
+        out = []
+        no_model = sorted(r["designator"] for r in rows
+                          if r.get("included", True)
+                          and not r.get("model_known", True))
+        if no_model:
+            out.append(DesignIssue(
+                WARNING, "cap-no-model", "Capacitor without a model",
+                f"{len(no_model)} capacitor(s) have no ESL / ESR for their "
+                "type and package, so they are left out of the impedance - "
+                "set a model on Capacitor Models.",
+                designators=tuple(no_model)))
+        check = sorted(r["designator"] for r in rows
+                       if r.get("included", True)
+                       and r.get("check_datasheet"))
+        if check:
+            out.append(DesignIssue(
+                NOTE, "cap-esr-check", "Capacitor ESR is a starting value",
+                f"{len(check)} tantalum / polymer / aluminium capacitor(s) use "
+                "a library ESR that depends on the part number - check the "
+                "datasheet and set it on Capacitor Models.",
+                designators=tuple(check)))
+        no_plane = sorted({r["rail"] for r in rows
+                           if r.get("included", True)
+                           and r.get("cap") is not None
+                           and r["cap"].cavity is None})
+        if no_plane:
+            out.append(DesignIssue(
+                NOTE, "cap-no-plane", "Capacitor not on a plane pair",
+                "Some capacitors reach no plane pair, so the quasi-static "
+                "and plane levels cannot place them; they stay in the "
+                "lumped model.", nets=tuple(no_plane)))
+        return out
 
     def _on_issues_expanded(self, on: bool) -> None:
         """Give the opened list its height (the one the user last left it

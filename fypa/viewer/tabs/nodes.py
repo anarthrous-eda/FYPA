@@ -399,6 +399,14 @@ class _NodesTabMixin:
                     and not getattr(self, "_impedance_populated", True)):
                 self._impedance_populated = True
                 self._populate_impedance_tab()
+        elif index == getattr(self, "_capmodels_tab_index", -1):
+            # Grouped capacitor models: needs the capacitor rows, like the
+            # Capacitors tab - Run button until the check has run.
+            self._sync_capmodels_page()
+            if (getattr(self, "_caps_rows_cache", None) is not None
+                    and not getattr(self, "_capmodels_populated", True)):
+                self._capmodels_populated = True
+                self._populate_capmodels_tab()
         elif index == getattr(self, "_topology_tab_index", -1):
             if not getattr(self, "_topology_populated", True):
                 self._topology_populated = True

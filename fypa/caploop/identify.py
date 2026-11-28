@@ -20,6 +20,8 @@ import math
 import re
 from dataclasses import dataclass
 
+import numpy as np
+import shapely
 import shapely.geometry
 import shapely.geometry.base
 
@@ -150,6 +152,12 @@ class CapInstance:
     # removes it from the analysis entirely, so re-checking its box must
     # write ``include=True``, not ``None``.
     auto_detected: bool = True
+    # Dielectric code read from the part's parameters ("X7R", "C0G", …), for
+    # DC-bias derating and the dissipation factor; None when none is named.
+    dielectric: str | None = None
+    # Manufacturer part number from the part's parameters, for grouping
+    # capacitors by part on Capacitor Models; None when none is named.
+    part_number: str | None = None
 
 
 # --- part-value parsing ---------------------------------------------------
@@ -270,6 +278,27 @@ def _parse_banded_tokens(
     return None
 
 
+# Parameter names a manufacturer part number is stored under, most specific
+# first (Altium libraries, octopart / supplier plug-ins, KiCad fields).
+_PART_NUMBER_KEYS = (
+    "Manufacturer Part Number", "Manufacturer Part Number 1",
+    "Mfr Part Number", "Mfr. Part Number", "MPN", "Manufacturer_PN",
+    "Part Number", "PartNumber", "MFR_PN", "Mfr_PN", "PN",
+)
+
+
+def part_number_of(*param_dicts) -> str | None:
+    """The part's manufacturer part number, or None."""
+    for params in param_dicts:
+        if not params:
+            continue
+        for key in _PART_NUMBER_KEYS:
+            text = _ci_param(params, key)
+            if text and text.strip() and text.strip() not in ("*", "-"):
+                return text.strip()
+    return None
+
+
 def parse_cap_params(
     pcb_comp: RawPcbComponent,
     sch_params: dict[str, str] | None,
@@ -318,6 +347,20 @@ def parse_cap_params(
 
 # --- escape-via association -------------------------------------------------
 
+def _via_arrays(extracted: ExtractedProject
+                ) -> tuple[np.ndarray, np.ndarray]:
+    """Via centres and nets as arrays. Callers that look up many parts
+    compute this once and pass it to :func:`associate_escape_vias`. (A
+    module-level cache holding the design alive was tried and dropped: it
+    kept every loaded design - and what hangs off it - reachable, which
+    corrupted the heap at garbage collection in the Qt test suite.)"""
+    vias = extracted.vias
+    xy = np.asarray([(v.center.x, v.center.y) for v in vias],
+                    dtype=np.float64).reshape(-1, 2)
+    net = np.asarray([v.net_index for v in vias], dtype=np.int64)
+    return xy, net
+
+
 def associate_escape_vias(
     pads: list[RawPad],
     extracted: ExtractedProject,
@@ -325,6 +368,7 @@ def associate_escape_vias(
     enabled_layers: list[int],
     settings: CapLoopSettings,
     mount_layer_id: int | None = None,
+    via_arrays: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> tuple[EscapeVia, ...]:
     """Escape vias serving one side (one net group) of a capacitor.
 
@@ -376,41 +420,64 @@ def associate_escape_vias(
             poly = None
         pad_polys.append(poly)
 
-    def _edge_distance(x: float, y: float) -> float:
-        point = shapely.geometry.Point(x, y)
-        best = math.inf
+    def _edge_distances(xy: np.ndarray) -> np.ndarray:
+        """Distance from each point to the nearest pad edge (0 inside a
+        pad), all points at once: on a device with hundreds of pins the
+        point-by-point loop was the slowest step of placing a probe."""
+        best = np.full(xy.shape[0], np.inf)
+        if xy.shape[0] == 0:
+            return best
+        pts = shapely.points(xy)
+        polys = [p for p in pad_polys if p is not None and not p.is_empty]
+        if polys:
+            d = shapely.distance(np.asarray(polys, dtype=object)[:, None],
+                                 pts[None, :])
+            best = np.minimum(best, np.min(d, axis=0))
         for pad, poly in zip(pads, pad_polys):
-            if poly is not None and not poly.is_empty:
-                best = min(best, poly.distance(point))
-            else:
+            if poly is None or poly.is_empty:
                 inscribed = 0.5 * min(pad.width_mm, pad.height_mm)
-                centre = math.hypot(x - pad.center.x, y - pad.center.y)
-                best = min(best, max(0.0, centre - inscribed))
-        return 0.0 if best is math.inf else best
+                centre = np.hypot(xy[:, 0] - pad.center.x,
+                                  xy[:, 1] - pad.center.y)
+                best = np.minimum(best, np.maximum(0.0, centre - inscribed))
+        return np.where(np.isinf(best), 0.0, best)
 
     candidates: list[EscapeVia] = []
-    for vi, v in enumerate(extracted.vias):
-        if v.net_index not in side_net_indices:
-            continue
-        dist = min(
-            (math.hypot(v.center.x - p.center.x, v.center.y - p.center.y)
-             for p in pads),
-            default=math.inf,
-        )
-        if dist > settings.escape_via_search_mm:
-            continue
-        span = tuple(_via_pad_layer_span(
-            v.layer_start, v.layer_end, enabled_layers))
-        if mount_layer_id is not None and mount_layer_id not in span:
-            continue
-        candidates.append(EscapeVia(
-            via_index=vi,
-            x_mm=v.center.x, y_mm=v.center.y,
-            dist_mm=dist,
-            escape_mm=_edge_distance(v.center.x, v.center.y),
-            drill_mm=v.hole_diameter_mm,
-            span=span,
-        ))
+    via_xy, via_net = (via_arrays if via_arrays is not None
+                       else _via_arrays(extracted))
+    if pads and via_xy.shape[0] and side_net_indices:
+        pad_xy = np.asarray([(p.center.x, p.center.y) for p in pads])
+        wanted = np.fromiter(side_net_indices, dtype=np.int64,
+                             count=len(side_net_indices))
+        idx = np.flatnonzero(np.isin(via_net, wanted))
+        # Nearest pad centre per same-net via - the min over pads the
+        # per-via loop took, as array operations in chunks.
+        dists = np.full(idx.size, np.inf)
+        for k in range(0, idx.size, 4096):
+            chunk = via_xy[idx[k:k + 4096]]
+            dd = np.hypot(chunk[:, None, 0] - pad_xy[None, :, 0],
+                          chunk[:, None, 1] - pad_xy[None, :, 1])
+            dists[k:k + 4096] = dd.min(axis=1)
+        near = dists <= settings.escape_via_search_mm
+        kept: list[tuple[int, float, tuple[int, ...]]] = []
+        for vi, dist in zip(idx[near].tolist(), dists[near].tolist()):
+            v = extracted.vias[vi]
+            span = tuple(_via_pad_layer_span(
+                v.layer_start, v.layer_end, enabled_layers))
+            if mount_layer_id is not None and mount_layer_id not in span:
+                continue
+            kept.append((vi, dist, span))
+        if kept:
+            escape = _edge_distances(via_xy[[k[0] for k in kept]])
+            for (vi, dist, span), esc in zip(kept, escape.tolist()):
+                v = extracted.vias[vi]
+                candidates.append(EscapeVia(
+                    via_index=vi,
+                    x_mm=v.center.x, y_mm=v.center.y,
+                    dist_mm=dist,
+                    escape_mm=esc,
+                    drill_mm=v.hole_diameter_mm,
+                    span=span,
+                ))
 
     if candidates:
         candidates.sort(key=lambda e: e.dist_mm)
@@ -884,6 +951,7 @@ def identify_capacitors(
     }
 
     caps: list[CapInstance] = []
+    via_arrays = _via_arrays(extracted)      # once for every capacitor
     for ci, comp in enumerate(extracted.pcb_components):
         name_for_match = comp.source_designator or comp.designator
         if not name_for_match or not _CAP_DESIGNATOR_RE.match(name_for_match):
@@ -931,10 +999,12 @@ def identify_capacitors(
 
         vias_rail = associate_escape_vias(
             [extracted.pads[pi] for pi in pads_rail], extracted,
-            rail_idx_set, enabled_layers, settings, mount_layer_id)
+            rail_idx_set, enabled_layers, settings, mount_layer_id,
+            via_arrays=via_arrays)
         vias_return = associate_escape_vias(
             [extracted.pads[pi] for pi in pads_return], extracted,
-            return_idx_set, enabled_layers, settings, mount_layer_id)
+            return_idx_set, enabled_layers, settings, mount_layer_id,
+            via_arrays=via_arrays)
         reach_rail = expand_reachable_layers(
             vias_rail, extracted, rail_idx_set, enabled_layers, settings)
         reach_return = expand_reachable_layers(
@@ -956,6 +1026,15 @@ def identify_capacitors(
             comp,
             sch_params_by_designator.get(comp.source_designator)
             or sch_params_by_designator.get(comp.designator))
+        part_number = part_number_of(
+            sch_params_by_designator.get(comp.source_designator)
+            or sch_params_by_designator.get(comp.designator),
+            comp.parameters)
+        from fypa.acpdn.derate import detect_dielectric
+        dielectric = detect_dielectric(
+            sch_params_by_designator.get(comp.source_designator)
+            or sch_params_by_designator.get(comp.designator),
+            comp.parameters)
 
         rail_member_names = rail_members_by_primary.get(
             rail_group, {rail_net})
@@ -1033,6 +1112,8 @@ def identify_capacitors(
             flags=tuple(flags),
             included=include_overrides.get(comp.designator, True),
             auto_detected=on_rails,
+            dielectric=dielectric,
+            part_number=part_number,
         ))
 
     caps.sort(key=lambda c: (c.rail_group, c.designator))

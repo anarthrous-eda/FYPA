@@ -183,6 +183,52 @@ def mesh_map_png(parts: list[tuple[np.ndarray, np.ndarray, np.ndarray]],
 
 # --- impedance ------------------------------------------------------------------
 
+_PROBE_COLORS = ("#1a5fbf", "#c2185b", "#2e7d32", "#ef6c00", "#6a1b9a",
+                 "#00838f")
+
+
+def impedance_probes_png(freqs_hz: np.ndarray,
+                         curves: list[tuple[str, np.ndarray, np.ndarray]],
+                         title: str = "") -> bytes:
+    """|Z(f)| at each probe with its own mask (``(name, |Z|, mask)``, mask
+    ``inf`` where nothing is required)."""
+    fig = Figure(figsize=(6.2, 3.6))
+    ax = fig.add_axes((0.12, 0.15, 0.84, 0.76))
+    f = np.asarray(freqs_hz, dtype=np.float64)
+    lo, hi = math.inf, 0.0
+    for k, (name, z, mask) in enumerate(curves[:6]):
+        col = _PROBE_COLORS[k % len(_PROBE_COLORS)]
+        z = np.asarray(z, dtype=np.float64)
+        ax.loglog(f, z * 1e3, color=col, linewidth=1.5, label=f"|Z| {name}")
+        m = np.asarray(mask, dtype=np.float64)
+        if np.isfinite(m).any():
+            ax.loglog(f, np.where(np.isfinite(m), m * 1e3, np.nan),
+                      color=col, linestyle="--", linewidth=1.0,
+                      label=f"target {name}")
+            fm = m[np.isfinite(m)]
+            lo, hi = min(lo, float(fm.min()) * 1e3), max(hi, float(fm.max())
+                                                         * 1e3)
+        fz = z[np.isfinite(z)]
+        if fz.size:
+            lo = min(lo, float(fz.min()) * 1e3)
+            hi = max(hi, float(fz.max()) * 1e3)
+    if math.isfinite(lo) and hi > 0:
+        ax.set_ylim(max(lo / 3, 1e-4), hi * 3)
+    ax.set_xlim(f[0], f[-1])
+    if title:
+        ax.set_title(title, fontsize=8, color=MUTED)
+    ax.set_xlabel("Frequency (Hz)", fontsize=8, color=MUTED)
+    ax.set_ylabel("|Z| (mΩ)", fontsize=8, color=MUTED)
+    ax.tick_params(labelsize=7, colors=MUTED)
+    ax.grid(True, which="major", color=BORDER, linewidth=0.6)
+    ax.legend(fontsize=6.5, loc="upper left", ncol=2, frameon=False)
+    for s in ax.spines.values():
+        s.set_color(BORDER)
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=150)
+    return buf.getvalue()
+
+
 def impedance_png(freqs_hz: np.ndarray, z_mag: np.ndarray,
                   target_ohm: float | None, f_max_hz: float | None,
                   worst: tuple[float, float] | None = None) -> bytes:

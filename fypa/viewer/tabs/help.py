@@ -398,7 +398,10 @@ heatmap</i> colours each included capacitor's pads by its loop inductance.</p>
   <tr><td>Click <b>Target</b></td><td>Choose which sink the loop closes to (default: the largest-current sink on the rail)</td></tr>
 </table>
 <p class='muted'>Leave an override field empty to go back to the value read
-from the part or the package default.</p>
+from the part, its group model or the library default.</p>
+<p><b>Rating</b> says how well each part is connected, with the reason on
+hover: Good, Marginal or Poorly connected against the loop-inductance limit
+(Impedance &rarr; Capacitors), Not on a plane, or No model.</p>
 
 <h3>Tiers</h3>
 <p><b>L1</b> is a closed-form estimate, filled in straight away.
@@ -407,17 +410,71 @@ inductance (L2) and assembles the full capacitor &rarr; plane &rarr; IC loop
 (L3). It is slower, but accurate on split and perforated planes where L1
 is not.</p>
 """),
+    ("Cap Models", """
+<p>AC + DC mode. One row per group of identical capacitors (same type,
+package and value - or package only, see <i>Group by</i>) with the model the
+group uses. Double-click <b>ESL</b>, <b>ESR</b> or <b>Cost</b> to set a model
+for the whole group, <b>Type</b> or <b>Package</b> to correct what was read
+from the footprint, and <b>Model</b> to switch between candidate models, add
+one, or mark one as already including its mounting inductance. A per-part
+override on the Capacitors tab still wins.</p>
+<p>The <b>Library</b> page lists the built-in defaults with their source and
+a confidence rating: MLCC ESL per case size and ESR by capacitance (Intel/Altera
+PDN Tool 2.0), tantalum ESL by case letter (KYOCERA AVX), polymer and
+aluminium examples. Tantalum, polymer and aluminium ESR depends on the part
+number - check the datasheet. The MLCC package table below it edits a whole
+case size. <b>Export</b> / <b>Import</b> share group models as a file.</p>
+<p><b>C eff</b> is the capacitance after DC-bias, temperature and ageing
+derating; FYPA estimates the bias loss from a generic curve - double-click it
+to enter the vendor's figure, the tolerance and the dielectric. Right-click a
+group to <b>Import a vendor model</b> (.s2p, .s1p or a SPICE subcircuit),
+which replaces its C / ESR / ESL with the measured curve.</p>
+"""),
     ("Impedance", """
-<p>A rail's |Z(f)| - regulator, decoupling capacitors and
-plane-pair capacitance in parallel - plotted against a target mask of
-Z<sub>target</sub> = V &middot; ripple&nbsp;% / I<sub>transient</sub> up to
-F_MAX. Set the ripple, transient current, F_MAX and regulator R / L in the
-left panel, then click <b>Apply &amp; Recompute</b>; the values are saved in
-the .fypa per rail. The package library below sets the default ESL / ESR
-for each case size.</p>
-<p><i>Show individual capacitors</i> draws each part's own curve faintly;
-hover a curve to highlight it and show its designator. The capacitors come
-from the Capacitors tab, including its <b>Use</b> ticks and overrides.</p>
+<p>AC + DC mode. Impedance against frequency, read at <b>probes</b> - a
+device's power pins (one probe per SINK is made for you), a pin group, a pin
+pair or a point on the plane - against each probe's target.</p>
+<h3>Levels</h3>
+<table>
+  <tr><th>Level</th><th>What it shows</th></tr>
+  <tr><td><b>Lumped</b></td><td>Every capacitor, the regulator and the
+  plane capacitance in parallel. Instant, and the same everywhere on the rail
+  - it does not say where.</td></tr>
+  <tr><td><b>Quasi-static</b></td><td>The plane pair's inductance and
+  resistance between every capacitor, the regulator and each probe: a curve
+  per probe. Valid below the first plane resonance.</td></tr>
+  <tr><td><b>Plane solve</b></td><td>The plane pair as a lossy cavity: adds
+  its resonances, the <b>Map</b> and the <b>Resonances</b> list.</td></tr>
+</table>
+<p>The two plane levels need <b>Run plane model</b>; the result is cached,
+so cases, capacitor models and targets update at once afterwards.</p>
+<h3>Targets and the regulator</h3>
+<p>The rail default target is V &middot; ripple&nbsp;% / I<sub>transient</sub>
+up to the cut-off; <b>Target&hellip;</b> sets a probe's own target (flat,
+bands or points, with TI's 0.5&middot;I option and a share of the budget kept
+for DC drop). The regulator starts as an <i>assumed</i> R-L preset for its
+type: below its loop bandwidth the curve depends on that guess, so the band is
+shaded and not judged until you enter real values. <i>Advanced</i> adds the
+four-element model, an imported output impedance, phases and output-capacitor
+handling.</p>
+<h3>Cases and views</h3>
+<p><b>Cases&hellip;</b> makes what-ifs: capacitors left off, groups on
+another candidate model, <i>virtual capacitors</i> placed where there are
+none, and presets (bare board, no decoupling, bulk only). Overlay cases with
+<i>Compare cases</i>. <b>Optimise decoupling&hellip;</b> finds the fewest
+capacitors that still meet every target - leaving parts off and swapping
+groups to their candidate models, never moving anything - and saves the
+result as a new case. The <b>Capacitors</b> view ranks parts by how much the
+first probe's worst peak rises without them and gives each one's loop
+inductance to the probe; <b>Noise</b> estimates a load step and a resonant
+load; <b>Export</b> writes CSV, Touchstone or the case's BOM changes.</p>
+<p><b>Capacitor model depth</b> switches derating and the
+frequency-dependent ESR (dielectric loss) on or off, and <b>Series
+parts&hellip;</b> gives beads and sense resistors in the rail an AC model.
+<i>Tolerance envelope</i> shades the spread of |Z| with every capacitor
+within its tolerance.</p>
+<p><i>Show individual capacitors</i> draws each part's own curve faintly
+(lumped level); hover a curve to highlight it and show its designator.</p>
 """),
     ("Messages", """
 <p>Every log message since FYPA started (loader, solver, editor),

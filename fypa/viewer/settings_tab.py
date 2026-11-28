@@ -852,6 +852,9 @@ class _SettingsTabMixin:
             cl_row.addStretch(1)
             _cl_layout.addRow(cl_row)
         advanced_layout.addWidget(caploop_box)
+        # AC-only: hidden in DC mode (fypa.viewer.product_mode).
+        self._settings_caploop_box = caploop_box
+        caploop_box.setVisible(self._product_mode() == "ac")
         advanced, _adv_header = self._make_collapsible_section(
             "Advanced - mesh accuracy and capacitor loop inductance",
             advanced_body, expanded=False)

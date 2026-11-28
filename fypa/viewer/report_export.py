@@ -253,7 +253,9 @@ class _ReportExportMixin:
             self._write_report(path, fmt, settings, decoupling, note,
                                json_sidecar, open_after)
 
-        if "decoupling" in settings.sections:
+        product_mode = getattr(self, "_product_mode", None)
+        ac_mode = product_mode is None or product_mode() == "ac"
+        if "decoupling" in settings.sections and ac_mode:
             # Loads the design first when this viewer came from the solve
             # cache and holds none; if that fails the rows come back empty
             # and _report_decoupling carries the reason into the report.
@@ -323,6 +325,13 @@ class _ReportExportMixin:
                         f"loop L {l_best:.2g} nH")
                     flagged.append((r["designator"], why, l_best))
             summary = rollup.get(rail)
+            z_png = impedance_png(f, z, target if math.isfinite(target)
+                                  else None, f_max, shown)
+            probe_png = getattr(self, "_report_probe_png", None)
+            if probe_png is not None:
+                z_png = probe_png(rail) or z_png
+            probe_note = getattr(self, "_report_probe_note", None)
+            rail_note = tier_note + (probe_note(rail) if probe_note else "")
             out[rail] = DecouplingResult(
                 analysed=True,
                 target_ohm=target if math.isfinite(target) else None,
@@ -336,12 +345,55 @@ class _ReportExportMixin:
                                if summary is not None
                                and getattr(summary, "parallel_h", None)
                                else None),
-                tier_note=tier_note, flagged=flagged,
+                tier_note=rail_note, flagged=flagged,
                 skipped=list(res.skipped), cap_rows=cap_rows,
-                z_png=impedance_png(f, z, target if math.isfinite(target)
-                                    else None, f_max, shown),
+                z_png=z_png,
             )
         return out, ""
+
+    def _report_probe_png(self, rail: str) -> bytes | None:
+        """The per-probe figure of the last quasi-static or plane run on
+        this rail (each probe with its own target), else None."""
+        res = getattr(self, "_imp_result", None)
+        if res is None or res.rail != rail or res.level == "lumped" \
+                or not res.curves:
+            return None
+        from fypa.report.figures import impedance_probes_png
+        lvl = "plane solve" if res.level == "plane" else "quasi-static"
+        try:
+            return impedance_probes_png(
+                res.freqs_hz,
+                [(cv.probe.name, np.abs(cv.z), cv.mask) for cv in res.curves],
+                title=f"{rail} - {lvl}, case {res.case_name}")
+        except Exception:  # noqa: BLE001 - the lumped figure stands in
+            log.warning("Per-probe report figure failed", exc_info=True)
+            return None
+
+    def _report_probe_note(self, rail: str) -> str:
+        """The per-probe verdicts of the last quasi-static or plane run on
+        this rail, for the report (the plot above is the lumped model)."""
+        res = getattr(self, "_imp_result", None)
+        if res is None or res.rail != rail or res.level == "lumped":
+            return ""
+        lvl = "plane solve" if res.level == "plane" else "quasi-static"
+        parts = []
+        for cv in res.curves:
+            v = cv.verdict
+            if not v.has_target:
+                parts.append(f"{cv.probe.name}: no target")
+            elif v.passes:
+                parts.append(f"{cv.probe.name}: meets target to "
+                             f"{cv.probe.target.f_cutoff_hz / 1e6:.3g} MHz")
+            else:
+                parts.append(f"{cv.probe.name}: misses target from "
+                             f"{(v.first_breach_hz or 0) / 1e6:.3g} MHz "
+                             f"({v.worst_ratio:.2f}x at worst)")
+        extra = ""
+        if res.level == "plane" and res.modes:
+            extra = (f" First plane resonance "
+                     f"{res.modes[0][0] / 1e6:.3g} MHz.")
+        return (f" Per-probe impedance ({lvl}, case {res.case_name}): "
+                + "; ".join(parts) + "." + extra)
 
     def _write_report(self, path: Path, fmt: str, settings: ReportSettings,
                       decoupling, decoupling_note: str, json_sidecar: bool,

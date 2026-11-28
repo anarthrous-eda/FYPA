@@ -222,6 +222,30 @@ loss. See the module docstring and `tests/test_thermal_board.py`.
 > driven from [../altium_viewer.py](../altium_viewer.py) instead. `ui.py`
 > remains in the tree for now but is unused.
 
+### `fem.py` - public P1 building blocks (FYPA addition)
+
+New module, not in upstream. `solver.solve` assembles its system internally
+and returns only the solved fields; the AC plane-pair analysis in
+`fypa.acpdn` needs the matrices themselves. `fem.py` exposes:
+
+* `triangulate` - one polygon through the same Triangle path as `mesh.py`
+  (uniform or graded), returning plain arrays;
+* `assemble_p1` - the cotangent stiffness and the (lumped or consistent)
+  mass matrix of linear triangles;
+* `merge_dofs` - tie groups of nodes into one equipotential degree of
+  freedom (finite-size ports);
+* `SpdSolver` - factorise a real SPD matrix once (PARDISO, else SuperLU)
+  and solve many right-hand sides;
+* `lowest_modes` - the lowest eigenpairs of `K φ = λ M φ` by shift-invert
+  Lanczos.
+
+Everything is real-valued: the AC analysis puts frequency into complex
+scalars multiplying these real matrices, so PARDISO (whose Python binding is
+real-only) stays usable. Nothing in `solver.py` changed. The Tier-2
+capacitor solve (`fypa.caploop.tier2_fem`) still reaches the assembled
+system by wrapping `_solve_robust`; moving it onto `fem.py` would change its
+port model and is left for later.
+
 ### Other files
 
 Unchanged from upstream beyond the PEP-695 generic-syntax port. Consult

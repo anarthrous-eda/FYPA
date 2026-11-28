@@ -181,7 +181,7 @@ def test_unrecognised_package_shows_no_defaults(qapp):
     v._loaded_project = types.SimpleNamespace(
         extracted=_standard_cap_project(
             pcb_components=(dataclasses.replace(
-                _comp("C1"), footprint="FP-TCJD-MFG"),)))
+                _comp("C1"), footprint="FP-XQ17-MFG"),)))
     v._caps_tab_index = v.tabs.addTab(v._build_capacitors_tab(), "Capacitors")
     v._populate_caps_table()
     assert _cell(v, "Pkg").text() == "-"
@@ -590,7 +590,7 @@ def test_package_override_relabels_the_cell_and_moves_the_parasitics(viewer):
 def test_package_override_admits_an_unrecognised_footprint(qapp):
     """A footprint the parser can't classify is the case the picker exists
     for - one choice, and the part is in the impedance model."""
-    v = _viewer_with(qapp, footprint="FP-TCJD-MFG",
+    v = _viewer_with(qapp, footprint="FP-XQ17-MFG",
                      parameters={"Value": "10uF"})
     assert _cell(v, "Pkg").text() == "-"
     assert _cell(v, "ESL (nH)").text() == "-"

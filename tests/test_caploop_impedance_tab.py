@@ -88,6 +88,9 @@ def viewer(qapp):
     v._populate_caps_table()
     v._impedance_tab_index = v.tabs.addTab(v._build_impedance_tab(),
                                            "Impedance")
+    # The MLCC package table lives on the Capacitor Models tab.
+    v._capmodels_tab_index = v.tabs.addTab(v._build_capmodels_tab(),
+                                           "Cap Models")
     rails = v._impedance_rails()
     v.imp_rail_combo.addItems(rails)
     v._load_impedance_rail_config(rails[0])
@@ -635,7 +638,7 @@ def test_a_non_smd_part_is_excluded_with_a_reason(qapp):
     proj = _project_with()
     proj = dataclasses.replace(proj, pcb_components=(
         dataclasses.replace(proj.pcb_components[0],
-                            footprint="FP-TCJD-MFG"),))
+                            footprint="FP-XQ17-MFG"),))
     v = _Viewer(project_data=proj)
     v._caps_tab_index = v.tabs.addTab(v._build_capacitors_tab(), "Capacitors")
     v._populate_caps_table()
@@ -743,3 +746,24 @@ def test_populating_flag_is_cleared_even_if_filling_raises(viewer, monkeypatch):
     with pytest.raises(RuntimeError):
         viewer._populate_package_table()
     assert viewer._imp_pkg_populating is False
+
+
+def test_a_tantalum_footprint_takes_the_library_defaults(qapp):
+    """A tantalum part is no longer left out: its case letter selects the
+    library ESL (KYOCERA AVX) and a starting ESR marked check-datasheet."""
+    import dataclasses
+    proj = _project_with()
+    proj = dataclasses.replace(proj, pcb_components=(
+        dataclasses.replace(proj.pcb_components[0],
+                            footprint="CAPMP7343X310N"),))
+    v = _Viewer(project_data=proj)
+    v._caps_tab_index = v.tabs.addTab(v._build_capacitors_tab(), "Capacitors")
+    v._populate_caps_table()
+    v._impedance_tab_index = v.tabs.addTab(v._build_impedance_tab(),
+                                           "Impedance")
+    row = v._caps_rows_cache[0]
+    assert row["cap_type"] == "tant_mno2" and row["lib_package"] == "D"
+    assert row["check_datasheet"]
+    r = v._compute_rail_impedance("+3V3")
+    assert len(r.branches) == 1
+    assert r.branches[0].esl_h == pytest.approx(2.4e-9)

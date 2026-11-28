@@ -345,10 +345,14 @@ def save_setup_now(window) -> Path | None:
     held = list(getattr(window, "_setup_held", None) or [])
     loaded = getattr(window, "_loaded_project", None)
     extracted = getattr(loaded, "extracted", None)
+    ac_setup = dict(getattr(proj, "ac_setup", None) or {})
+    cap_overrides = [c.to_dict() for c in
+                     (getattr(proj, "cap_overrides", None) or [])]
     try:
         previous = load_setup(*paths) if extracted is None else None
         return save_setup(*paths, directives, copper, extracted=extracted,
-                          held=held, previous=previous)
+                          held=held, previous=previous, ac_setup=ac_setup,
+                          cap_overrides=cap_overrides)
     except Exception:  # noqa: BLE001 - saving must never break an edit
         log.warning("Couldn't save the setup sidecar", exc_info=True)
         return None
@@ -393,3 +397,34 @@ __all__ = [
     "confirm_solve_with_held", "flush_setup_save", "open_setup_review",
     "save_setup_now", "schedule_setup_save", "stamp_held",
 ]
+
+
+def restore_ac_from_sidecar(window) -> bool:
+    """Adopt the AC setup and capacitor overrides saved beside the design
+    when the window's project has none (a fresh import of a design that was
+    set up before). Returns True when anything was adopted."""
+    from fypa.project_file import CapOverride
+    from fypa.setup_sidecar import load_setup
+
+    proj = getattr(window, "_project", None)
+    if proj is None or proj.ac_setup or proj.cap_overrides:
+        return False
+    paths = _design_paths(window)
+    if paths is None:
+        return False
+    try:
+        saved = load_setup(*paths)
+    except Exception:  # noqa: BLE001 - a broken sidecar must not stop AC
+        log.warning("Couldn't read the setup sidecar for AC", exc_info=True)
+        return False
+    if saved is None or not saved.has_ac():
+        return False
+    proj.ac_setup = dict(saved.ac_setup)
+    overrides = []
+    for raw in saved.cap_overrides:
+        try:
+            overrides.append(CapOverride.from_dict(raw))
+        except Exception:  # noqa: BLE001
+            continue
+    proj.cap_overrides = overrides
+    return True
