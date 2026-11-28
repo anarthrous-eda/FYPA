@@ -237,14 +237,21 @@ and returns only the solved fields; the AC plane-pair analysis in
 * `SpdSolver` - factorise a real SPD matrix once (PARDISO, else SuperLU)
   and solve many right-hand sides;
 * `lowest_modes` - the lowest eigenpairs of `K φ = λ M φ` by shift-invert
-  Lanczos.
+  Lanczos;
+* `triangulate_config` - mesh one polygon exactly as `solver.solve` meshes
+  a connected one under a `Mesher.Config` (graded, or uniform with the
+  width-aware size cap);
+* `patch_seed_xy` - the seeds `solver.solve` places for a pad Connection
+  (centre, outline samples, grading rings), so a port built on `fem.py`
+  sees the same mesh refinement.
 
 Everything is real-valued: the AC analysis puts frequency into complex
 scalars multiplying these real matrices, so PARDISO (whose Python binding is
 real-only) stays usable. Nothing in `solver.py` changed. The Tier-2
-capacitor solve (`fypa.caploop.tier2_fem`) still reaches the assembled
-system by wrapping `_solve_robust`; moving it onto `fem.py` would change its
-port model and is left for later.
+capacitor solve (`fypa.caploop.tier2_fem`) is built on `fem.py` too: it used
+to reach the assembled system by temporarily replacing `_solve_robust`,
+which no longer happens. With the same seeds and port vertex groups it gives
+the same port matrix as before (to the printed digits on the test cavity).
 
 ### Other files
 

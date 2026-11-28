@@ -103,6 +103,53 @@ def triangulate(polygon: shapely.geometry.Polygon,
                     np.asarray(out_t, dtype=np.int64))
 
 
+def triangulate_config(polygon: shapely.geometry.Polygon,
+                       seeds: np.ndarray | None,
+                       config: _mesh.Mesher.Config) -> TriMesh:
+    """Mesh one polygon exactly as :func:`pdnsolver.solver.solve` meshes a
+    connected one under ``config``: the variable-density mesher when the
+    config asks for it, otherwise a uniform mesh whose size is capped by the
+    polygon's width (:meth:`Mesher.polygon_adaptive_max_size`)."""
+    seed_xy = None
+    if seeds is not None and len(seeds):
+        seed_xy = np.asarray(seeds, dtype=np.float64).reshape(-1, 2)
+    if config.is_variable_density:
+        out_v, out_t = _mesh._triangulate_adaptive(
+            polygon, seed_xy,
+            (config.minimum_angle, config.maximum_size,
+             config.variable_size_maximum_factor,
+             config.variable_density_min_distance,
+             config.variable_density_max_distance))
+    else:
+        v, s, h = _mesh._prepare_polygon_for_triangle_arrays(polygon, seed_xy)
+        if v.shape[0] < 3:
+            raise _mesh.MeshingException("polygon too small to mesh")
+        switches = _mesh.Mesher(config)._build_triangle_switches(
+            max_size_override=_mesh.Mesher.polygon_adaptive_max_size(
+                polygon, config.maximum_size))
+        out_v, out_t = _mesh._triangulate_arrays(v, s, h, switches)
+    return _compact(np.asarray(out_v, dtype=np.float64),
+                    np.asarray(out_t, dtype=np.int64))
+
+
+def patch_seed_xy(region, centre_xy: tuple[float, float], max_size: float,
+                  reach: float = math.inf) -> np.ndarray:
+    """Seed points for an equipotential patch (a port), placed as
+    :func:`pdnsolver.solver.solve` places them for a pad Connection: the
+    centre, samples around the outline (so the patch's edge is resolved
+    whatever the element size), and rings grading the mesh outward until
+    they reach ``max_size`` or ``reach`` from the centre (half the distance
+    to the nearest other patch). Returns an (n, 2) array; points off the
+    copper are the caller's to filter."""
+    from pdnsolver import solver as _solver   # solver imports this module
+
+    cx, cy = float(centre_xy[0]), float(centre_xy[1])
+    parts = [_solver._pad_seed_xy(region, cx, cy),
+             _solver._pad_grading_xy(region, max_size, reach)]
+    parts = [p for p in parts if p.shape[0]]
+    return np.concatenate(parts) if parts else np.empty((0, 2))
+
+
 def merge_meshes(meshes: list[TriMesh]) -> tuple[TriMesh, np.ndarray]:
     """Concatenate meshes of disjoint polygons into one. Returns the merged
     mesh and, per node, which input mesh (island) it came from."""

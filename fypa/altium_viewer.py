@@ -406,11 +406,11 @@ from fypa.viewer.tabs.capacitors import (
     _CAPS_TABLE_ROW_ROLE,
     _PKG_CANONICAL_ROLE,
 )
-from fypa.viewer.tabs.impedance import (
+from fypa.viewer.tabs.impedance import _ImpedanceTabMixin
+from fypa.viewer.tabs.impedance_views import (
     _branch_colors,
     _IMP_MAX_LEGEND_BRANCHES,
     _ImpBranch,
-    _ImpedanceTabMixin,
 )
 from fypa.viewer.tabs.properties import _format_properties_html, _PropertiesTabMixin
 from fypa.viewer.tabs.nodes import _NodesTabMixin

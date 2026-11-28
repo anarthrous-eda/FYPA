@@ -2,17 +2,17 @@
 
 The closed form in :mod:`fypa.caploop.tier1` assumes an unbroken cavity. Real
 power planes are split and perforated, which is exactly where that assumption
-fails and where a solve pays for itself. This module reuses FYPA's existing
-2-D cotangent-Laplacian FEM (:mod:`pdnsolver`) unchanged, exploiting the
-duality between DC spreading *resistance* and magnetostatic spreading
-*inductance*.
+fails and where a solve pays for itself. This module uses the same 2-D
+P1 (cotangent-Laplacian) finite elements and Triangle mesher as the DC solve,
+through :mod:`pdnsolver.fem`, exploiting the duality between DC spreading
+*resistance* and magnetostatic spreading *inductance*.
 
 **The duality.** A plane pair of separation ``h`` carries equal and opposite
 sheet currents. Its inter-plane potential ``Φ`` obeys
 ``∇·((1/(μ0·h))·∇Φ) = 0`` with current injected at ports - the same PDE the
-DC solve applies to ``∇·(σ·t·∇V) = 0``. So a :class:`pdnsolver.problem.Layer`
-whose ``conductance`` is set to ``1/(μ0·h)`` (units 1/H per square, not
-siemens) and a 1 A :class:`~pdnsolver.problem.CurrentSource` between two
+DC solve applies to ``∇·(σ·t·∇V) = 0``. So a sheet whose coefficient is
+``1/(μ0·h)`` (units 1/H per square, not siemens; kept in a
+:class:`pdnsolver.problem.Layer`'s ``conductance``) and 1 A between two
 ports yield a solved "potential" difference that **is** the spreading
 inductance in henries. No scaling anywhere else.
 
@@ -30,21 +30,16 @@ cap↔cap coupling through the shared cavity that a future PDN-impedance
 ``Z(f) = jωL + branch RLCs`` needs and which cannot be recovered from
 scalars after the fact.
 
-Which port is driven changes only the right-hand side - the mesh, the
-Laplacian and the whole MNA matrix are identical for every column - so the
-cavity is meshed, assembled and factorised **once** and all N columns are
-solved together as one multi-RHS solve (:func:`solve_cavity_matrix`). The
-alternative, one full ``pdnsolver.solve`` per capacitor, repeated the
-connectivity analysis, node indexing, network stamping, COO→CSC build and
-the full-sheet post-processing N times over to change two numbers in a
-vector; the factorisation was already cached, the rest was not.
+Which port is driven changes only the right-hand side - the mesh and the
+stiffness matrix are identical for every column - so the cavity is meshed,
+assembled and factorised **once** and all N columns are solved together
+(:func:`solve_cavity_matrix`).
 """
 
 from __future__ import annotations
 
 import logging
 import math
-import threading
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -52,8 +47,8 @@ import shapely
 import shapely.geometry
 
 import pdnsolver.problem as _pp
+from pdnsolver import fem
 from pdnsolver import mesh as _mesh
-from pdnsolver import solver as _solver
 
 from fypa.caploop.constants import MU0_H_PER_MM, CapLoopSettings
 from fypa.caploop.identify import (
@@ -114,10 +109,8 @@ class _Port:
     device's footprint, tie them to the device's node, and report their
     spreading inductance as exactly zero. A union covers only the vias.
 
-    It stays a *single* Connection because pdnsolver maps one node to one
-    representative vertex; two Connections sharing a node raise. Shapely's
-    MultiPolygon satisfies everything ``_vertices_under_pad`` asks of a
-    region (bounds, buffer, contains).
+    It is a *single* node: every vertex under any of its discs is merged
+    into one degree of freedom (:func:`_port_groups`).
     """
     label: str
     points: tuple[shapely.geometry.Point, ...]   # one per attached disc
@@ -295,100 +288,7 @@ def _disjoint_radii(xys_per_port: list[list[tuple[float, float]]],
     return out
 
 
-# --- problem construction -------------------------------------------------------
-
-def _port_connection(sheet: _pp.Layer, port: _Port) -> _pp.Connection:
-    """One equipotential Connection covering all of a port's via discs.
-
-    pdnsolver maps each node to a single representative vertex, so a port must
-    be exactly one Connection; its ``region`` (the disc union) is what ties
-    every vertex under any disc into that one node.
-    """
-    return _pp.Connection(layer=sheet, point=port.points[0],
-                          region=port.region)
-
-
-def build_cavity_problem(
-    sheet: _pp.Layer,
-    cap_ports: list[_Port],
-    ic_port: _Port,
-    currents: list[float],
-) -> _pp.Problem:
-    """One network: every cap port plus the shared IC port, with a current
-    source from the IC to each cap. ``currents`` sets only source magnitudes,
-    which touch the right-hand side alone - the geometry, the connection
-    seeds and hence the assembled matrix are the same whatever is passed.
-    That is what lets the N port columns share one assembly."""
-    ic_conn = _port_connection(sheet, ic_port)
-    conns = [ic_conn]
-    elements: list[_pp.BaseLumped] = []
-    for port, current in zip(cap_ports, currents):
-        conn = _port_connection(sheet, port)
-        conns.append(conn)
-        # A zero-current source is an open circuit: the inactive cap ports
-        # stay passive equipotential patches (that is what makes them
-        # measurable observation points) instead of shorting the cavity.
-        elements.append(_pp.CurrentSource(f=ic_conn.node_id, t=conn.node_id,
-                                          current=current))
-    return _pp.Problem(
-        layers=[sheet],
-        networks=[_pp.Network(connections=conns, elements=elements)],
-        project_name="caploop-cavity",
-    )
-
-
-# --- extraction --------------------------------------------------------------------
-
-def _sample_potentials(solution, points: list[shapely.geometry.Point]
-                       ) -> list[float]:
-    """Potential at each point, from the nearest real mesh vertex.
-
-    Orphan vertices (present in the array but in no triangle) are pinned to 0
-    by the solver to keep the system non-singular; sampling one would read a
-    confident zero. Filter them out - the same discipline
-    ``_compute_via_report`` applies.
-    """
-    from scipy.spatial import cKDTree
-
-    xs, vals = [], []
-    for ls in solution.layer_solutions:
-        for m, pot in zip(ls.meshes, ls.potentials):
-            xys = getattr(m, "_source_xys", None)
-            if xys is None or xys.shape[0] == 0:
-                continue
-            in_tri = getattr(m, "_in_triangle_mask", None)
-            if in_tri is not None and in_tri.size == xys.shape[0]:
-                keep = np.flatnonzero(in_tri)
-            else:
-                keep = np.arange(xys.shape[0])
-            if keep.size == 0:
-                continue
-            xs.append(xys[keep])
-            vals.append(pot.values[keep])
-    if not xs:
-        raise Tier2Error("solution carries no meshed vertices")
-    tree = cKDTree(np.vstack(xs))
-    allvals = np.concatenate(vals)
-    _, idx = tree.query([(p.x, p.y) for p in points])
-    return [float(allvals[i]) for i in np.atleast_1d(idx)]
-
-
-def _sample_port(solution, port: _Port) -> float:
-    """The port node's potential.
-
-    Sampled at ``points[0]`` and nowhere else. That is the point handed to the
-    Connection, so the mesher seeds a vertex there and ``_vertices_under_pad``
-    picks the vertex nearest it as the node's representative - sampling there
-    reads the node exactly.
-
-    The port's other discs are *not* seeded, and once radii are clamped for
-    disjointness they are often smaller than a mesh cell, so they contain no
-    vertex at all. Sampling one reads whatever plain copper lies nearest and
-    drags the answer toward the far field; averaging across discs (a median,
-    say) then halves the port potential and destroys the matrix's reciprocity.
-    """
-    return _sample_potentials(solution, [port.points[0]])[0]
-
+# --- ports ---------------------------------------------------------------
 
 def _warn_on_overlapping_ports(cap_ports: list[_Port],
                                ic_port: _Port) -> None:
@@ -410,256 +310,70 @@ def _warn_on_overlapping_ports(cap_ports: list[_Port],
 
 # --- the N-port solve ---------------------------------------------------------
 
-class _MultiRhsUnavailable(Exception):
-    """The one-assembly multi-RHS path could not be *proved* equivalent to the
-    per-port solves for this cavity, so the caller falls back to them."""
-
-
-# pdnsolver assembles its system inside ``solve()`` and hands the matrix and
-# right-hand side to ``_solve_robust`` as locals; nothing returns them. Swapping
-# that module global for the duration of one solve is the only way to reach the
-# assembled system without editing pdnsolver. The lock keeps two cavities from
-# patching (and un-patching) it over each other; a solve running on another
-# thread meanwhile is unaffected - the wrapper only calls through and records.
-_ASSEMBLY_LOCK = threading.Lock()
-
-
 def _raise_if_cancelled(cancel_event) -> None:
     if cancel_event is not None and cancel_event.is_set():
         raise Tier2Error("cancelled")
 
 
-def _probe_currents(n_live: int) -> list[float]:
-    """A distinct current per live port for the single assembly pass.
-
-    ``stamp_network_into_system`` writes ``r[ic] += I`` and ``r[port] -= I``
-    and nothing else in this problem touches the RHS, so an assembly driven
-    this way carries exactly one ``+ΣI`` entry (the IC port) and one ``−I_k``
-    entry per port. That is what pins each port to its row in the *reduced*
-    system: pdnsolver hands back neither its node indexing nor its
-    equipotential contraction, and both stand between a port and its row.
-    Small integers are exact in float64, so the rows are identified by value
-    equality rather than by a tolerance.
-    """
-    return [float(k + 1) for k in range(n_live)]
-
-
-def _assemble_and_solve_once(prob: _pp.Problem, mesher_config):
-    """Run one pdnsolver solve and keep the reduced system it assembled.
-
-    Returns ``(solution, L_csc, r_solve, v_solve)``: the ordinary
-    :class:`~pdnsolver.solver.Solution`, the (contracted) system matrix, its
-    right-hand side, and the solution vector in that same reduced space.
-    """
-    captured: dict = {}
-    original = _solver._solve_robust
-
-    def _capture(L_csc, r, *args, **kwargs):
-        out = original(L_csc, r, *args, **kwargs)
-        # First call only: with thermal off there is exactly one. A stray
-        # concurrent solve's system would fail the port-row checks below
-        # anyway, so this can never silently produce a wrong matrix.
-        captured.setdefault("system", (L_csc, r, out[0]))
-        return out
-
-    with _ASSEMBLY_LOCK:
-        _solver._solve_robust = _capture
-        try:
-            solution = _solver.solve(prob, mesher_config)
-        finally:
-            _solver._solve_robust = original
-
-    if "system" not in captured:
-        raise _MultiRhsUnavailable("pdnsolver ran no linear solve")
-    L_csc, r_solve, v_solve = captured["system"]
-    return solution, L_csc, r_solve, v_solve
+def _mesh_island(sheet: _pp.Layer, geom_index: int, ports: list[_Port],
+                 mesher_config) -> fem.TriMesh:
+    """Mesh the cavity polygon the target sits on, refined at every port disc
+    the way the DC solver refines at a pad (:func:`pdnsolver.fem.
+    patch_seed_xy`): a vertex at the disc's seed point (already on copper,
+    see :func:`_make_port`), its outline resolved, and grading outward. Other
+    polygons are islands with no path to the target and are not solved."""
+    poly = sheet.shape.geoms[geom_index]
+    sites = [(disc, pt, k) for k, port in enumerate(ports)
+             for disc, pt in zip(port.discs, port.points)]
+    centres = np.array([(d.centroid.x, d.centroid.y) for d, _, _ in sites])
+    owner = np.array([k for _, _, k in sites])
+    chunks = []
+    for i, (disc, pt, k) in enumerate(sites):
+        other = owner != k
+        reach = (0.5 * float(np.min(np.hypot(*(centres[other]
+                                                - centres[i]).T)))
+                 if other.any() else math.inf)
+        chunks.append(fem.patch_seed_xy(disc, (pt.x, pt.y),
+                                        mesher_config.maximum_size, reach))
+    seeds = np.concatenate(chunks) if chunks else np.empty((0, 2))
+    if seeds.shape[0]:
+        seeds = seeds[shapely.contains_xy(poly, seeds[:, 0], seeds[:, 1])]
+    try:
+        mesh = fem.triangulate_config(
+            poly, seeds if seeds.shape[0] else None, mesher_config)
+    except Exception as e:  # noqa: BLE001 - Triangle's errors are varied
+        raise Tier2Error(f"the cavity could not be meshed: {e}") from e
+    if mesh.n_tris == 0:
+        raise Tier2Error("the cavity could not be meshed")
+    return mesh
 
 
-def _port_rows(r_solve: np.ndarray,
-               probe: list[float]) -> tuple[int, list[int]]:
-    """Locate the IC port's row and each live cap port's row in the assembled
-    RHS - see :func:`_probe_currents` for why the driven entries identify
-    them. Anything but the expected ``+ΣI`` / ``−I_k`` pattern (a network
-    filtered out as dead, two ports contracted onto one node) means the ports
-    and the system cannot be lined up, so the caller falls back."""
-    expected = len(probe) + 1
-    nz = np.flatnonzero(r_solve)
-    if nz.size != expected:
-        raise _MultiRhsUnavailable(
-            f"assembled RHS drives {nz.size} rows, expected {expected}")
-    vals = r_solve[nz]
-
-    hits = nz[vals == float(sum(probe))]
-    if hits.size != 1:
-        raise _MultiRhsUnavailable("IC port row not identifiable")
-    ic_row = int(hits[0])
-
-    cap_rows: list[int] = []
-    for current in probe:
-        hits = nz[vals == -current]
-        if hits.size != 1:
-            raise _MultiRhsUnavailable("cap port row not identifiable")
-        cap_rows.append(int(hits[0]))
-    return ic_row, cap_rows
+def _port_groups(mesh: fem.TriMesh, ports: list[_Port]) -> list[np.ndarray]:
+    """The mesh vertices each port ties into its one equipotential node: every
+    vertex under any of its discs, plus the vertex at its seed point (a disc
+    clamped for disjointness is often smaller than a cell and covers none).
+    A vertex already claimed by an earlier port stays with it, so the groups
+    are disjoint; a port left with no vertex of its own gets an empty group."""
+    claimed = np.zeros(mesh.n_nodes, dtype=bool)
+    groups: list[np.ndarray] = []
+    for port in ports:
+        seed = fem.nearest_nodes(mesh, np.array([[port.points[0].x,
+                                                  port.points[0].y]]))
+        nodes = np.union1d(fem.nodes_in(mesh, port.region), seed)
+        nodes = nodes[~claimed[nodes]]
+        claimed[nodes] = True
+        groups.append(nodes)
+    return groups
 
 
-# Memory budget for one block of right-hand sides. The RHS and the solution
-# are both dense (M, w) arrays: a 2 M-variable board with 50 capacitors would
-# want 800 MB of each if every column went in one call, which is a worse
-# problem than the one being solved here. Columns are therefore solved in
-# blocks sized to this budget - all blocks share the single factorisation, so
-# only the (already cheap) triangular solves are split up.
+# Memory budget for one block of right-hand sides. The right-hand sides and
+# the solutions are dense (M, w) arrays: a 2 M-node cavity with 50
+# capacitors would want 800 MB of each in one call. Columns are solved in
+# blocks sized to this budget, all against the single factorisation.
 _MULTI_RHS_BLOCK_BYTES = 64 << 20
-
-
-def _make_block_solver(L_csc):
-    """A callable solving ``L·X = B`` for a dense (M, w) block, factorising
-    at most once.
-
-    ``_pardiso_solve_sym`` is private but used deliberately: it owns the
-    cached symmetric factorisation, and - the matrix being the one pdnsolver
-    just factorised, so its fingerprint still matches - it runs the solve
-    phase alone. Re-implementing its triu/setdiag/sort dance here would fork
-    pdnsolver's PARDISO handling. If it ever raises, one SuperLU
-    factorisation serves the remaining blocks.
-    """
-    lu: list = []
-
-    def _solve(B: np.ndarray) -> np.ndarray:
-        if not lu and _solver._HAVE_PARDISO:
-            try:
-                _solver._configure_mkl_threads()
-                return _solver._pardiso_solve_sym(L_csc, B)
-            except Exception as e:
-                log.debug("Multi-RHS PARDISO solve failed (%s) - "
-                          "falling back to SuperLU", e)
-        if not lu:
-            import scipy.sparse.linalg
-            try:
-                lu.append(scipy.sparse.linalg.splu(L_csc))
-            except Exception as e:
-                raise _MultiRhsUnavailable(
-                    f"direct multi-RHS solve failed: {e}") from e
-        return lu[0].solve(B)
-
-    return _solve
-
-
-def _solve_port_columns(L_csc, ic_row: int,
-                        cap_rows: list[int]) -> tuple[np.ndarray, np.ndarray]:
-    """Every port's potential under every port's 1 A drive.
-
-    This is the point of the whole exercise: the cavity's matrix does not
-    depend on which port is driven, so n ports are n right-hand sides against
-    one assembly and one factorisation, not n solves. Only the port rows of
-    each solution are kept - the rest of the sheet's potential field is what
-    the per-port path spent its time reconstructing and never looked at.
-
-    Returns ``(phi_ic, phi_caps)``: ``phi_ic[k]`` is the IC port's potential
-    in column ``k``, ``phi_caps[j, k]`` port ``j``'s. Every column is held to
-    the residual gate ``_solve_robust`` applies; one that misses it sends the
-    cavity back to the per-port path, which carries pdnsolver's full fallback
-    ladder (unsymmetric PARDISO, SuperLU, MINRES).
-    """
-    m = int(L_csc.shape[0])
-    n = len(cap_rows)
-    wanted = np.asarray([ic_row] + list(cap_rows), dtype=np.int64)
-    out = np.empty((wanted.size, n), dtype=np.float64)
-    width = max(1, min(n, _MULTI_RHS_BLOCK_BYTES // (8 * max(m, 1))))
-    solve_block = _make_block_solver(L_csc)
-
-    for start in range(0, n, width):
-        stop = min(start + width, n)
-        # One column per port: 1 A out of the IC port and into that cap port -
-        # the same right-hand side the per-port loop stamped one solve at a
-        # time (``r[ic] += I``, ``r[cap] -= I``).
-        B = np.zeros((m, stop - start), dtype=np.float64)
-        B[ic_row, :] = 1.0
-        B[cap_rows[start:stop], np.arange(stop - start)] = -1.0
-        X = solve_block(B)
-        resid = np.linalg.norm(L_csc @ X - B, axis=0)
-        tol = np.maximum(_solver._DIRECT_SOLVE_ABS_TOL_FLOOR,
-                         _solver._DIRECT_SOLVE_REL_TOL
-                         * np.linalg.norm(B, axis=0))
-        if not np.all(resid <= tol):
-            raise _MultiRhsUnavailable(
-                f"multi-RHS residual {float(np.max(resid)):.4g} over tolerance")
-        out[:, start:stop] = np.asarray(X, dtype=np.float64)[wanted, :]
-
-    return out[0], out[1:]
-
-
-def _fill_multi_rhs(matrix: np.ndarray, sheet: _pp.Layer,
-                    cap_ports: list[_Port], ic_port: _Port, live: list[int],
-                    mesher_config, progress_cb, cancel_event) -> None:
-    """Fill every live row of ``matrix`` from a single cavity assembly."""
-    n = len(cap_ports)
-    probe = _probe_currents(len(live))
-    currents = [0.0] * n
-    for k, i in enumerate(live):
-        currents[i] = probe[k]
-    # Island ports stay at zero current, exactly as the per-port loop left
-    # them: injecting into a subsystem with no return path would make
-    # pdnsolver warn about an unbalanced ground node, for nothing.
-
-    # The GUI drives its determinate progress bar off the "Cavity solve k/n"
-    # prefix (it reads k as the cap index), so keep that shape even though
-    # there is now one pass rather than n: the bar starts the cavity and
-    # completes it, instead of stalling at zero for the whole solve.
-    k_live = len(live)
-    if progress_cb is not None:
-        progress_cb(f"Cavity solve 1/{k_live}: assembling {k_live} port(s)")
-    prob = build_cavity_problem(sheet, cap_ports, ic_port, currents)
-    solution, L_csc, r_solve, v_solve = _assemble_and_solve_once(
-        prob, mesher_config)
-    _raise_if_cancelled(cancel_event)
-
-    ic_row, cap_rows = _port_rows(r_solve, probe)
-
-    # Reading a port's potential straight out of the solution vector is the
-    # same measurement as _sample_port's nearest-vertex lookup only while the
-    # port's representative vertex is the one that lookup lands on. Claimed
-    # vertices (overlapping ports) and orphan vertices break that, so prove it
-    # against this assembly's own solution before trusting it for every
-    # column - the row indices are RHS-independent, so one check covers all n.
-    ports = [ic_port] + [cap_ports[i] for i in live]
-    rows = [ic_row] + cap_rows
-    sampled = _sample_potentials(solution, [p.points[0] for p in ports])
-    for port, row, phi in zip(ports, rows, sampled):
-        if v_solve[row] != phi:
-            raise _MultiRhsUnavailable(
-                f"port {port.label} does not sample its own node")
-
-    phi_ic, phi_caps = _solve_port_columns(L_csc, ic_row, cap_rows)
-    if progress_cb is not None:
-        progress_cb(f"Cavity solve {k_live}/{k_live}: "
-                    f"{k_live} port(s) solved in one pass")
-
-    # Column k is cap ``live[k]``'s drive, so it is that cap's ROW of the port
-    # matrix: matrix[i][j] = Φ_j − Φ_ic with 1 A at cap i.
-    for k, i in enumerate(live):
-        matrix[i, live] = phi_caps[:, k] - phi_ic[k]
-
-
-def _fill_per_port(matrix: np.ndarray, sheet: _pp.Layer,
-                   cap_ports: list[_Port], ic_port: _Port, live: list[int],
-                   mesher_config, progress_cb, cancel_event) -> None:
-    """One full solve per port - the original path, kept as the fallback for
-    a cavity the multi-RHS path cannot verify."""
-    n = len(cap_ports)
-    live_ports = [cap_ports[i] for i in live]
-    for k, i in enumerate(live):
-        _raise_if_cancelled(cancel_event)
-        if progress_cb is not None:
-            progress_cb(f"Cavity solve {k + 1}/{len(live)}: "
-                        f"{cap_ports[i].label}")
-        currents = [0.0] * n
-        currents[i] = 1.0
-        prob = build_cavity_problem(sheet, cap_ports, ic_port, currents)
-        solution = _solver.solve(prob, mesher_config)
-        phi_ic = _sample_port(solution, ic_port)
-        matrix[i, live] = [_sample_port(solution, p) - phi_ic
-                           for p in live_ports]
+# Relative residual a column must reach; a factorisation that misses it is
+# not trusted (the cavity is reported, not given a wrong number).
+_RESIDUAL_REL_TOL = 1e-8
 
 
 def solve_cavity_matrix(
@@ -670,20 +384,23 @@ def solve_cavity_matrix(
     progress_cb=None,
     cancel_event=None,
 ) -> np.ndarray:
-    """The (n, n) port inductance matrix, from one cavity assembly.
+    """The (n, n) port inductance matrix, from one mesh and one factorisation.
 
-    ``matrix[i][j] = Φ_j − Φ_ic`` with 1 A injected at cap ``i``. Ports with
-    no conduction path to the IC (a split plane between them) yield a NaN row,
-    and - the matrix being reciprocal - a NaN column: there is no meaningful
-    coupling to a port the cavity cannot reach.
+    ``matrix[i][j] = Φ_j − Φ_ic`` with 1 A injected at cap ``i`` and drawn
+    from the IC port. The sheet's stiffness matrix (coefficient
+    ``1/(μ0·h)``, see :func:`sheet_coefficient`) is assembled once, each
+    port's vertices are merged into one degree of freedom, the IC port is
+    the reference (grounded), and all n columns are solved as right-hand
+    sides of the same factorisation - only the right-hand side changes from
+    one port to the next. The matrix is reciprocal; it is symmetrised to
+    remove round-off.
 
-    Only the right-hand side changes from one port's column to the next, so
-    all n columns are solved together against a single assembly and a single
-    factorisation (:func:`_fill_multi_rhs`) instead of re-posing the whole
-    problem per port. :func:`_fill_per_port` - the original one-solve-per-port
-    path - remains for any cavity whose ports cannot be lined up with the
-    assembled system, so an unverifiable case is slow, never wrong.
+    Ports with no conduction path to the IC (another cavity polygon - a
+    split plane between them) yield a NaN row and column: there is no
+    meaningful coupling to a port the cavity cannot reach.
     """
+    if mesher_config is None:
+        mesher_config = _mesh.Mesher.Config()
     n = len(cap_ports)
     matrix = np.full((n, n), np.nan, dtype=np.float64)
     _warn_on_overlapping_ports(cap_ports, ic_port)
@@ -701,15 +418,60 @@ def solve_cavity_matrix(
         return matrix
 
     _raise_if_cancelled(cancel_event)
-    try:
-        _fill_multi_rhs(matrix, sheet, cap_ports, ic_port, live,
-                        mesher_config, progress_cb, cancel_event)
-    except _MultiRhsUnavailable as e:
-        log.info("Cavity multi-RHS solve unusable (%s) - falling back to one "
-                 "solve per port", e)
-        matrix[:, :] = np.nan
-        _fill_per_port(matrix, sheet, cap_ports, ic_port, live,
-                       mesher_config, progress_cb, cancel_event)
+    # The GUI drives its progress bar off the "Cavity solve k/n" prefix.
+    k_live = len(live)
+    if progress_cb is not None:
+        progress_cb(f"Cavity solve 1/{k_live}: meshing {k_live} port(s)")
+    ports = [ic_port] + [cap_ports[i] for i in live]
+    mesh = _mesh_island(sheet, ic_port.geom_index, ports, mesher_config)
+    log.info("Tier-2 cavity %s: %d nodes, %d ports", sheet.name,
+             mesh.n_nodes, k_live)
+    _raise_if_cancelled(cancel_event)
+
+    groups = _port_groups(mesh, ports)
+    if groups[0].size == 0:
+        raise Tier2Error(f"target port {ic_port.label!r} has no mesh vertex")
+    solvable = [k for k in range(k_live) if groups[k + 1].size]
+    for k in range(k_live):
+        if not groups[k + 1].size:
+            log.warning("Cavity port %s has no mesh vertex of its own (it "
+                        "overlaps another port); left unsolved.",
+                        ports[k + 1].label)
+    if not solvable:
+        return matrix
+
+    K, _ = fem.assemble_p1(mesh, coefficient=float(sheet.conductance))
+    P, gdof = fem.merge_dofs(mesh.n_nodes, groups)
+    A = (P @ K @ P.T).tocsr()
+    # Ground the IC port's node (dof 0): every potential is then relative
+    # to it, which is the matrix's reference.
+    A = A[1:, 1:].tocsr()
+    m = int(A.shape[0])
+    solver = fem.SpdSolver(A)
+    _raise_if_cancelled(cancel_event)
+
+    rows = np.asarray([gdof[k + 1] - 1 for k in solvable], dtype=np.int64)
+    phi = np.empty((rows.size, rows.size), dtype=np.float64)
+    width = max(1, min(rows.size, _MULTI_RHS_BLOCK_BYTES // (8 * max(m, 1))))
+    for start in range(0, rows.size, width):
+        stop = min(start + width, rows.size)
+        B = np.zeros((m, stop - start), dtype=np.float64)
+        B[rows[start:stop], np.arange(stop - start)] = 1.0
+        X = solver.solve(B).reshape(m, stop - start)
+        resid = np.linalg.norm(A @ X - B, axis=0)
+        if not np.all(resid <= _RESIDUAL_REL_TOL * np.linalg.norm(B, axis=0)):
+            raise Tier2Error(f"cavity solve did not converge (residual "
+                             f"{float(np.max(resid)):.3g})")
+        phi[:, start:stop] = X[rows, :]
+        _raise_if_cancelled(cancel_event)
+    if progress_cb is not None:
+        progress_cb(f"Cavity solve {k_live}/{k_live}: "
+                    f"{k_live} port(s) solved in one pass")
+
+    # Column c is the drive at port solvable[c]; entry r of it is Φ at port
+    # solvable[r]. Reciprocity makes phi symmetric up to round-off.
+    idx = [live[k] for k in solvable]
+    matrix[np.ix_(idx, idx)] = 0.5 * (phi + phi.T)
     return matrix
 
 

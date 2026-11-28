@@ -3,9 +3,8 @@
 The key physics test: on an unbroken cavity the FEM must agree with the
 two-port closed form. A slot between the ports must raise the answer
 materially - the whole reason Tier 2 exists. Also covers the duality
-constant, zero-current source acceptance (the inactive ports of an N-port
-solve), matrix reciprocity, mesh-assembly cache reuse across the N solves,
-and disconnected cavity islands.
+constant, passive inactive ports, matrix reciprocity, one mesh and one
+factorisation for all N ports, and disconnected cavity islands.
 """
 from __future__ import annotations
 
@@ -20,7 +19,7 @@ from fypa.caploop.tier1 import spreading_closed_form_h
 from fypa.caploop.tier2_fem import (
     Tier2Error,
     _make_port,
-    build_cavity_problem,
+    _port_groups,
     build_cavity_sheet,
     sheet_coefficient,
     solve_cavity_matrix,
@@ -143,47 +142,56 @@ def test_isolated_cavity_island_yields_nan_row():
 # --- mesh reuse ---------------------------------------------------------------------
 
 
-def test_cavity_is_meshed_and_solved_once_for_all_ports(caplog):
-    """An N-cap cavity must cost one mesh and one factorisation, not N.
+def test_cavity_is_meshed_and_solved_once_for_all_ports(monkeypatch):
+    """An N-cap cavity must cost one mesh and one factorisation, not N:
+    ports differ only in the right-hand side, so the whole port matrix comes
+    out of one assembly solved with N right-hand sides."""
+    from pdnsolver import fem
 
-    Ports differ only in which entry of the current vector is driven, so the
-    whole port matrix comes out of a single assembly solved with N
-    right-hand sides. This used to be N separate solves leaning on
-    pdnsolver's mesh-assembly cache; asserting the stronger invariant
-    directly means the test still fails if the per-port loop ever returns.
-    """
-    import logging
+    counts = {"mesh": 0, "factor": 0}
+    real_mesh, real_solver = fem.triangulate_config, fem.SpdSolver
+
+    def _mesh(*a, **k):
+        counts["mesh"] += 1
+        return real_mesh(*a, **k)
+
+    class _Solver(real_solver):
+        def __init__(self, A):
+            counts["factor"] += 1
+            super().__init__(A)
+
+    monkeypatch.setattr(fem, "triangulate_config", _mesh)
+    monkeypatch.setattr(fem, "SpdSolver", _Solver)
     sheet = _solid_cavity(size=20.0)
     caps, ic = _ports(sheet, cap_xys=((-SEP / 2, 0.0), (0.0, 6.0)))
-    assert len(caps) >= 2, "need several ports for this to mean anything"
-    with caplog.at_level(logging.INFO, logger="pdnsolver.solver"):
-        solve_cavity_matrix(sheet, caps, ic,
-                            _mesh.Mesher.Config(maximum_size=1.5,
-                                                minimum_angle=25))
-    messages = [r.getMessage() for r in caplog.records]
-    meshings = sum(1 for m in messages
-                   if "Meshing the connected components" in m)
-    solves = sum(1 for m in messages if "Solving the linear system" in m)
-    assert meshings == 1, f"cavity meshed {meshings} times, expected 1"
-    assert solves == 1, (
-        f"{solves} linear solves for {len(caps)} ports - expected 1 "
-        f"(the per-port loop appears to have come back)"
-    )
+    m = solve_cavity_matrix(sheet, caps, ic, MESHER)
+    assert np.isfinite(m).all()
+    assert counts == {"mesh": 1, "factor": 1}
 
 
-# --- problem construction -------------------------------------------------------------
+# --- ports ---------------------------------------------------------------------
 
 
-def test_build_cavity_problem_wires_one_source_per_cap():
+def test_each_port_is_one_disjoint_vertex_group():
+    """Each port (a multi-via device included) ties its vertices into one
+    node, and no vertex belongs to two ports."""
+    from pdnsolver import fem
+
     sheet = _solid_cavity()
     caps, ic = _ports(sheet, cap_xys=((-SEP / 2, 0.0), (0.0, 6.0)))
-    prob = build_cavity_problem(sheet, caps, ic, [1.0, 0.0])
-    (network,) = prob.networks
-    assert len(network.connections) == 3          # 2 caps + shared IC
-    assert len(network.elements) == 2
-    assert [e.current for e in network.elements] == [1.0, 0.0]
-    # Every source draws from the same IC node - the matrix's reference.
-    assert len({e.f for e in network.elements}) == 1
+    ic_multi = _make_port("U1", [(4.0, 0.0), (6.0, 0.0)], R_PORT, sheet.shape)
+    ports = [ic_multi] + caps
+    mesh = fem.triangulate_config(
+        sheet.shape.geoms[0],
+        np.array([(p.x, p.y) for port in ports for p in port.points]),
+        MESHER)
+    groups = _port_groups(mesh, ports)
+    assert all(g.size for g in groups)
+    allnodes = np.concatenate(groups)
+    assert allnodes.size == np.unique(allnodes).size
+    # Both of the device's vias are in its one group.
+    near = fem.nearest_nodes(mesh, np.array([(4.0, 0.0), (6.0, 0.0)]))
+    assert set(near.tolist()) <= set(groups[0].tolist())
 
 
 def test_build_cavity_sheet_intersects_the_two_planes():
@@ -239,22 +247,6 @@ def test_ports_inside_a_device_footprint_keep_their_own_potential():
     cap = _make_port("C1", [(0.0, 8.0)], R_PORT, sheet.shape)   # between them
     m = solve_cavity_matrix(sheet, [cap], ic, MESHER)
     assert m[0, 0] > 1e-11
-
-
-def test_each_port_is_exactly_one_connection():
-    """pdnsolver maps one node to one representative vertex, so a multi-via
-    port must be a single Connection whose region is the disc union - two
-    Connections sharing a node raise "Duplicate connection vertices"."""
-    sheet = _solid_cavity()
-    caps, _ = _ports(sheet, cap_xys=((-SEP / 2, 0.0),))
-    ic_multi = _make_port("U1", [(4.0, 0.0), (6.0, 0.0)], R_PORT, sheet.shape)
-    prob = build_cavity_problem(sheet, caps, ic_multi, [1.0])
-    (network,) = prob.networks
-    assert len(network.connections) == 2                      # 1 cap + 1 IC
-    assert len({c.node_id for c in network.connections}) == 2
-    ic_conn = network.connections[0]
-    assert ic_conn.region.geom_type == "MultiPolygon"
-    assert len(ic_conn.region.geoms) == 2
 
 
 # --- end to end: real board geometry through all three tiers -------------------------

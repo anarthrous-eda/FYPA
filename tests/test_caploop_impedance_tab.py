@@ -319,8 +319,8 @@ def test_legend_is_capped_so_a_busy_rail_does_not_bury_the_plot(viewer):
     viewer.imp_show_branches.setChecked(True)
     real = viewer._compute_rail_impedance
 
-    def _many(rail):
-        result = real(rail)
+    def _many(rail, lumped=None):
+        result = real(rail, lumped=lumped)
         branch = result.branches[0]
         return dataclasses.replace(result, branches=[branch] * n)
 
