@@ -711,10 +711,9 @@ class _ViewportMixin:
         board and slider, or 0 when relief shouldn't be applied."""
         if not self._relief_requested():
             return 0.0
-        if self.mode_combo.currentText() == _VIA_CURRENT_MODE:
-            # Copper values are zeroed in Via Current mode - nothing to lift,
-            # and the via barrels it exists to show would be hidden.
-            return 0.0
+        # Via Current mode lifts no copper (its values are zeroed, see
+        # _relief_lift_for_value) - the height is the full-scale length of
+        # the via-current poles instead (_push_via_cylinders).
         bounds = getattr(self, "_data_bounds", None)
         if not bounds:
             return 0.0
@@ -758,7 +757,12 @@ class _ViewportMixin:
             return
         from fypa.viewer.relief_axis import relief_axis_ticks
         from fypa.viewer.scale_controls import _GradientBar
-        unit = getattr(self, "_probe_unit", "") or ""
+        combo = getattr(self, "mode_combo", None)
+        if combo is not None and combo.currentText() == _VIA_CURRENT_MODE:
+            # The poles are what rises; the hover unit stays the copper's V.
+            unit = self._mode_derive_fn(_VIA_CURRENT_MODE)[1] or "A"
+        else:
+            unit = getattr(self, "_probe_unit", "") or ""
         divisor, prefix = _GradientBar._si_scale(
             *self.scale_controller.bar.dataRange(), unit)
         ticks = relief_axis_ticks(
@@ -775,17 +779,29 @@ class _ViewportMixin:
         if hasattr(self, "_act_relief"):
             self._refresh_view_menu_labels()
 
-    def _relief_lift_for_value(self, value: float) -> float:
-        """Pre-exaggeration z lift the shader applies to a vertex carrying
-        ``value`` (in display units, i.e. after any drop / source-return
-        shift) above its layer's base level. 0 when relief is off."""
-        span = self._gl_viewer.relief_z_span()
-        if span <= 0.0 or value is None or not np.isfinite(value):
+    def _relief_fraction(self, value: float) -> float:
+        """Normalised 0..1 position of ``value`` in the colour window (log
+        spaced on a log scale) - the ``t`` the relief lifts by. 0 for a
+        missing or non-finite value."""
+        if value is None or not np.isfinite(value):
             return 0.0
         lo = float(self._gl_scale(self._vmin))
         hi = float(self._gl_scale(self._vmax))
         t = (float(self._gl_scale(value)) - lo) / max(hi - lo, 1e-30)
-        return span * min(1.0, max(0.0, t))
+        return min(1.0, max(0.0, t))
+
+    def _relief_lift_for_value(self, value: float) -> float:
+        """Pre-exaggeration z lift the shader applies to a vertex carrying
+        ``value`` (in display units, i.e. after any drop / source-return
+        shift) above its layer's base level. 0 when relief is off, and in
+        Via Current mode, whose copper is drawn flat (its per-vertex values
+        are zeroed; the relief is carried by the via poles)."""
+        span = self._gl_viewer.relief_z_span()
+        combo = getattr(self, "mode_combo", None)
+        if span <= 0.0 or (combo is not None
+                           and combo.currentText() == _VIA_CURRENT_MODE):
+            return 0.0
+        return span * self._relief_fraction(value)
 
     def _relief_surface_z(self, phys: str | None, x: float, y: float,
                           net: str | None = None) -> float:
@@ -842,9 +858,14 @@ class _ViewportMixin:
         timer.start()
 
     def _refresh_relief_markers(self) -> None:
-        phys_list, rails, _ = self._current_selection()
+        phys_list, rails, mode = self._current_selection()
         if phys_list and rails:
             self._update_markers_and_legend(phys_list, rails)
+            # Via Current relief poles carry baked z too (their length
+            # follows the relief height and the layer spacing).
+            if (mode == _VIA_CURRENT_MODE
+                    and self.view_3d_box.isChecked()):
+                self._push_via_cylinders(phys_list, rails, mode=mode)
 
     def _hotkey_toggle_relief(self) -> None:
         """Z / View menu: cycle Off → Per layer → Ignoring layers → Off.

@@ -217,7 +217,7 @@ class TableColumnFilter(QObject):
             return None
         # Sort keys live on UserRole (_MessagesSortItem) or DisplayRole
         # (setData(EditRole, float)); fall back to the first number in the
-        # text, which skips the "~" / "≥" / "✎" decorations.
+        # text, which skips the "~" / "≥" decorations.
         for role in (Qt.UserRole, Qt.DisplayRole):
             v = item.data(role)
             if isinstance(v, (int, float)) and not isinstance(v, bool):

@@ -183,6 +183,14 @@ class _BridgesTabMixin:
         self.bridges_table.itemSelectionChanged.connect(
             self._on_bridges_selection_changed)
         self.bridges_table.itemChanged.connect(self._on_bridges_item_changed)
+        from fypa.viewer.table_export import viewer_table_export
+        r_col = next(i for i, (n, _) in enumerate(cols) if n == "R")
+        self.bridges_export = viewer_table_export(
+            self, self.bridges_table, "Bridges",
+            numeric_cols=[i for i, (n, _) in enumerate(cols)
+                          if n in ("Pins", "R")],
+            plain_headers={r_col: "R (Ω)"})
+        filter_row.addWidget(self.bridges_export.make_button())
         outer.addWidget(self.bridges_table, 1)
 
         # Transistor pin picker: shown only while a transistor row is
@@ -1112,6 +1120,11 @@ class _BridgesTabMixin:
             f"                       padding: 4px; border: 1px solid {_t['border']}; }}"
             f"QTableWidget::item:selected {{ background-color: {_t['bg_selection']}; }}"
         )
+        from fypa.viewer.table_export import viewer_table_export
+        self.vias_export = viewer_table_export(
+            self, self.vias_table, "Vias",
+            numeric_cols=[i for i, (_n, num) in enumerate(cols) if num])
+        filter_row.addWidget(self.vias_export.make_button())
         outer.addWidget(self.vias_table, 1)
         # Deliberately NOT calling _populate_vias_table() here - the row build
         # is deferred to first tab activation (see __init__ + _on_tabs_current_changed).

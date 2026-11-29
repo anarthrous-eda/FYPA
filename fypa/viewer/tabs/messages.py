@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
+
 from fypa import log_buffer
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor
@@ -176,6 +178,17 @@ class _MessagesTabMixin:
             f"                       padding: 4px; border: 1px solid {_t['border']}; }}"
             f"QTableWidget::item:selected {{ background-color: {_t['bg_selection']}; }}"
         )
+        # The Level cell is a glyph; export the level's name (its tooltip).
+        # The level boxes rebuild the table, so "full table" asks for every
+        # record to be put in for the length of the export.
+        from fypa.viewer.table_export import viewer_table_export
+        self.messages_export = viewer_table_export(
+            self, self.messages_table, "Messages",
+            cell_text={1: lambda item: item.toolTip()},
+            full_view=self._messages_all_levels,
+            full_count=log_buffer.count)
+        filter_row.insertWidget(filter_row.indexOf(clear_btn),
+                                self.messages_export.make_button())
         outer.addWidget(self.messages_table, 1)
 
         # Seed the table with everything already in the buffer (e.g. solve
@@ -236,13 +249,15 @@ class _MessagesTabMixin:
         records = log_buffer.records()
         # Snapshot allowed levels from the checkboxes so the loop doesn't
         # re-check the widgets per row.
-        allowed = self._messages_allowed_levels()
+        # None = every record, whatever its level (a full-table export).
+        allowed = (None if getattr(self, "_messages_show_all", False)
+                   else self._messages_allowed_levels())
 
         table.setSortingEnabled(False)
         table.setRowCount(0)
         visible = 0
         for rec in records:
-            if rec.level not in allowed:
+            if allowed is not None and rec.level not in allowed:
                 continue
             row = table.rowCount()
             table.setRowCount(row + 1)
@@ -259,6 +274,18 @@ class _MessagesTabMixin:
         table.resizeColumnToContents(1)
         table.resizeColumnToContents(2)
         self._update_messages_summary(visible, len(records))
+
+    @contextmanager
+    def _messages_all_levels(self):
+        """Every buffered record in the table, level boxes ignored, until
+        the block ends - what a full-table export reads."""
+        self._messages_show_all = True
+        self._populate_messages_table()
+        try:
+            yield
+        finally:
+            self._messages_show_all = False
+            self._populate_messages_table()
 
     # Records arriving within this window are added to the table together.
     _MESSAGES_FLUSH_MS: int = 150

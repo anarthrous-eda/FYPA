@@ -197,6 +197,25 @@ def test_per_part_parasitic_override_persists_and_shows(viewer):
     assert _cell(viewer, "ESL (nH)").text() == "0.2"
     assert _cell(viewer, "ESR (mΩ)").text() == "3"
     assert "Per-part override" in _cell(viewer, "ESL (nH)").toolTip()
+    # The marker must not cost the column its numeric sort key.
+    assert _cell(viewer, "ESL (nH)").data(Qt.UserRole) == pytest.approx(0.2)
+
+
+def test_hand_set_cells_are_outlined_and_bold(viewer):
+    """Only the overridden cells carry the outline role - not their row."""
+    from fypa.viewer.tabs.capacitors import _CAPS_OVERRIDE_ROLE
+
+    for label in ("C (µF)", "Pkg", "ESL (nH)", "ESR (mΩ)", "Target"):
+        assert not _cell(viewer, label).data(_CAPS_OVERRIDE_ROLE)
+        assert not _cell(viewer, label).font().bold()
+        assert _cell(viewer, label).icon().isNull()
+    viewer._set_cap_override("C1", esl_h=0.2e-9, capacitance_f=4.7e-6)
+    for label in ("C (µF)", "ESL (nH)"):
+        assert _cell(viewer, label).data(_CAPS_OVERRIDE_ROLE) is True
+        assert _cell(viewer, label).font().bold()
+        assert not _cell(viewer, label).icon().isNull()     # the pencil
+    for label in ("Pkg", "ESR (mΩ)", "Target", "Designator"):
+        assert not _cell(viewer, label).data(_CAPS_OVERRIDE_ROLE)
 
 
 def test_clearing_a_parasitic_override_falls_back_to_the_package(viewer):
@@ -553,7 +572,7 @@ def test_capacitance_override_persists_and_marks_the_cell(viewer):
     caps, _packages = viewer._project.cap_value_overrides()
     assert caps == {"C1": 4.7e-6}
     item = _cell(viewer, "C (µF)")
-    assert item.text() == "4.7 ✎"
+    assert item.text() == "4.7"
     # The marker must not cost the column its numeric sort key.
     assert item.data(Qt.UserRole) == pytest.approx(4.7)
     assert "Per-part override" in item.toolTip()
@@ -562,7 +581,7 @@ def test_capacitance_override_persists_and_marks_the_cell(viewer):
 def test_clearing_the_capacitance_override_restores_the_parsed_value(qapp):
     v = _viewer_with(qapp, parameters={"Value": "100nF"})
     v._set_cap_override("C1", capacitance_f=4.7e-6)
-    assert _cell(v, "C (µF)").text() == "4.7 ✎"
+    assert _cell(v, "C (µF)").text() == "4.7"
     v._set_cap_override("C1", capacitance_f=None)
     assert _cell(v, "C (µF)").text() == "0.1"
     assert v._project.cap_overrides == []
@@ -580,7 +599,7 @@ def test_package_override_relabels_the_cell_and_moves_the_parasitics(viewer):
     lib = viewer._caploop_package_library()
     assert _cell(viewer, "Pkg").text() == "0402"
     viewer._set_cap_override("C1", package="0805")
-    assert _cell(viewer, "Pkg").text() == "0805 ✎"
+    assert _cell(viewer, "Pkg").text() == "0805"
     assert _cell(viewer, "ESL (nH)").text() == f"{lib.get('0805').esl_nh:.4g}"
     assert _cell(viewer, "ESR (mΩ)").text() == f"{lib.get('0805').esr_mohm:.4g}"
     tip = _cell(viewer, "Pkg").toolTip()
@@ -596,7 +615,7 @@ def test_package_override_admits_an_unrecognised_footprint(qapp):
     assert _cell(v, "ESL (nH)").text() == "-"
     v._set_cap_override("C1", package="1210")
     lib = v._caploop_package_library()
-    assert _cell(v, "Pkg").text() == "1210 ✎"
+    assert _cell(v, "Pkg").text() == "1210"
     assert _cell(v, "ESL (nH)").text() == f"{lib.get('1210').esl_nh:.4g}"
     assert "names no case size" in _cell(v, "Pkg").toolTip()
 
@@ -607,7 +626,7 @@ def test_package_override_stores_the_canonical_key_not_the_label(viewer):
     viewer._set_cap_override("C1", package="0805")
     viewer._set_footprint_convention("metric")
     viewer._invalidate_caps_cache()
-    assert _cell(viewer, "Pkg").text() == "2012 ✎"
+    assert _cell(viewer, "Pkg").text() == "2012"
     assert viewer._project.cap_value_overrides()[1] == {"C1": "0805"}
 
 
@@ -693,7 +712,7 @@ def test_double_clicking_the_value_cell_sets_the_capacitance(viewer,
     _dbl(viewer, "C (µF)")
     assert viewer._project.cap_value_overrides()[0] == \
         pytest.approx({"C1": 1e-7})
-    assert _cell(viewer, "C (µF)").text() == "0.1 ✎"
+    assert _cell(viewer, "C (µF)").text() == "0.1"
 
 
 def test_a_cancelled_value_dialog_writes_nothing(viewer, monkeypatch):
@@ -727,7 +746,7 @@ def test_double_clicking_the_package_cell_pins_the_case_size(viewer,
     _stub_menu(monkeypatch, "0805")
     _dbl(viewer, "Pkg")
     assert viewer._project.cap_value_overrides()[1] == {"C1": "0805"}
-    assert _cell(viewer, "Pkg").text() == "0805 ✎"
+    assert _cell(viewer, "Pkg").text() == "0805"
 
 
 def test_picking_the_detected_case_size_stores_no_override(viewer,

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -45,8 +46,8 @@ _GROUP_ROLE = int(Qt.UserRole) + 7
 
 _GROUP_COLUMNS = ("Type", "Package", "Part number", "C (µF)", "C eff (µF)",
                   "Parts", "ESL (nH)",
-                  "ESR (mΩ)", "SRF (MHz)", "Model", "Cost", "Source",
-                  "Designators")
+                  "ESR (mΩ)", "SRF (MHz)", "Model", "Cost",
+                  "Designators", "Source")
 _GC = {name: i for i, name in enumerate(_GROUP_COLUMNS)}
 
 _LIB_COLUMNS = ("Type", "Package", "ESL (nH)", "ESR", "ESL source",
@@ -130,6 +131,20 @@ class _CapModelsTabMixin:
             self._on_capm_context_menu)
         gl.addWidget(self.capm_table, 1)
         inner.addTab(groups_page, "Groups")
+        # The groups table as CSV (Export models… is the JSON to re-import).
+        # The Rail pick regroups rather than hides rows, so "full table"
+        # regroups over every rail for the length of the export.
+        from fypa.viewer.table_export import viewer_table_export
+        self.capm_export = viewer_table_export(
+            self, self.capm_table, "Capacitor model groups",
+            numeric_cols=[_GC[n] for n in (
+                "C (µF)", "C eff (µF)", "Parts", "ESL (nH)", "ESR (mΩ)",
+                "SRF (MHz)", "Cost")],
+            full_view=self._capm_all_rails,
+            full_count=lambda: (self.capm_table.rowCount()
+                                if self.capm_rail_combo.currentIndex() == 0
+                                else None))
+        top.addWidget(self.capm_export.make_button())
 
         # --- library page
         lib_page = QWidget()
@@ -196,6 +211,28 @@ class _CapModelsTabMixin:
                 combo.setCurrentIndex(idx)
             combo.blockSignals(False)
         self._populate_capmodels_groups()
+
+    @contextmanager
+    def _capm_all_rails(self):
+        """The groups over every rail, until the block ends - what a
+        full-table export reads. The Rail pick is put back after."""
+        combo = self.capm_rail_combo
+        prev = combo.currentIndex()
+        if prev == 0:
+            yield
+            return
+
+        def show(index: int) -> None:
+            combo.blockSignals(True)
+            combo.setCurrentIndex(index)
+            combo.blockSignals(False)
+            self._populate_capmodels_groups()
+
+        show(0)
+        try:
+            yield
+        finally:
+            show(prev)
 
     def _capm_refresh_if_shown(self) -> None:
         if getattr(self, "_capmodels_populated", False) and _qt_widget_alive(
@@ -299,9 +336,9 @@ class _CapModelsTabMixin:
                 None if not g["srf_hz"] else g["srf_hz"] / 1e6,
                 model_txt,
                 g["cost"],
+                designators,
                 (g["source"] or "-") + (
                     f" ({g['confidence']})" if g.get("confidence") else ""),
-                designators,
             )
             for c, value in enumerate(cells):
                 if isinstance(value, (int, float)) and value is not None:

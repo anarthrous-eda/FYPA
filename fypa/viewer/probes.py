@@ -1118,9 +1118,11 @@ class _ProbeMixin:
         dict for the picked via (the same shape :meth:`_compute_via_report`
         produces), or ``None`` when the cursor isn't over any via."""
         if self.view_3d_box.isChecked():
-            # Barrels aren't drawn in the relief view - nothing to hover.
+            # Relief view: barrels aren't drawn, except in Via Current mode,
+            # where each via carries a pole (_push_via_cylinders) - hover
+            # that. Nothing to hover otherwise.
             if self._gl_viewer.relief_z_span() > 0.0:
-                return None
+                return self._pick_via_pole()
             return self._pick_hovered_via_3d()
         return self._pick_hovered_via_2d(world_x, world_y)
 
@@ -1191,9 +1193,49 @@ class _ProbeMixin:
         idx = self._get_or_build_via_hover_index()
         if idx is None:
             return None
-        xs = idx["xs"]; ys = idx["ys"]
-        radii = idx["radii"]; rows = idx["rows"]
-        z_tops = idx["z_tops"]; z_bots = idx["z_bots"]
+        best = self._pick_vertical_segment_3d(
+            idx["xs"], idx["ys"], idx["z_tops"], idx["z_bots"], idx["radii"])
+        return None if best is None else idx["rows"][best]
+
+    # Hover slack (px) around a relief pole: far out, a pole is drawn as
+    # its 1 px centre line, which a strict radius test would never hit.
+    _VIA_POLE_PICK_MIN_PX: float = 4.0
+
+    def _pick_via_pole(self) -> dict | None:
+        """Relief-view (Via Current) probe: the via whose pole - or, in the
+        per-layer relief, the barrel under it - is under the cursor. Uses
+        the pole geometry the last :meth:`_push_via_cylinders` drew
+        (``_via_pole_pick``) and returns the via's Vias-tab row, as the
+        flat 3D pick does. ``None`` when no poles are drawn."""
+        poles = getattr(self, "_via_pole_pick", None)
+        if not poles or poles["xs"].size == 0:
+            return None
+        best = self._pick_vertical_segment_3d(
+            poles["xs"], poles["ys"], poles["z_tips"], poles["z_lows"],
+            poles["radii"], min_px=self._VIA_POLE_PICK_MIN_PX)
+        if best is None:
+            return None
+        idx = self._get_or_build_via_hover_index()
+        if idx is None:
+            return None
+        rows_by_key = idx.get("rows_by_key")
+        if rows_by_key is None:
+            rows_by_key = idx["rows_by_key"] = {
+                (r.get("net", ""), round(float(r["x_mm"]), 6),
+                 round(float(r["y_mm"]), 6)): r
+                for r in idx["rows"]}
+        net, x, y = poles["keys"][best]
+        return rows_by_key.get((net, round(x, 6), round(y, 6)))
+
+    def _pick_vertical_segment_3d(
+        self, xs: np.ndarray, ys: np.ndarray, z_tops: np.ndarray,
+        z_bots: np.ndarray, radii: np.ndarray, *, min_px: float = 0.0,
+    ) -> int | None:
+        """Index of the vertical cylinder (``xs``, ``ys`` from ``z_tops``
+        to ``z_bots``, pre-exaggeration z) under the last hover pixel, or
+        ``None``: the cursor's screen distance to each projected axis
+        against the projected radius, floored at ``min_px``. The closest
+        axis wins."""
         n = xs.size
         if n == 0:
             return None
@@ -1241,6 +1283,8 @@ class _ProbeMixin:
             np.hypot(sx_rx - sx_c, sy_rx - sy_c),
             np.hypot(sx_ry - sx_c, sy_ry - sy_c),
         )
+        if min_px > 0.0:
+            screen_r = np.maximum(screen_r, min_px)
 
         # Cursor-to-segment distance for each via cylinder.
         dx_seg = sx_b - sx_t
@@ -1259,8 +1303,7 @@ class _ProbeMixin:
         if not inside.any():
             return None
         candidates = np.where(inside)[0]
-        best = int(candidates[np.argmin(d2[candidates])])
-        return rows[best]
+        return int(candidates[np.argmin(d2[candidates])])
 
     # --- SOURCE / SINK marker hover ---------------------------------------
     #

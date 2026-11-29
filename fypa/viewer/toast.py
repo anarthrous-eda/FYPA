@@ -13,6 +13,8 @@ further cards above it.
 """
 from __future__ import annotations
 
+import html
+
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QToolButton, QWidget
 
@@ -38,6 +40,9 @@ class _Toast(QFrame):
         self.label = QLabel(self)
         self.label.setTextFormat(Qt.TextFormat.PlainText)
         self.label.setWordWrap(True)
+        self.label.linkActivated.connect(self._on_link_clicked)
+        self._on_link = None
+        self._on_close = on_close
         row.addWidget(self.label, 1)
         close = QToolButton(self)
         close.setText("✕")
@@ -52,7 +57,16 @@ class _Toast(QFrame):
         self.timer.timeout.connect(lambda: on_close(self))
         self.hide()
 
-    def set_message(self, text: str, timeout_ms: int) -> None:
+    def _on_link_clicked(self, _href: str) -> None:
+        on_link = self._on_link
+        self._on_close(self)
+        if on_link is not None:
+            on_link()
+
+    def set_message(self, text: str, timeout_ms: int, *,
+                    link: str = "", on_link=None) -> None:
+        """``link``: a part of ``text`` to show as an underlined link;
+        clicking it closes the card and calls ``on_link``."""
         t = _T()
         self.setStyleSheet(
             f"QFrame#fypaToast {{ background: {t['toast_bg']}; "
@@ -66,7 +80,18 @@ class _Toast(QFrame):
             "QFrame#fypaToast QToolButton:hover { "
             f"background: {t['toast_hover']}; color: {t['toast_fg']}; }}"
         )
-        self.label.setText(text)
+        before, found, after = text.partition(link) if link else (text, "", "")
+        if found and on_link is not None:
+            self._on_link = on_link
+            self.label.setTextFormat(Qt.TextFormat.RichText)
+            self.label.setText(
+                f"{html.escape(before)}<a href='#' style='color: "
+                f"{t['toast_fg']}; text-decoration: underline;'>"
+                f"{html.escape(found)}</a>{html.escape(after)}")
+        else:
+            self._on_link = None
+            self.label.setTextFormat(Qt.TextFormat.PlainText)
+            self.label.setText(text)
         # A short message keeps its own width; a long one wraps into a card.
         text_w = self.label.fontMetrics().horizontalAdvance(text) + 4
         self.label.setFixedWidth(max(40, min(text_w, _TEXT_WIDTH_PX)))
@@ -114,14 +139,16 @@ class ToastBar(QObject):
 
     # --- further cards ------------------------------------------------------
 
-    def notify(self, text: str, timeout_ms: int = 15000) -> None:
+    def notify(self, text: str, timeout_ms: int = 15000, *,
+               link: str = "", on_link=None) -> None:
         """Show ``text`` on a card of its own, stacked above the others, so
-        it is not replaced by the next status message."""
+        it is not replaced by the next status message. ``link`` / ``on_link``:
+        a part of the text to show as a link, and what clicking it does."""
         if not text:
             return
         toast = _Toast(self._window, self._close)
         self._extra.append(toast)
-        toast.set_message(text, timeout_ms)
+        toast.set_message(text, timeout_ms, link=link, on_link=on_link)
         toast.show()
         self._place()
 

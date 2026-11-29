@@ -1,11 +1,21 @@
 """The Capacitors tab and its Tier-2 / Tier-3 solves."""
 from __future__ import annotations
 
+import functools
 import logging
 import re
 import time
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QBrush, QColor, QCursor
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QCursor,
+    QIcon,
+    QPainter,
+    QPen,
+    QPixmap,
+    QPolygonF,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -19,6 +29,7 @@ from PySide6.QtWidgets import (
     QProgressDialog,
     QPushButton,
     QStackedWidget,
+    QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -46,6 +57,55 @@ _CAPS_TABLE_ROW_ROLE = int(Qt.UserRole) + 2
 # Canonical imperial package key on the Impedance-tab package table's name
 # cell - the visible text may be a metric label when that convention is on.
 _PKG_CANONICAL_ROLE = int(Qt.UserRole) + 3
+
+
+# True on a Capacitors-table cell whose value the user set by hand (C, Pkg,
+# ESL, ESR, Target). :class:`_OverrideOutlineDelegate` outlines those cells.
+_CAPS_OVERRIDE_ROLE = int(Qt.UserRole) + 4
+
+
+@functools.lru_cache(maxsize=4)
+def _pencil_icon(color: str) -> QIcon:
+    """A small pencil in ``color``, drawn here rather than typed as the
+    U+270E glyph: fonts render that one as anything from a pencil to a
+    smudge, and worse in bold."""
+    scale = 4                       # drawn large, shown at 16 px
+    pm = QPixmap(16 * scale, 16 * scale)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.scale(scale, scale)
+    p.translate(8.0, 8.0)
+    p.rotate(45.0)                  # tip towards the bottom left
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(color))
+    p.drawRoundedRect(QRectF(-2.25, -8.0, 4.5, 2.5), 0.8, 0.8)   # eraser
+    p.drawRect(QRectF(-2.25, -4.5, 4.5, 7.0))                    # body
+    p.drawPolygon(QPolygonF([QPointF(-2.25, 3.5), QPointF(2.25, 3.5),
+                             QPointF(0.0, 8.5)]))                # tip
+    p.end()
+    return QIcon(pm)
+
+
+class _OverrideOutlineDelegate(QStyledItemDelegate):
+    """Draw an accent outline round every cell carrying
+    :data:`_CAPS_OVERRIDE_ROLE`, so a hand-set value stands out from the
+    ones read from the design or the library. An outline rather than a text
+    colour: red already means a warning in this table, and an excluded row's
+    muted text would hide a colour change anyway."""
+
+    def paint(self, painter, option, index) -> None:
+        super().paint(painter, option, index)
+        if not index.data(_CAPS_OVERRIDE_ROLE):
+            return
+        painter.save()
+        pen = QPen(QColor(_T()["accent"]))
+        pen.setWidth(2)
+        pen.setJoinStyle(Qt.MiterJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRect(option.rect.adjusted(1, 1, -2, -2))
+        painter.restore()
 
 
 
@@ -316,6 +376,8 @@ class _CapacitorsTabMixin(_AcStateMixin):
         self.caps_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.caps_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.caps_table.setAlternatingRowColors(True)
+        self.caps_table.setItemDelegate(
+            _OverrideOutlineDelegate(self.caps_table))
         self.caps_table.verticalHeader().setVisible(False)
         self.caps_table.horizontalHeader().setStretchLastSection(True)
         self.caps_table.horizontalHeader().setSectionResizeMode(
@@ -329,6 +391,11 @@ class _CapacitorsTabMixin(_AcStateMixin):
             f"                       padding: 4px; border: 1px solid {_t['border']}; }}"
             f"QTableWidget::item:selected {{ background-color: {_t['bg_selection']}; }}"
         )
+        from fypa.viewer.table_export import viewer_table_export
+        self.caps_export = viewer_table_export(
+            self, self.caps_table, "Capacitors",
+            numeric_cols=[i for i, (_n, num) in enumerate(cols) if num])
+        filter_row.addWidget(self.caps_export.make_button())
         outer.addWidget(self.caps_table, 1)
         # Page 0 asks for the check, page 1 shows it - the same pattern as
         # the Fixes tab. Opening the tab doesn't start seconds of geometry
@@ -935,6 +1002,7 @@ class _CapacitorsTabMixin(_AcStateMixin):
         warn_fg = QBrush(QColor(_t["warn_fg"]))
         action_fg = QBrush(QColor(_t["accent"]))
         muted_fg = QBrush(QColor(_t["fg_muted"]))
+        pencil_icon = _pencil_icon(_t["accent"])
         footprint_convention = self._footprint_convention()
 
         # itemChanged fires for every setItem during populate - guard the
@@ -986,9 +1054,6 @@ class _CapacitorsTabMixin(_AcStateMixin):
                 "via or no reference cavity) - settings fallback value.")
 
             target_text = row.get("target_label") or "-"
-            if row.get("target_is_override"):
-                target_text += " ✎"
-
             package_label = format_package_label(
                 row.get("package"), footprint_convention)
             if not row.get("package") and row.get("cap_type"):
@@ -1035,6 +1100,9 @@ class _CapacitorsTabMixin(_AcStateMixin):
                     item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 else:
                     item = QTableWidgetItem(str(value))
+                # Set by hand rather than read from the design or the
+                # library: outlined, bold and given the pencil icon below.
+                user_set = False
                 if col_label == "L1 (nH)":
                     item.setToolTip(t1_tip)
                     if row.get("l1_is_fallback"):
@@ -1083,16 +1151,16 @@ class _CapacitorsTabMixin(_AcStateMixin):
                 if col_label == "C (µF)":
                     item.setToolTip(self._cap_value_tooltip(row))
                     if row.get("capacitance_is_override"):
-                        item.setText(f"{item.text()} ✎")
                         item.setForeground(action_fg)
+                        user_set = True
                     elif row.get("capacitance_f") is None:
                         item.setForeground(action_fg)
                 if col_label == "Pkg":
                     item.setToolTip(self._cap_package_tooltip(
                         row, package_label, footprint_convention))
                     if row.get("package_is_override"):
-                        item.setText(f"{package_label} ✎")
                         item.setForeground(action_fg)
+                        user_set = True
                 if col_label in ("ESL (nH)", "ESR (mΩ)"):
                     is_esl = col_label.startswith("ESL")
                     overridden = row.get(
@@ -1109,6 +1177,8 @@ class _CapacitorsTabMixin(_AcStateMixin):
                             f"Per-part override. Double-click to change, or "
                             f"clear the field to fall back to the "
                             f"{package_label} package default.")
+                        item.setForeground(action_fg)
+                        user_set = True
                     elif overridden:
                         # No package, so there is nothing to fall back TO --
                         # clearing the field drops the part from the model.
@@ -1117,6 +1187,7 @@ class _CapacitorsTabMixin(_AcStateMixin):
                             "package is unrecognised, so clearing this field "
                             "removes the part from the impedance model.")
                         item.setForeground(action_fg)
+                        user_set = True
                     else:
                         src = row.get("model_source") or ""
                         conf = row.get("model_confidence") or ""
@@ -1138,6 +1209,13 @@ class _CapacitorsTabMixin(_AcStateMixin):
                         "largest-current SINK on the rail). Click to pick a "
                         "different directive; persists in the .fypa.")
                     item.setForeground(action_fg)
+                    user_set = bool(row.get("target_is_override"))
+                if user_set:
+                    item.setData(_CAPS_OVERRIDE_ROLE, True)
+                    item.setIcon(pencil_icon)
+                    font = item.font()
+                    font.setBold(True)
+                    item.setFont(font)
                 if is_warn and col_label in ("L1 (nH)", "L2 (nH)",
                                              "L3 (nH)", "Flags"):
                     if col_label == "Flags" and not row.get("flags"):

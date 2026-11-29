@@ -399,7 +399,7 @@ class _SettingsTabMixin:
         gen_layout.addWidget(self._settings_bridge_notice_check)
 
         self._settings_issues_popup_check = QCheckBox(
-            "Show a pop-up when a design has errors or warnings")
+            "Show a pop-up message when a design has errors or warnings")
         self._settings_issues_popup_check.setChecked(load_show_issues_popup())
         self._settings_issues_popup_check.setToolTip(
             "When checked, a pop-up says how many errors and warnings a "

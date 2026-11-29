@@ -450,12 +450,13 @@ def issue_summary_text(issues) -> tuple[str, str]:
 
 
 ISSUE_TOAST_MS = 15000
+ISSUE_TOAST_LINK = "Design issues panel"     # the clickable part of the toast
 
 
 def issue_toast_text(issues) -> str:
     """The same announcement as a toast (Settings > General options)."""
-    return (f"This design has {summary_text(issues)} - see the Design "
-            "issues panel along the bottom of the window.")
+    return (f"This design has {summary_text(issues)} - see the "
+            f"{ISSUE_TOAST_LINK} along the bottom of the window.")
 
 
 def build_issue_summary_box(window, issues):
@@ -585,14 +586,24 @@ class _DesignIssuesMixin:
             elif show_issue_summary(self, issues):
                 panel.set_expanded(True)
 
+    def _open_issues_list(self) -> None:
+        panel = self._issues_panel
+        if panel is not None and not panel.isHidden():
+            panel.set_expanded(True)
+
     def _toast_issue_summary(self, issues) -> None:
         """The pop-up's message on a toast card instead: nothing to click."""
         try:
             bar = self.statusBar()
             # A card of its own where there is one (fypa.viewer.toast), so
             # the next status message doesn't replace it.
-            getattr(bar, "notify", bar.showMessage)(
-                issue_toast_text(issues), ISSUE_TOAST_MS)
+            notify = getattr(bar, "notify", None)
+            if notify is None:
+                bar.showMessage(issue_toast_text(issues), ISSUE_TOAST_MS)
+            else:
+                # "Design issues panel" is a link that opens the list.
+                notify(issue_toast_text(issues), ISSUE_TOAST_MS,
+                       link=ISSUE_TOAST_LINK, on_link=self._open_issues_list)
         except RuntimeError:
             pass
 

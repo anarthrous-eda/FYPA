@@ -151,6 +151,11 @@ class _NodesTabMixin:
         self.nodes_table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.nodes_table.customContextMenuRequested.connect(
             self._on_nodes_context_menu)
+        from fypa.viewer.table_export import viewer_table_export
+        self.nodes_export = viewer_table_export(
+            self, self.nodes_table, "Nodes",
+            numeric_cols=[i for i, (_n, num) in enumerate(cols) if num])
+        filter_row.addWidget(self.nodes_export.make_button())
         outer.addWidget(self.nodes_table, 1)
         # Deliberately NOT calling _populate_nodes_table() here - the row build
         # is deferred to first tab activation (see __init__ + _on_tabs_current_changed).

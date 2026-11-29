@@ -191,8 +191,8 @@ silently defaulted.
 ### Per-part overrides
 
 Four cells on the Capacitors tab are editable per part, all by double-click.
-An overridden cell is marked `✎` and carries a tooltip naming the value it
-replaced; clearing an override restores that value.
+An overridden cell is outlined, shown in bold and marked with a pencil icon, and carries a
+tooltip naming the value it replaced; clearing an override restores that value.
 
 | Cell | Editor | Empty / `(automatic)` restores |
 |---|---|---|

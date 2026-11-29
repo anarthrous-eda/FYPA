@@ -422,10 +422,10 @@ def test_with_the_popup_off_a_toast_announces_instead(qapp, popups):
     prefs.save_show_issues_popup(False)
     assert prefs.load_show_issues_popup() is False
     win = _Window(_metadata())
-    toasts = []
+    toasts, links = [], []
     win.statusBar = lambda: SimpleNamespace(
-        notify=lambda text, ms: toasts.append((text, ms)),
-        showMessage=lambda text, ms=0: None)
+        notify=lambda text, ms, link="", on_link=None: (
+            toasts.append((text, ms)), links.append((link, on_link))))
     win._refresh_design_issues(announce=True, new_design=True)
     win._refresh_design_issues(announce=True)       # the same problems
     assert popups.calls == []
@@ -433,6 +433,10 @@ def test_with_the_popup_off_a_toast_announces_instead(qapp, popups):
         "This design has 2 errors and 3 warnings - see the Design issues "
         "panel along the bottom of the window.", IP.ISSUE_TOAST_MS)]
     assert not win._issues_panel.is_expanded()
+    link, on_link = links[0]                        # the clickable part
+    assert link == "Design issues panel" and link in toasts[0][0]
+    on_link()
+    assert win._issues_panel.is_expanded()
     prefs.save_show_issues_popup(True)
     win._refresh_design_issues(announce=True, new_design=True)
     assert len(popups.calls) == 1 and len(toasts) == 1
@@ -521,3 +525,21 @@ def test_an_issue_with_nowhere_to_go_says_so(qapp, popups):
     win._on_issue_jump(win._design_issues[0])
     assert win.jumps == []
     assert "no part or rail" in win.statusBar().currentMessage()
+
+
+def test_a_toast_link_is_underlined_and_clicking_it_acts_and_closes(qapp):
+    from fypa.viewer.toast import ToastBar
+
+    win = QMainWindow()
+    bar = ToastBar(win)
+    clicked = []
+    bar.notify("See the <Design issues panel> & more", 0,
+               link="Design issues panel", on_link=lambda: clicked.append(1))
+    (card,) = bar._extra
+    html = card.label.text()
+    assert "&lt;<a href" in html and "underline" in html
+    assert ">Design issues panel</a>&gt; &amp; more" in html
+    card.label.linkActivated.emit("#")
+    assert clicked == [1] and bar._extra == []
+    bar.showMessage("plain <b>text</b>")            # no link: shown as typed
+    assert bar._status.label.text() == "plain <b>text</b>"

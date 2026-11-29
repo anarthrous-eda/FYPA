@@ -167,7 +167,7 @@ def _relief_widgets(viewer):
     return _VIA_CURRENT_MODE
 
 
-def test_relief_height_off_in_via_current_and_2d(viewer):
+def test_relief_height_off_in_2d_on_in_via_current(viewer):
     via_current = _relief_widgets(viewer)
 
     viewer.relief_combo.setCurrentIndex(1)
@@ -176,11 +176,116 @@ def test_relief_height_off_in_via_current_and_2d(viewer):
     assert viewer._relief_height_mm() == pytest.approx(20.0)  # 25% of 80
     viewer.relief_combo.setCurrentIndex(2)            # same height
     assert viewer._relief_height_mm() == pytest.approx(20.0)
+    # Via Current keeps the height - it sizes the via poles.
     viewer.mode_combo.setCurrentText(via_current)
-    assert viewer._relief_height_mm() == 0.0
+    assert viewer._relief_height_mm() == pytest.approx(20.0)
     viewer.mode_combo.setCurrentText("Voltage")
     viewer.relief_combo.setCurrentIndex(0)
     assert viewer._relief_height_mm() == 0.0
+
+
+def test_via_current_copper_is_not_lifted(viewer):
+    # The copper's values are zeroed in Via Current: markers and the copper
+    # hover must sit on the flat copper, not lift by a sampled voltage.
+    via_current = _relief_widgets(viewer)
+    assert viewer._relief_lift_for_value(5.0) == pytest.approx(1.0)
+    viewer.mode_combo.setCurrentText(via_current)
+    assert viewer._relief_lift_for_value(5.0) == 0.0
+    # The pole height still follows the colour window.
+    assert viewer._via_pole_height(5.0) == pytest.approx(1.0)
+    assert viewer._via_pole_height(10.0) == pytest.approx(2.0)
+    # A via at the bottom of the scale keeps a short stub.
+    assert viewer._via_pole_height(0.0) == pytest.approx(
+        2.0 * viewer._VIA_POLE_MIN_FRAC)
+
+
+def test_via_pole_chunks_rise_from_base_with_top_cap(viewer):
+    chunks = viewer._via_pole_chunks(1.0, 2.0, 0.5, 3.0, 0.2,
+                                     (1.0, 0.0, 0.0))
+    assert len(chunks) == 2
+    wall, cap = chunks[0][0], chunks[1][0]
+    assert wall[:, 2].min() == pytest.approx(0.5)
+    assert wall[:, 2].max() == pytest.approx(3.0)
+    assert np.allclose(cap[:, 2], 3.0)
+    assert np.allclose(np.hypot(wall[:, 0] - 1.0, wall[:, 1] - 2.0), 0.2,
+                       atol=1e-5)
+    # No length, no pole.
+    assert viewer._via_pole_chunks(0.0, 0.0, 1.0, 1.0, 0.2,
+                                   (1.0, 0.0, 0.0)) == []
+
+
+class _FakeMVP:
+    """Orthographic top-down-ish projection for the pole pick: screen
+    x = 100 + 10 * world x, screen y = 100 - 10 * (world y + z), so a
+    vertical pole projects to a vertical screen segment."""
+
+    def row(self, i):
+        from PySide6.QtGui import QVector4D
+        # clip = M @ (x, y, z, 1); ndc = clip / w; screen from ndc with
+        # w_px = h_px = 200: sx = (ndc_x + 1) * 100, sy = (1 - ndc_y) * 100.
+        return [QVector4D(0.1, 0.0, 0.0, 0.0),
+                QVector4D(0.0, 0.1, 0.1, 0.0),
+                QVector4D(0.0, 0.0, 0.0, 0.0),
+                QVector4D(0.0, 0.0, 0.0, 1.0)][i]
+
+
+class _FakeGLPick:
+    def __init__(self, hover_px):
+        self.hover_px = hover_px
+
+    def last_hover_pixel(self):
+        return self.hover_px
+
+    def _current_mvp(self):
+        return _FakeMVP()
+
+    def width(self):
+        return 200
+
+    def height(self):
+        return 200
+
+    def relief_z_span(self):
+        return 2.0
+
+
+def _pole_viewer(viewer, hover_px):
+    from PySide6.QtWidgets import QCheckBox
+    viewer._gl_viewer = _FakeGLPick(hover_px)
+    viewer.view_3d_box = QCheckBox()
+    viewer.view_3d_box.setChecked(True)
+    rows = [{"net": "+5V", "x_mm": 0.0, "y_mm": 0.0, "current": 0.4},
+            {"net": "+5V", "x_mm": 5.0, "y_mm": 0.0, "current": 2.0}]
+    viewer._get_or_build_via_hover_index = lambda: {"rows": rows}
+    # Pole 0 at x = 0 from z 0 to 1; pole 1 at x = 5 from z 0 to 6.
+    viewer._via_pole_pick = {
+        "xs": np.array([0.0, 5.0]), "ys": np.array([0.0, 0.0]),
+        "z_lows": np.array([0.0, 0.0]), "z_tips": np.array([1.0, 6.0]),
+        "radii": np.array([0.01, 0.01]),
+        "keys": [("+5V", 0.0, 0.0), ("+5V", 5.0, 0.0)],
+    }
+    return rows
+
+
+def test_hover_picks_via_pole_along_its_length(viewer):
+    # Pole 1 projects to screen x = 150, y from 100 (base) to 40 (tip).
+    # Its radius is sub-pixel; the pick slack still catches a cursor 2 px
+    # off its line, high up the pole.
+    rows = _pole_viewer(viewer, (152.0, 50.0))
+    assert viewer._pick_hovered_via(0.0, 0.0) is rows[1]
+
+
+def test_hover_misses_above_pole_tip(viewer):
+    # Pole 0's tip is at screen y = 90; the cursor at y = 60 over its x
+    # is above the tip - empty air, not the via.
+    _pole_viewer(viewer, (100.0, 60.0))
+    assert viewer._pick_hovered_via(0.0, 0.0) is None
+
+
+def test_hover_without_poles_in_relief_is_none(viewer):
+    _pole_viewer(viewer, (152.0, 50.0))
+    viewer._via_pole_pick = None
+    assert viewer._pick_hovered_via(0.0, 0.0) is None
 
 
 def test_hotkey_cycles_relief_modes(viewer):

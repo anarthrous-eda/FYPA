@@ -129,7 +129,7 @@ a solve only when the solve turned up something new, not every time.
 If most of your designs have issues and the pop-up gets in the way, tick
 **Show this as a toast notification from now on** in it: the same message then shows
 as a toast in the corner of the window, which goes away by itself. **Show
-a pop-up when a design has errors or warnings** in *Settings > General
+a pop-up message when a design has errors or warnings** in *Settings > General
 options* is the same setting, and turns the pop-up back on.
 
 Parts that join a solved rail to copper outside the solve (a ferrite to
@@ -476,7 +476,7 @@ to cycle back) changes what each mesh vertex's colour represents:
 | **Voltage Drop**   | V        | Signed drop relative to the rail's source. Useful for "how much voltage have I lost between J1 and U5?" Each rail is measured from its own source, so several rails shown together share one scale whatever their voltages. |
 | **Current Density**| A / mm²  | Magnitude of the current density `|J|` per mm² of copper cross-section at every node, so layers of different copper weight compare directly. Highlights bottlenecks. Via barrels show their current over the plated wall's cross-section; series resistors are drawn grey. |
 | **Power Density**  | W / mm²  | Resistive power dissipation per unit area. Highlights hot spots - where copper will warm up. |
-| **Via Current**    | A        | Current through each via; the copper is drawn grey as context. |
+| **Via Current**    | A        | Current through each via; the copper is drawn grey as context. In 3D with **Relief (Z)** on, each via gets a pole as tall as its current (hover a pole to read it). |
 
 > Current Density and Power Density tend to spike sharply at narrow
 > tracks and pad corners. The colour scale auto-clips the top end on

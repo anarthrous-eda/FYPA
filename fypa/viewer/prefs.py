@@ -754,6 +754,76 @@ def save_part_number_keys(keys) -> None:
             e)
 
 
+# Whether a table's "Export table" menu writes numbers as plain values (the
+# value behind the cell, unrounded, no ~ / ≥ / ✎ marks) rather than as shown.
+_TABLE_EXPORT_PLAIN_QS_KEY = "ui/table_export_plain_numbers"
+
+
+def load_table_export_plain_numbers() -> bool:
+    """Read whether table exports write plain numbers. Defaults to
+    ``False`` (numbers as shown)."""
+    try:
+        from PySide6.QtCore import QSettings
+        qs = QSettings(_THEME_QS_ORG, _THEME_QS_APP)
+        val = qs.value(_TABLE_EXPORT_PLAIN_QS_KEY, False)
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, str):
+            return val.strip().lower() in ("1", "true", "yes", "on")
+        return bool(int(val))
+    except Exception as e:
+        logging.getLogger(__name__).debug(
+            "Could not read table-export preference (%s); using default.", e)
+    return False
+
+
+def save_table_export_plain_numbers(enabled: bool) -> None:
+    """Persist whether table exports write plain numbers."""
+    try:
+        from PySide6.QtCore import QSettings
+        qs = QSettings(_THEME_QS_ORG, _THEME_QS_APP)
+        qs.setValue(_TABLE_EXPORT_PLAIN_QS_KEY, bool(enabled))
+    except Exception as e:
+        logging.getLogger(__name__).debug(
+            "Could not persist table-export preference (%s); ignoring.", e)
+
+
+# Whether a table export writes a cell Excel would mangle (+3V3 read as a
+# formula, 0603 as 603, 1-4 as a date) as ="+3V3" so Excel keeps the text.
+_TABLE_EXPORT_EXCEL_QS_KEY = "ui/table_export_excel_text"
+
+
+def load_table_export_excel_text() -> bool:
+    """Read whether table exports protect text from Excel. Defaults to
+    ``True``."""
+    try:
+        from PySide6.QtCore import QSettings
+        qs = QSettings(_THEME_QS_ORG, _THEME_QS_APP)
+        val = qs.value(_TABLE_EXPORT_EXCEL_QS_KEY, True)
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, str):
+            return val.strip().lower() in ("1", "true", "yes", "on")
+        return bool(int(val))
+    except Exception as e:
+        logging.getLogger(__name__).debug(
+            "Could not read table-export Excel preference (%s); using "
+            "default.", e)
+    return True
+
+
+def save_table_export_excel_text(enabled: bool) -> None:
+    """Persist whether table exports protect text from Excel."""
+    try:
+        from PySide6.QtCore import QSettings
+        qs = QSettings(_THEME_QS_ORG, _THEME_QS_APP)
+        qs.setValue(_TABLE_EXPORT_EXCEL_QS_KEY, bool(enabled))
+    except Exception as e:
+        logging.getLogger(__name__).debug(
+            "Could not persist table-export Excel preference (%s); "
+            "ignoring.", e)
+
+
 def load_show_setup_chooser() -> bool:
     """Read whether the setup chooser opens when a design loads with no PDN
     setup. Defaults to ``True``."""

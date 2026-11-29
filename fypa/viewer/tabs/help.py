@@ -161,7 +161,7 @@ no one set of properties applies across roles.</p>
     amber triangle; rest the mouse on one to read the message. The pop-up
     that announces them after a load can be a toast instead: tick
     <i>Show this as a toast notification from now on</i> in it, or untick
-    <i>Show a pop-up when a design has errors or warnings</i> in
+    <i>Show a pop-up message when a design has errors or warnings</i> in
     Settings &gt; General options.</li>
   <li><b>Design changed</b> - a <i>DESIGN CHANGED &nbsp;Reload</i> chip at
     the right-hand end of the menu bar says the Altium or KiCad files were saved
@@ -260,8 +260,20 @@ no one set of properties applies across roles.</p>
     outline colour still shows which layer each piece of copper is on
     - the main cue in the ignoring-layers variant. Via barrels,
     current arrows and the mesh wireframe are hidden while relief is on
-    (they sit on the flat layer planes); not available in Via Current
-    mode.</li>
+    (they sit on the flat layer planes).
+    <br><b>In Via Current mode</b> the copper stays flat and grey, and
+    each via on the selected rails gets a <i>pole</i> instead: as tall as
+    its current is on the colour scale (the same max segment current the
+    Vias tab shows) and in its colour. The poles follow the <i>Relief
+    height</i> slider, Min / Max and a log scale the same way the copper
+    relief does, and the relief axis reads in amps. A via at the bottom of
+    the scale keeps a short stub so it can still be found. <i>Per
+    layer</i>: the via barrels stay and each pole stands on its via's top
+    end. <i>Ignoring layers</i>: the barrels (and plated through-holes,
+    which have no via current) are hidden and every pole rises from one
+    base. Far out a pole draws as a one-pixel line in its colour. Hover a
+    pole (or, per layer, the barrel under it) to read that via's current
+    and voltage in the bottom bar and the cursor tooltip.</li>
   <li><b>Show current arrows</b> - white arrows on a regular
     pixel-spaced grid showing the direction of current flow; shaft
     length scales with &radic;|J| so weak and strong currents are
@@ -365,6 +377,16 @@ right of a heading (or right-click the heading) to filter that column: tick
 the values to keep, or give a Min / Max on a numeric column. Filtered columns
 show a filled funnel; <i>Clear column filters</i> removes them all. The
 Bridges and Capacitors tables work the same way.</p>
+<p class='muted'><b>Export table</b>, at the right of the filter bar, saves
+the table as CSV: the <i>current view</i> (every row the filters let through)
+or the <i>full table</i>, both in the current sort order. Numbers go out
+<i>as shown</i> or as <i>plain values</i> - unrounded, without the ~ / &ge; /
+&#9998; marks - which is the one to pick for a spreadsheet. <i>Copy</i> puts
+the current view on the clipboard for pasting. <i>Keep text as text in
+Excel</i> (on by default) stops Excel reading a net such as +3V3 as a formula
+or dropping the zero from 0603; turn it off for a file another program will
+read. The Nodes, Bridges,
+Capacitors, Capacitor Models and Messages tables have the same button.</p>
 """),
     ("Bridges", """
 <p>Every part that joins two nets, and what FYPA did with it:
@@ -401,7 +423,8 @@ heatmap</i> colours each included capacitor's pads by its loop inductance.</p>
   <tr><td>Double-click <b>ESL</b> / <b>ESR</b></td><td>Override the part's own ESL / ESR</td></tr>
   <tr><td>Click <b>Target</b></td><td>Choose which sink the loop closes to (default: the largest-current sink on the rail)</td></tr>
 </table>
-<p class='muted'>Leave an override field empty to go back to the value read
+<p class='muted'>A value you set by hand is outlined, bold and marked with a pencil.
+Leave an override field empty to go back to the value read
 from the part, its group model or the library default.</p>
 <p><b>Rating</b> says how well each part is connected, with the reason on
 hover: Good, Marginal or Poorly connected against the loop-inductance limit

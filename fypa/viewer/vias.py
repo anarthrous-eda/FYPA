@@ -171,10 +171,24 @@ class _ViaRenderMixin:
 
         Hidden in the relief view: a barrel spans flat layer planes, while
         the copper it joins is lifted by its value, so it would float off
-        both ends."""
-        if self.metadata is None or self._gl_viewer.relief_z_span() > 0.0:
+        both ends. Via Current mode is the exception: its copper stays flat
+        and the relief is drawn as a pole on each via instead, as tall as
+        the via's current is in the colour window (see
+        :meth:`_via_pole_chunks`). In the per-layer relief the barrels stay
+        and each pole stands on its via's top end; in the ignoring-layers
+        relief the layers collapse to one base, so the barrels go and every
+        pole rises from that base."""
+        relief_on = self._gl_viewer.relief_z_span() > 0.0
+        pole_mode = relief_on and mode == _VIA_CURRENT_MODE
+        # Hover targets for the poles, rebuilt below (see _pick_via_pole).
+        self._via_pole_pick = None
+        if self.metadata is None or (relief_on and not pole_mode):
             self._gl_viewer.clear_cylinders()
             return
+        # Ignoring-layers relief: the layer planes are squashed onto one
+        # base, so a barrel has no length to draw - only the poles show.
+        barrels_on = not (pole_mode
+                          and self._gl_viewer.relief_ignores_layers())
         # Board Features rows: visibility, transparency and plain colour of
         # the via and PTH barrels.
         _row_vis, via_alpha, _row_rgb = self._via_row_state("vias")
@@ -260,6 +274,11 @@ class _ViaRenderMixin:
 
         pos_chunks: list[np.ndarray] = []
         col_chunks: list[np.ndarray] = []
+        # Relief poles: centre-line vertex pairs + colours, and per pole
+        # (x, y, z_low, z_tip, radius, lookup key) for the hover pick.
+        pole_line_pos: list[tuple[float, float, float]] = []
+        pole_line_col: list[tuple[float, float, float]] = []
+        pole_pick: list[tuple[float, float, float, float, float, tuple]] = []
 
         def _take(chunks, alpha: float) -> None:
             for pos, col in chunks:
@@ -316,6 +335,25 @@ class _ViaRenderMixin:
             radius = (drill_mm if drill_mm > 0.0 else outer_mm) * 0.5
             radius = max(radius, self._VIA_CYL_MIN_RADIUS_MM)
 
+            if pole_mode:
+                cur = self._via_current_lookup.get((v.get("net", ""), x, y))
+                if cur is not None and lut is not None:
+                    c = self._shade(lut, cur, vmin, vmax)
+                    z_base = self._gl_viewer.relief_layer_z(z_top)
+                    z_tip = z_base + self._via_pole_height(cur)
+                    _take(self._via_pole_chunks(x, y, z_base, z_tip,
+                                                radius, c), via_alpha)
+                    pole_line_pos.extend(((x, y, z_base), (x, y, z_tip)))
+                    pole_line_col.extend((c, c))
+                    # The barrel below the pole is part of the target too
+                    # (per-layer relief), so hovering either reports the via.
+                    z_low = (self._gl_viewer.relief_layer_z(z_bot)
+                             if barrels_on else z_base)
+                    pole_pick.append((x, y, z_low, z_tip, radius,
+                                      (v.get("net", ""), x, y)))
+                if not barrels_on:
+                    continue
+
             # Heatmap path: per-segment cylinders coloured by mode. Falls
             # back to the solid-orange branch below when we can't sample
             # voltages on at least two of the via's spanned layers.
@@ -360,7 +398,10 @@ class _ViaRenderMixin:
         # heatmap-vias/PTH toggle is on they're coloured the same way as via
         # cylinders via the shared :meth:`_heatmap_via_chunks` helper (PTH
         # dicts carry the same ``net`` + ``segments`` keys vias do).
-        for p in (self.metadata.get("pths", []) if pth_vis else []):
+        # PTHs have no via-current reading, so no pole: in the
+        # ignoring-layers pole relief (no barrels) they are not drawn.
+        for p in (self.metadata.get("pths", [])
+                  if pth_vis and barrels_on else []):
             ls_id = p.get("layer_start")
             le_id = p.get("layer_end")
             if ls_id is None or le_id is None:
@@ -436,6 +477,49 @@ class _ViaRenderMixin:
             )
         else:
             self._gl_viewer.clear_cylinders()
+        if pole_line_pos:
+            self._gl_viewer.set_pole_lines(
+                np.asarray(pole_line_pos, dtype=np.float32),
+                np.asarray(pole_line_col, dtype=np.float32))
+            self._via_pole_pick = {
+                "xs": np.array([p[0] for p in pole_pick]),
+                "ys": np.array([p[1] for p in pole_pick]),
+                "z_lows": np.array([p[2] for p in pole_pick]),
+                "z_tips": np.array([p[3] for p in pole_pick]),
+                "radii": np.array([p[4] for p in pole_pick]),
+                "keys": [p[5] for p in pole_pick],
+            }
+        else:
+            self._gl_viewer.clear_pole_lines()
+
+    # Shortest pole, as a fraction of the full relief height: a via at
+    # (or below) the bottom of the colour window still gets a stub, so
+    # every via on the rail is visible and can be hovered.
+    _VIA_POLE_MIN_FRAC: float = 0.015
+
+    def _via_pole_height(self, current: float) -> float:
+        """Pre-exaggeration length of the relief pole for a via carrying
+        ``current`` A: the relief height times the current's place in the
+        colour window (log spaced on a log scale), like the copper relief
+        in the other modes, floored at :data:`_VIA_POLE_MIN_FRAC`."""
+        span = self._gl_viewer.relief_z_span()
+        t = max(self._relief_fraction(current), self._VIA_POLE_MIN_FRAC)
+        return span * t
+
+    def _via_pole_chunks(self, x: float, y: float, z_base: float,
+                         z_tip: float, radius: float,
+                         rgb: tuple[float, float, float],
+                         ) -> list[tuple[np.ndarray, np.ndarray]]:
+        """One relief pole: an open barrel from ``z_base`` up to ``z_tip``
+        plus a cap on top, so the tip reads from above."""
+        if z_tip <= z_base:
+            return []
+        pos, col = _generate_via_cylinder(
+            x, y, z_tip, z_base, radius, rgb,
+            n_segments=self._VIA_CYL_SEGMENTS)
+        cap_pos, cap_col = _generate_disk_cap(
+            x, y, z_tip, radius, rgb, n_segments=self._VIA_CYL_SEGMENTS)
+        return [(pos, col), (cap_pos, cap_col)]
 
     def _sample_via_barrel(
         self, via: dict, x: float, y: float,

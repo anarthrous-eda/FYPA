@@ -959,6 +959,12 @@ class GLMeshViewer(QOpenGLWidget):
         self._arrow_vao: QOpenGLVertexArrayObject | None = None
         self._arrow_pos_vbo: QOpenGLBuffer | None = None
         self._arrow_col_vbo: QOpenGLBuffer | None = None
+        # Via-current pole centre lines (GL_LINES, per-vertex colour).
+        # Shares the line shader. A hairline down each relief pole so a
+        # pole still reads when its barrel is sub-pixel (see set_pole_lines).
+        self._pole_vao: QOpenGLVertexArrayObject | None = None
+        self._pole_pos_vbo: QOpenGLBuffer | None = None
+        self._pole_col_vbo: QOpenGLBuffer | None = None
         # Stub-copper rendering (GL_TRIANGLES). Shares the line shader.
         # These are flat-coloured polygons representing copper that was
         # excluded from the FEM (dead-end stubs) - drawn so the user can
@@ -1035,6 +1041,10 @@ class GLMeshViewer(QOpenGLWidget):
         self._n_arrow_vertices: int = 0
         self._pending_arrow_positions: np.ndarray | None = None
         self._pending_arrow_colors: np.ndarray | None = None
+        # Pole centre-line batch (GL_LINES). Vertex pairs, one per pole.
+        self._n_pole_vertices: int = 0
+        self._pending_pole_positions: np.ndarray | None = None
+        self._pending_pole_colors: np.ndarray | None = None
         # Stub-copper batch (GL_TRIANGLES). Vertex triples; flat-coloured
         # polygons of copper that the FEM stub filter dropped.
         self._n_stub_vertices: int = 0
@@ -2118,10 +2128,12 @@ class GLMeshViewer(QOpenGLWidget):
         self.update()
 
     def clear_cylinders(self) -> None:
+        """Clear the via cylinders, and the relief-pole centre lines that
+        are only ever drawn with them."""
         self._n_cyl_vertices = 0
         self._pending_cyl_positions = None
         self._pending_cyl_colors = None
-        self.update()
+        self.clear_pole_lines()
 
     def set_arrows(self, positions: np.ndarray,
                    color: tuple[float, float, float] = (1.0, 1.0, 1.0),
@@ -2158,6 +2170,32 @@ class GLMeshViewer(QOpenGLWidget):
         self._n_arrow_vertices = 0
         self._pending_arrow_positions = None
         self._pending_arrow_colors = None
+        self.update()
+
+    def set_pole_lines(self, positions: np.ndarray,
+                       colors: np.ndarray) -> None:
+        """Push the centre lines of the via-current relief poles.
+
+        ``positions`` is an (N, 3) array of GL_LINES vertices (N even, one
+        pair per pole, base then tip); ``colors`` an (N, 3) RGB array in
+        [0..1]. Drawn one pixel wide in 3D only, after the cylinders, so a
+        pole whose barrel is thinner than a pixel at the current zoom still
+        shows as a coloured line."""
+        pos = np.ascontiguousarray(positions, dtype=np.float32)
+        col = np.ascontiguousarray(colors, dtype=np.float32)
+        if pos.ndim != 2 or pos.shape[1] != 3 or pos.shape[0] % 2 != 0:
+            raise ValueError("positions must be (2*k, 3)")
+        if col.shape != pos.shape:
+            raise ValueError("colors must be (N, 3) matching positions")
+        self._pending_pole_positions = pos
+        self._pending_pole_colors = col
+        self._n_pole_vertices = pos.shape[0]
+        self.update()
+
+    def clear_pole_lines(self) -> None:
+        self._n_pole_vertices = 0
+        self._pending_pole_positions = None
+        self._pending_pole_colors = None
         self.update()
 
     def set_stub_triangles(self, positions: np.ndarray,
@@ -3324,6 +3362,14 @@ class GLMeshViewer(QOpenGLWidget):
         self._arrow_col_vbo = QOpenGLBuffer(QOpenGLBuffer.VertexBuffer)
         self._arrow_col_vbo.create()
 
+        # Relief-pole centre-line VAO/VBOs - share the line shader.
+        self._pole_vao = QOpenGLVertexArrayObject()
+        self._pole_vao.create()
+        self._pole_pos_vbo = QOpenGLBuffer(QOpenGLBuffer.VertexBuffer)
+        self._pole_pos_vbo.create()
+        self._pole_col_vbo = QOpenGLBuffer(QOpenGLBuffer.VertexBuffer)
+        self._pole_col_vbo.create()
+
         # Editor-grid VAO/VBOs - share the line shader. Rebuilt every
         # frame from the current view (a few hundred vertices at most).
         self._grid_vao = QOpenGLVertexArrayObject()
@@ -3458,6 +3504,8 @@ class GLMeshViewer(QOpenGLWidget):
             self._n_cyl_vertices = 0
         if self._pending_arrow_positions is None:
             self._n_arrow_vertices = 0
+        if self._pending_pole_positions is None:
+            self._n_pole_vertices = 0
         if self._pending_stub_positions is None:
             self._n_stub_vertices = 0
         if self._pending_sbar_positions is None:
@@ -4188,6 +4236,10 @@ class GLMeshViewer(QOpenGLWidget):
                 and self._n_cyl_vertices > 0
                 and self._overlay_program is not None):
             self._draw_cylinders()
+        if (self._view_mode == "3d"
+                and self._n_pole_vertices > 0
+                and self._line_program is not None):
+            self._draw_pole_lines()
         if (self._n_arrow_vertices > 0
                 and self._line_program is not None):
             self._draw_arrows()
@@ -4298,6 +4350,22 @@ class GLMeshViewer(QOpenGLWidget):
             )
             self._arrow_col_vbo.release()
             self._pending_arrow_colors = None
+        if self._pending_pole_positions is not None:
+            self._pole_pos_vbo.bind()
+            self._pole_pos_vbo.allocate(
+                self._pending_pole_positions.tobytes(),
+                self._pending_pole_positions.nbytes,
+            )
+            self._pole_pos_vbo.release()
+            self._pending_pole_positions = None
+        if self._pending_pole_colors is not None:
+            self._pole_col_vbo.bind()
+            self._pole_col_vbo.allocate(
+                self._pending_pole_colors.tobytes(),
+                self._pending_pole_colors.nbytes,
+            )
+            self._pole_col_vbo.release()
+            self._pending_pole_colors = None
         if self._pending_stub_positions is not None:
             self._stub_pos_vbo.bind()
             self._stub_pos_vbo.allocate(
@@ -4802,6 +4870,31 @@ class GLMeshViewer(QOpenGLWidget):
         GL.glDisableVertexAttribArray(0)
         GL.glDisableVertexAttribArray(1)
         self._arrow_vao.release()
+        prog.release()
+
+    def _draw_pole_lines(self) -> None:
+        """Draw the relief-pole centre lines as 1 px GL_LINES via the line
+        shader (see :meth:`set_pole_lines`)."""
+        prog = self._line_program
+        prog.bind()
+        prog.setUniformValue(self._line_u_mvp_loc, self._current_mvp())
+
+        self._pole_vao.bind()
+        self._pole_pos_vbo.bind()
+        GL.glEnableVertexAttribArray(0)
+        GL.glVertexAttribPointer(0, 3, GL.GL_FLOAT, GL.GL_FALSE, 0, None)
+        self._pole_pos_vbo.release()
+        self._pole_col_vbo.bind()
+        GL.glEnableVertexAttribArray(1)
+        GL.glVertexAttribPointer(1, 3, GL.GL_FLOAT, GL.GL_FALSE, 0, None)
+        self._pole_col_vbo.release()
+
+        GL.glLineWidth(1.0)
+        GL.glDrawArrays(GL.GL_LINES, 0, self._n_pole_vertices)
+
+        GL.glDisableVertexAttribArray(0)
+        GL.glDisableVertexAttribArray(1)
+        self._pole_vao.release()
         prog.release()
 
     # ------------------------------------------------------------------

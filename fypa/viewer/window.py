@@ -427,6 +427,10 @@ class PdnViewer(
         # :meth:`_render`; empty for every other mode. Used by both the
         # 3D via cylinder coloring path and the 2D marker overlay.
         self._via_current_lookup: dict[tuple[str, float, float], float] = {}
+        # Via Current relief poles last drawn (arrays + lookup keys) for
+        # the 3D hover pick; None when no poles are drawn. Set by
+        # :meth:`_push_via_cylinders`, read by :meth:`_pick_via_pole`.
+        self._via_pole_pick: dict | None = None
         # Hit-test index for SOURCE/SINK marker hover. Rebuilt by
         # :meth:`_update_markers_and_legend` from the same pin walk that
         # populates the marker overlay, so it matches exactly what's drawn.

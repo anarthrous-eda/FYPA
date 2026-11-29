@@ -504,7 +504,7 @@ class _UiBuildMixin:
             "the colour scale, so the higher the voltage the higher it is "
             "drawn and voltage drop shows as a slope. Height follows the "
             "colour bar: values clamped by the scale's Min / Max clamp the "
-            "height too. Works in every heatmap mode except Via Current."
+            "height too."
             "\n\n"
             "Per layer: each layer rises from its own plane.\n"
             "Ignoring layers: all layers rise from one base (relief view "
@@ -513,6 +513,12 @@ class _UiBuildMixin:
             "Layer outlines follow the raised copper edge, so the outline "
             "colour still shows each copper's layer. Via barrels, current "
             "arrows and the mesh wireframe are hidden while relief is on."
+            "\n\n"
+            "Via Current mode: the copper stays flat and each via on the "
+            "rail gets a pole as tall as its current, coloured to match. "
+            "Per layer: the pole stands on top of the via's barrel. "
+            "Ignoring layers: the barrels go and every pole rises from one "
+            "base. Hover a pole to read the via."
         )
         _relief_lay.addWidget(self.relief_combo, 1)
         side.addWidget(self.relief_row)

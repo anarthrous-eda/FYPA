@@ -126,6 +126,10 @@ class _MarkerOverlayMixin:
         # pos_chunks. Pushed only while relief is on; see set_outlines.
         rel_chunks: list[np.ndarray] = []
         relief_on = self._gl_viewer.relief_z_span() > 0.0
+        # Via Current relief lifts the via poles, not the copper (its values
+        # are zeroed): the outlines stay on the flat copper.
+        lift_outlines = relief_on and (
+            self.mode_combo.currentText() != _VIA_CURRENT_MODE)
 
         def _emit(segs_xy: np.ndarray, z_top: float,
                   rgb: np.ndarray,
@@ -156,7 +160,7 @@ class _MarkerOverlayMixin:
                 qc = QColor(self._layer_color_for(phys))
                 rgb = np.array([qc.redF(), qc.greenF(), qc.blueF()],
                                dtype=np.float32)
-                if relief_on:
+                if lift_outlines:
                     # Relief view: trace the mesh's own boundary edges,
                     # whose ends carry the exact values the surface is
                     # lifted by, so the outline rides the copper edge.
