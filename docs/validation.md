@@ -28,8 +28,9 @@ The same cases are asserted on every commit by the test suite
 |---|---|---|
 | DC: straight traces | `R = Rs · L / W` | 0.05 % |
 | DC: bends, planes, vias | Conformal map, method of images, log spreading | 0.9 % at the default mesh |
-| AC: plane-pair resonances | Rectangular cavity modes | 0.24 % (first six modes) |
-| AC: transfer impedance | Cavity double sum | 3.9 % across 1 MHz to 2 GHz |
+| AC: plane-pair resonances | Rectangular cavity modes | 0.17 % (first six modes) |
+| AC: transfer impedance | Cavity double sum | 3.5 % across 1 MHz to 2 GHz |
+| AC: plane spreading inductance | Cavity double sum, two via-sized ports | 2.3 % at every accuracy setting |
 | Bench: DC drop, 4-wire | Measurement | Not yet measured |
 | Bench: impedance, 2-port VNA | Measurement | Not yet measured |
 
@@ -114,7 +115,7 @@ The plane solve is checked against the textbook rectangular cavity: a
 ![FYPA plane solve against the analytic rectangular cavity](../screenshots/validation_cavity.png)
 
 Across 600 points from 1 MHz to 2 GHz the two curves differ by at most
-3.9 %, with the largest differences at the sharp minima.
+3.5 %, with the largest differences at the sharp minima.
 
 ### Resonances
 
@@ -122,12 +123,12 @@ Across 600 points from 1 MHz to 2 GHz the two curves differ by at most
 
 | Mode | FYPA | Closed form | Error |
 |---|---|---|---|
-| (1,0) | 722.61 MHz | 722.86 MHz | -0.04 % |
-| (0,1) | 1203.36 MHz | 1204.77 MHz | -0.12 % |
-| (1,1) | 1404.10 MHz | 1404.99 MHz | -0.06 % |
-| (2,0) | 1444.15 MHz | 1445.73 MHz | -0.11 % |
-| (2,1) | 1880.01 MHz | 1881.92 MHz | -0.10 % |
-| (3,0) | 2163.49 MHz | 2168.59 MHz | -0.24 % |
+| (1,0) | 722.78 MHz | 722.86 MHz | -0.01 % |
+| (0,1) | 1203.85 MHz | 1204.77 MHz | -0.08 % |
+| (1,1) | 1404.59 MHz | 1404.99 MHz | -0.03 % |
+| (2,0) | 1445.19 MHz | 1445.73 MHz | -0.04 % |
+| (2,1) | 1880.58 MHz | 1881.92 MHz | -0.07 % |
+| (3,0) | 2164.90 MHz | 2168.59 MHz | -0.17 % |
 
 ### Transfer impedance between the two ports
 
@@ -140,8 +141,24 @@ model.
 | 5 MHz | 13.932 Ω | 13.932 Ω | 0.00 % |
 | 40 MHz | 1.7484 Ω | 1.7484 Ω | 0.00 % |
 | 150 MHz | 490.49 mΩ | 490.49 mΩ | 0.00 % |
-| 550 MHz | 344.12 mΩ | 343.90 mΩ | +0.06 % |
-| 1.2 GHz | 1.0627 Ω | 1.0736 Ω | -1.01 % |
+| 550 MHz | 343.90 mΩ | 343.90 mΩ | 0.00 % |
+| 1.2 GHz | 1.0657 Ω | 1.0736 Ω | -0.73 % |
+
+### Spreading inductance between via-sized ports
+
+The plane pair's static inductance between two ports 10 mm apart in the
+middle of the same board, against the double sum with each port a
+uniform-current square of the same geometric mean radius. This is the term
+that sets each capacitor's plane loop, and it depends on the port radius:
+the port outline is meshed (as the Tier-2 solve and the DC solver mesh a
+pad), so the result follows the via, not the element size.
+
+| Port radius | Speed | Balanced | Accuracy | Double sum | Worst error |
+|---|---|---|---|---|---|
+| 0.15 mm | 165.84 pH | 166.40 pH | 166.97 pH | 169.78 pH | -2.3 % |
+| 0.40 mm | 128.17 pH | 128.77 pH | 129.24 pH | 130.56 pH | -1.8 % |
+
+(0.1 mm dielectric; the inductance scales with the thickness.)
 
 ### Low-frequency limit
 

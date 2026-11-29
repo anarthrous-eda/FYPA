@@ -173,16 +173,86 @@ def test_bead_model_peaks_at_its_resistance():
 
 # --- tolerance --------------------------------------------------------------------
 
-def test_lumped_tolerance_envelope_brackets_the_curve():
-    from fypa.acpdn.rail import CapInput, RailInputs, analyse
+@pytest.mark.parametrize("with_package", [False, True])
+def test_lumped_tolerance_envelope_brackets_the_curve(with_package):
+    """The envelope is drawn round the probe's own curve, so it carries the
+    probe's via inductance and package exactly as the curve does."""
+    from fypa.acpdn.rail import CapInput, PortInput, RailInputs, analyse
     from fypa.acpdn.setup import Probe, RailAc
 
     caps = [CapInput(f"C{i}", 100e-9 * (i + 1), 0.5e-9, 0.02,
                      l_lumped_h=0.5e-9, tolerance_pct=20) for i in range(4)]
-    inputs = RailInputs("VCC", 1.0, caps, [(Probe(name="U1"), None)], None,
+    probe, port = Probe(name="U1"), None
+    if with_package:
+        probe.package_l_h, probe.package_c_f = 0.2e-9, 50e-9
+        port = PortInput("U1", ((0.0, 0.0),), 0.3, l_via_h=0.3e-9)
+    inputs = RailInputs("VCC", 1.0, caps, [(probe, port)], None,
                         None, c_plane_f=1e-9)
     res = analyse(inputs, RailAc(rail="VCC"), with_effect=True)
     f, lo, hi = res.tolerance
     z = np.abs(res.curves[0].z)
     assert np.all(lo <= z * (1 + 1e-9)) and np.all(hi >= z * (1 - 1e-9))
     assert np.max(hi / lo) > 1.05
+
+
+# --- Touchstone Z / Y normalisation, table extrapolation ---------------------------
+
+def test_touchstone_y_is_normalised_to_the_reference_resistance():
+    """Touchstone 1.0 stores Y as y·R and Z as z/R; 2.0 stores both in
+    siemens and ohms. A 10 mΩ part must read 10 mΩ from all four forms."""
+    from fypa.acpdn.model_import import from_s1p
+    from fypa.acpdn.vrm import parse_impedance_text
+
+    files = {
+        "v1 Y": "# Hz Y RI R 50\n1e3 5000 0\n1e6 5000 0\n",       # 100 S x 50
+        "v1 Z": "# Hz Z RI R 50\n1e3 0.0002 0\n1e6 0.0002 0\n",   # 0.01 / 50
+        "v2 Y": ("[Version] 2.0\n# Hz Y RI R 50\n[Number of Ports] 1\n"
+                 "[Network Data]\n1e3 100 0\n1e6 100 0\n[End]\n"),
+        "v2 Z": ("[Version] 2.0\n# Hz Z RI R 50\n[Number of Ports] 1\n"
+                 "[Network Data]\n1e3 0.01 0\n1e6 0.01 0\n[End]\n"),
+    }
+    for name, text in files.items():
+        m = from_s1p(text)
+        assert abs(m.z[0]) == pytest.approx(0.01, rel=1e-9), name
+        _f, re_, im_ = parse_impedance_text(text)
+        assert re_[0] == pytest.approx(0.01, rel=1e-9), name
+
+
+def test_imported_table_is_extended_as_c_below_and_l_above():
+    """Outside its range a capacitor's table keeps rising as 1/ωC below
+    and as ωL above, rather than holding its end values (optimistic)."""
+    c, l_h, esr = 1e-6, 1e-9, 0.01
+    f_tab = np.logspace(5, 8, 31)                 # 100 kHz to 100 MHz
+    w_tab = 2 * math.pi * f_tab
+    z_tab = esr + 1j * (w_tab * l_h - 1 / (w_tab * c))
+    f = np.array([1e3, 1e4, 1e9, 1e10])
+    w = 2 * math.pi * f
+    z = network.table_impedance(f_tab, z_tab, w)
+    exact = esr + 1j * (w * l_h - 1 / (w * c))
+    # Below: the 1/ωC term dominates, so 1/f scaling of the end reactance
+    # is within the end point's small ESL share of exact.
+    assert np.allclose(np.abs(z[:2]), np.abs(exact[:2]), rtol=0.01)
+    assert np.allclose(np.abs(z[2:]), np.abs(exact[2:]), rtol=0.01)
+    assert np.all(z.real == pytest.approx(esr))
+    # A table that ends inductive below (a regulator) falls to its R.
+    zv = network.table_impedance([1e4, 1e6], [0.002 + 0.0001j,
+                                              0.002 + 0.01j],
+                                 2 * math.pi * np.array([10.0]))
+    assert abs(zv[0]) == pytest.approx(0.002, rel=1e-3)
+
+
+def test_mode_limit_is_reported(monkeypatch):
+    """When the eigen-solve stops at its mode limit before the margin, the
+    model says how far its resonances reach."""
+    from fypa.acpdn import cavity as cav
+
+    monkeypatch.setattr(cav, "_MAX_MODES", 3)
+    ports = [PortSpec("A", ((20.0, 15.0),), 0.5, "probe")]
+    # About 90 resonances lie below 2 x 5 GHz; the solve returns at least
+    # 11 eigenpairs, so the limit cuts it at about 2.8 GHz.
+    m = build_cavity(g.box(0, 0, 100, 60), Physics(h_mm=0.1, er=4.3), ports,
+                     f_max_hz=5e9, level="plane")
+    assert m.lam.size >= 3
+    assert m.f_modes_max_hz < 5e9
+    assert any("Only the lowest" in n and "below the top of the sweep" in n
+               for n in m.notes)

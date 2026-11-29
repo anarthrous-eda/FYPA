@@ -119,3 +119,22 @@ def test_tolerance_option_keeps_capacitors_back():
     tol = optimise(_problem(n_small=12, limit=1.5),
                    OptSettings(margin=0.0, iterations=10, tolerance=True))
     assert tol.n_after >= plain.n_after
+
+
+def test_worst_reads_a_peak_between_grid_points():
+    """A Q = 20 parallel tank whose peak sits halfway between two points of
+    a 60-per-decade grid reads ~22 % low from the samples alone; the
+    interpolation recovers the true height."""
+    from fypa.acpdn.optimise import _worst
+
+    q, f0, r = 20.0, 1e6, 0.1
+    lf = 6.0 + (np.arange(-60, 60) + 0.5) / 60       # f0 midway
+    f = 10 ** lf
+    x = 2 * q * (f / f0 - f0 / f) / 2
+    z = r / np.sqrt(1 + x * x)
+    limit = np.full(f.size, r)
+    assert float(np.max(z / limit)) < 0.85          # what the samples say
+    assert _worst(z, limit) < 0.85                  # without frequencies
+    assert _worst(z, limit, lf) == pytest.approx(1.0, rel=0.02)
+    # A flat curve (no maximum) is just its samples.
+    assert _worst(np.full(f.size, 0.05), limit, lf) == pytest.approx(0.5)

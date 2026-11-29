@@ -28,6 +28,7 @@ from fypa.acpdn.cavity import (  # noqa: E402
     Physics,
     PortSpec,
     build_cavity,
+    rectangular_cavity_loop_l,
     rectangular_cavity_z,
 )
 from fypa.altium import loader as L  # noqa: E402
@@ -272,6 +273,25 @@ def cavity():
     return res, xfer, static
 
 
+def spreading():
+    """Plane loop inductance between two via-sized ports, every accuracy
+    setting, against the double sum."""
+    h = 0.1
+    rows = []
+    for r in (0.15, 0.4):
+        want = rectangular_cavity_loop_l(100, 60, h, (40, 30), (50, 30), r)
+        for acc in ("speed", "balanced", "accuracy"):
+            ports = [PortSpec("p1", ((40.0, 30.0),), r),
+                     PortSpec("p2", ((50.0, 30.0),), r)]
+            m = build_cavity(g.box(0, 0, 100, 60), Physics(h_mm=h), ports,
+                             accuracy=acc, level="quasi")
+            g0 = m.g0
+            got = 4e-10 * math.pi * h * (g0[0, 0] + g0[1, 1] - 2 * g0[0, 1])
+            rows.append(_row(f"r {r:g} mm, {acc}", got * 1e12, want * 1e12,
+                             "pH"))
+    return rows
+
+
 def main():
     print("## DC")
     _table("Traces", strips() + bend())
@@ -284,6 +304,8 @@ def main():
     _table("Plane-pair resonances, 100 mm x 60 mm, 0.1 mm FR-4", res)
     _table("Transfer impedance between two ports", xfer)
     _table("Low-frequency limit", static)
+    _table("Spreading inductance between via-sized ports, 10 mm apart",
+           spreading())
 
 
 if __name__ == "__main__":

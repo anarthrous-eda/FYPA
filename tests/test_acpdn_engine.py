@@ -12,7 +12,7 @@ import shapely.geometry as g
 
 from fypa.acpdn import exports, library, network, targets, timedomain
 from fypa.acpdn.cavity import Physics, PortSpec, build_cavity, \
-    rectangular_cavity_z
+    rectangular_cavity_loop_l, rectangular_cavity_z
 from fypa.acpdn.setup import AcSetup, Case, Probe, VirtualCap, \
     migrate_from_viewer_settings
 from fypa.acpdn.vrm import VrmModel, parse_impedance_text, rl_from_step
@@ -85,6 +85,27 @@ def test_cavity_plane_capacitance_and_quasi_limit(rect_cavity):
     assert math.isclose(abs(zq[0, 0, 0]), 1 / (2 * math.pi * 1e3 * c),
                         rel_tol=1e-3)
     assert np.allclose(zq, np.transpose(zq, (0, 2, 1)))
+
+
+@pytest.mark.parametrize("r", [0.15, 0.4])
+def test_cavity_port_radius_sets_spreading_inductance(r):
+    """The port patch is resolved by the mesh, so the plane inductance
+    between two ports follows the requested radius and converges with the
+    accuracy setting instead of following the element size."""
+    h = 0.1
+    want = rectangular_cavity_loop_l(100.0, 60.0, h, (40.0, 30.0),
+                                     (50.0, 30.0), r)
+    got = {}
+    for acc in ("speed", "accuracy"):
+        ports = [PortSpec("p1", ((40.0, 30.0),), r),
+                 PortSpec("p2", ((50.0, 30.0),), r)]
+        m = build_cavity(g.box(0, 0, 100, 60), Physics(h_mm=h), ports,
+                         accuracy=acc, level="quasi")
+        g0 = m.g0
+        got[acc] = 4e-10 * math.pi * h * (g0[0, 0] + g0[1, 1]
+                                          - 2 * g0[0, 1])
+        assert got[acc] == pytest.approx(want, rel=0.03)
+    assert got["speed"] == pytest.approx(got["accuracy"], rel=0.015)
 
 
 def test_cavity_coincident_ports_alias():
@@ -361,3 +382,32 @@ def test_step_response_of_a_resistor():
     peak = network.Peak(1e6, 0.05, 5.0)
     est = timedomain.estimate(f, z, 2.0, worst_peak=peak)
     assert est.resonant_v == pytest.approx((2 / math.pi) * 2 * 0.05)
+
+
+def test_step_response_keeps_a_high_frequency_peak():
+    """The first droop of a 300 MHz anti-resonance under a 1 ns edge, against
+    a direct time-domain solution (the tank's analytic step response
+    convolved with the ramp). The FFT grid must keep the edge and the whole
+    sweep; it used to stop near 160 MHz and read this droop 4x low."""
+    r, q, f0 = 0.2, 5.0, 300e6
+    w0 = 2 * math.pi * f0
+    lt = r / (q * w0)
+    ct = 1 / (w0 * w0 * lt)
+    f = np.logspace(3, 9, 601)
+    w = 2 * math.pi * f
+    z = 0.002 + 1 / (1 / r + 1 / (1j * w * lt) + 1j * w * ct)
+    rise = 1e-9
+    est = timedomain.estimate(f, z, 1.0, rise_s=rise)
+    assert not est.window_short
+    assert est.bandwidth_hz >= f[-1]
+
+    # Parallel RLC fed by a unit current step: v = e^(-at) sin(wd t)/(C wd).
+    a = 1 / (2 * r * ct)
+    wd = math.sqrt(w0 * w0 - a * a)
+    t = np.linspace(0, 20e-9, 20001)
+    dt = t[1] - t[0]
+    h_step = np.exp(-a * t) * np.sin(wd * t) / (ct * wd)
+    ramp = np.convolve(h_step, np.full(int(round(rise / dt)), dt / rise)
+                       )[: t.size]
+    want = 0.002 + float(np.max(ramp))
+    assert est.step_droop_v == pytest.approx(want, rel=0.03)

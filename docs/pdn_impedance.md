@@ -41,7 +41,10 @@ static correction (the full static solution minus the kept modes' static
 parts). Only real factorisations are needed, which keeps PARDISO usable.
 
 **Ports.** Each capacitor, the regulator and each probe is a finite-size
-equipotential port over its escape vias. Branches attach as shunt
+equipotential port over its escape vias. The outline of each port is meshed,
+as a pad is in the DC solve, so the plane inductance between ports follows the
+via radius and agrees across the three accuracy settings (within 2.3 % of the
+analytic double sum; [validation.md](validation.md)). Branches attach as shunt
 admittances: `Z_loaded = (1 + Z·Y_b)⁻¹Z`. Changing a capacitor, a group model
 or a case changes only `Y_b`, so it needs no new field solve.
 

@@ -103,18 +103,10 @@ class VrmModel:
             par = (self.rflat_ohm * jwl) / (self.rflat_ohm + jwl)
             return (self.r0_ohm + 1j * w * self.lout_h + par) / p
         if self.kind == "table" and len(self.table_f) >= 2:
-            f = np.asarray(self.table_f, dtype=np.float64)
+            from fypa.acpdn.network import table_impedance
             z = (np.asarray(self.table_re, dtype=np.float64)
                  + 1j * np.asarray(self.table_im, dtype=np.float64))
-            order = np.argsort(f)
-            f, z = f[order], z[order]
-            fq = w / (2.0 * math.pi)
-            lf = np.log10(np.maximum(f, 1e-3))
-            lq = np.log10(np.maximum(fq, 1e-3))
-            mag = 10 ** np.interp(lq, lf, np.log10(np.maximum(np.abs(z),
-                                                              1e-12)))
-            ph = np.interp(lq, lf, np.unwrap(np.angle(z)))
-            return mag * np.exp(1j * ph)
+            return table_impedance(self.table_f, z, w)
         return (self.r_ohm + 1j * w * self.l_h) / p
 
     def to_dict(self) -> dict:
@@ -188,10 +180,17 @@ def parse_impedance_text(text: str) -> tuple[list[float], list[float],
     param = "Z"
     rref = 50.0
     touchstone = False
+    normalised = True        # Touchstone 1.0: Z and Y data are per R
     magphase = False
     for raw in text.splitlines():
         line = raw.split("!", 1)[0].strip()
         if not line:
+            continue
+        if line.startswith("["):
+            # Touchstone 2.0 keywords. Version 2 stores Z and Y in ohms and
+            # siemens rather than normalised to the reference resistance.
+            if line.lower().startswith("[version]") and                     not line.split("]", 1)[1].strip().startswith("1"):
+                normalised = False
             continue
         if line.startswith("#"):
             touchstone = True
@@ -238,9 +237,10 @@ def parse_impedance_text(text: str) -> tuple[list[float], list[float],
             if param == "S":
                 z = rref * (1 + v) / (1 - v) if v != 1 else complex(1e12, 0)
             elif param == "Y":
-                z = 1.0 / v if v != 0 else complex(1e12, 0)
+                scale = rref if normalised else 1.0
+                z = scale / v if v != 0 else complex(1e12, 0)
             else:
-                z = v * rref
+                z = v * (rref if normalised else 1.0)
             freqs.append(f)
             re_.append(z.real)
             im_.append(z.imag)

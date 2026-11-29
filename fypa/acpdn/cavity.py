@@ -38,9 +38,12 @@ capacitance - position-dependent, no resonances.
 
 **Ports.** A port is an equipotential patch: every mesh vertex within its
 radius of one of its points is tied into one degree of freedom (the same
-finite-size port the Tier-2 solve uses). Ports whose patches would overlap
-are one port electrically; :attr:`CavityModel.alias` maps every label to the
-port that carries it.
+finite-size port the Tier-2 solve uses). The patch outline is seeded into
+the mesh, with rings grading outward (:func:`pdnsolver.fem.patch_seed_xy`),
+so the spreading inductance follows the port radius and not the element
+size. A port whose via sits inside an earlier port's patch is that port
+electrically; :attr:`CavityModel.alias` maps every label to the port that
+carries it.
 
 **Simplification.** Anti-pad holes smaller than about one element are
 filled before meshing - they barely change the inductance at these length
@@ -64,7 +67,7 @@ from scipy.sparse.csgraph import connected_components
 from pdnsolver import fem
 
 from fypa.caploop.constants import MU0_H_PER_MM
-from fypa.caploop.impedance import EPS0_F_PER_MM
+from fypa.caploop.impedance import DEFAULT_DK, EPS0_F_PER_MM
 
 log = logging.getLogger(__name__)
 
@@ -75,6 +78,9 @@ C_MM_PER_S = 2.99792458e11
 _ELEMENTS = {"speed": 2500, "balanced": 7000, "accuracy": 18000}
 # Kept modes must reach this multiple of the highest swept frequency.
 _MODE_MARGIN = 2.0
+# Most resonances the eigen-solve returns; a big board swept high can have
+# more below the margin, and then the kept set stops short of it.
+_MAX_MODES = 400
 
 
 class CavityError(Exception):
@@ -92,7 +98,7 @@ class PortSpec:
 @dataclass(frozen=True)
 class Physics:
     h_mm: float
-    er: float = 4.3
+    er: float = DEFAULT_DK      # the documented fallback when the stackup has none
     tand: float = 0.02
     t_rail_mm: float = 0.035
     t_return_mm: float = 0.035
@@ -261,6 +267,54 @@ def _fill_small_holes(poly: shapely.geometry.Polygon, min_area: float,
     return out
 
 
+def _port_seeds(filled: shapely.geometry.Polygon, ports: list[PortSpec],
+                size: float) -> np.ndarray:
+    """Mesh seeds that resolve every port patch on one island, placed as the
+    Tier-2 solve and the DC solver place them for a pad
+    (:func:`pdnsolver.fem.patch_seed_xy`): the via centre, samples around
+    the patch outline at its radius, and rings grading outward to the
+    element size, stopping halfway to the nearest other port's via.
+
+    Without the outline the patch is usually one vertex, whose effective
+    radius is a fraction of the local element size whatever radius was
+    asked for - the spreading inductance then follows the mesh, not the
+    via. A via just off the copper (in a clearance) gets one vertex pulled
+    inside the boundary instead."""
+    sites = [(x, y, k, p.radius_mm) for k, p in enumerate(ports)
+             for (x, y) in p.xys]
+    if not sites:
+        return np.empty((0, 2))
+    xy = np.asarray([(s[0], s[1]) for s in sites], dtype=np.float64)
+    owner = np.asarray([s[2] for s in sites])
+    inside = shapely.contains_xy(filled, xy[:, 0], xy[:, 1])
+    chunks: list[np.ndarray] = []
+    rep = None
+    for i, (x, y, k, r) in enumerate(sites):
+        if inside[i]:
+            other = owner != k
+            reach = (0.5 * float(np.min(np.hypot(*(xy[other] - xy[i]).T)))
+                     if other.any() else math.inf)
+            disc = shapely.geometry.Point(x, y).buffer(max(r, 1e-3),
+                                                       quad_segs=16)
+            chunks.append(fem.patch_seed_xy(disc, (x, y), size, reach))
+            continue
+        pt = shapely.geometry.Point(x, y)
+        if filled.distance(pt) <= max(r * 4, size):
+            q = shapely.ops.nearest_points(filled, pt)[0]
+            # Pull the seed just inside the boundary.
+            if rep is None:
+                rep = filled.representative_point()
+            dx, dy = rep.x - q.x, rep.y - q.y
+            norm = math.hypot(dx, dy) or 1.0
+            chunks.append(np.asarray([[q.x + 1e-3 * dx / norm,
+                                       q.y + 1e-3 * dy / norm]]))
+    if not chunks:
+        return np.empty((0, 2))
+    seeds = np.concatenate(chunks)
+    keep = shapely.contains_xy(filled, seeds[:, 0], seeds[:, 1])
+    return seeds[keep]
+
+
 def element_size(total_area: float, accuracy: str, f_max_hz: float,
                  er: float, level: str) -> float:
     size = fem.characteristic_size(
@@ -303,22 +357,9 @@ def build_cavity(shape, physics: Physics, ports: list[PortSpec],
         filled = _fill_small_holes(poly, 2.0 * size * size, 0.1 * size)
         if filled.is_empty or filled.area <= 0:
             continue
-        seeds = []
-        for port in ports:
-            for (x, y) in port.xys:
-                pt = shapely.geometry.Point(x, y)
-                if filled.contains(pt):
-                    seeds.append((x, y))
-                elif filled.distance(pt) <= max(port.radius_mm * 4, size):
-                    q = shapely.ops.nearest_points(filled, pt)[0]
-                    # Pull the seed just inside the boundary.
-                    c = filled.representative_point()
-                    dx, dy = c.x - q.x, c.y - q.y
-                    norm = math.hypot(dx, dy) or 1.0
-                    seeds.append((q.x + 1e-3 * dx / norm,
-                                  q.y + 1e-3 * dy / norm))
+        seeds = _port_seeds(filled, ports, size)
         try:
-            m = fem.triangulate(filled, np.asarray(seeds) if seeds else None,
+            m = fem.triangulate(filled, seeds if seeds.shape[0] else None,
                                 max_size=size, min_angle=25.0,
                                 grading=3.0 if accuracy != "accuracy" else 2.0)
         except Exception as e:  # noqa: BLE001 - one bad island is not fatal
@@ -343,10 +384,23 @@ def build_cavity(shape, physics: Physics, ports: list[PortSpec],
     alias: dict[str, int] = {}
     from scipy.spatial import cKDTree
     tree = cKDTree(mesh.xy)
+    placed: list[tuple[np.ndarray, float, int]] = []   # (xys, radius, port)
     for spec in ports:
+        # A port whose via sits inside an earlier port's patch is that port
+        # (coincident vias share one hole in the plane).
+        mine = np.asarray(spec.xys, dtype=np.float64).reshape(-1, 2)
+        same = next((idx for (xys, r, idx) in placed
+                     if np.min(np.hypot(*(xys[:, None, :] - mine[None, :, :]
+                                          ).reshape(-1, 2).T)) < r), None)
+        if same is not None:
+            alias[spec.label] = same
+            continue
         found: list[int] = []
         for (x, y) in spec.xys:
-            near = tree.query_ball_point((x, y), max(spec.radius_mm, 1e-3))
+            # The patch outline is seeded at exactly the radius; the small
+            # tolerance keeps those vertices inside it.
+            near = tree.query_ball_point(
+                (x, y), max(spec.radius_mm, 1e-3) * (1 + 1e-6) + 1e-9)
             if not near:
                 d, j = tree.query((x, y))
                 if d <= max(spec.radius_mm * 4, 1.5 * size):
@@ -363,6 +417,7 @@ def build_cavity(shape, physics: Physics, ports: list[PortSpec],
             continue
         idx = len(labels)
         owner[free] = idx
+        placed.append((mine, max(spec.radius_mm, 1e-3), idx))
         labels.append(spec.label)
         kinds.append(spec.kind)
         alias[spec.label] = idx
@@ -450,11 +505,31 @@ def build_cavity(shape, physics: Physics, ports: list[PortSpec],
         lam_max = physics.lam_for(_MODE_MARGIN * f_max_hz)
         _tick("Finding the plane-pair resonances")
         try:
-            lam, phi = fem.lowest_modes(Kr, Mr, lam_max)
+            lam, phi = fem.lowest_modes(Kr, Mr, lam_max,
+                                        max_modes=_MAX_MODES)
         except Exception as e:  # noqa: BLE001
             raise CavityError(f"resonance search failed: {e}") from e
         f_modes_max = _MODE_MARGIN * f_max_hz
-        if lam.size:
+        f_top = (float(physics.mode_frequency(lam[-1:])[0]) if lam.size
+                 else 0.0)
+        if lam.size >= _MAX_MODES and f_top < 0.95 * f_modes_max:
+            # The search stopped at its mode limit, not at the margin: the
+            # kept set reaches only its own highest mode, and the static
+            # remainder stands in for every resonance above it.
+            f_modes_max = f_top
+            msg = (f"Only the lowest {lam.size} plane resonances were kept, "
+                   f"up to {f_modes_max / 1e9:.3g} GHz")
+            if f_modes_max < f_max_hz:
+                msg += (f" - below the top of the sweep "
+                        f"({f_max_hz / 1e9:.3g} GHz), so the plane level "
+                        "is not accurate above that; lower the sweep's top "
+                        "frequency")
+            else:
+                msg += (f", short of the usual {_MODE_MARGIN:g}x margin "
+                        "over the sweep")
+            notes.append(msg + ".")
+            log.warning(msg)
+        elif lam.size:
             notes.append(f"{lam.size} plane resonance(s) below "
                          f"{f_modes_max / 1e9:.3g} GHz kept.")
     phi_ports = phi[port_dof, :] if lam.size else np.empty((n_ports, 0))
@@ -505,3 +580,29 @@ def rectangular_cavity_z(a_mm: float, b_mm: float, physics: Physics,
             else:
                 z += zser * g1 * g2 / (lam + s)
     return z
+
+
+def rectangular_cavity_loop_l(a_mm: float, b_mm: float, h_mm: float,
+                              p1: tuple[float, float],
+                              p2: tuple[float, float], r_mm: float,
+                              n_modes: int = 1500) -> float:
+    """Static plane-pair loop inductance (H) between two ports of radius
+    ``r_mm`` on a rectangular plane pair, by the cavity double sum. Each
+    port is a uniform-current square whose self geometric mean distance
+    (0.447 x its side) equals ``r_mm`` - the radius of an equipotential
+    disc with the same spreading. Used to validate the port model."""
+    w = r_mm / 0.4470
+    m = np.arange(n_modes)
+    kx, ky = m * math.pi / a_mm, m * math.pi / b_mm
+
+    def _sinc(x: np.ndarray) -> np.ndarray:
+        safe = np.where(x == 0, 1.0, x)
+        return np.where(x == 0, 1.0, np.sin(safe) / safe)
+    em = np.where(m == 0, 1.0, math.sqrt(2.0))
+    shape = np.outer(em, em) / math.sqrt(a_mm * b_mm) \
+        * np.outer(_sinc(kx * w / 2), _sinc(ky * w / 2))
+    g1 = shape * np.outer(np.cos(kx * p1[0]), np.cos(ky * p1[1]))
+    g2 = shape * np.outer(np.cos(kx * p2[0]), np.cos(ky * p2[1]))
+    lam = np.add.outer(kx * kx, ky * ky)
+    lam[0, 0] = np.inf
+    return MU0_H_PER_MM * h_mm * float(np.sum((g1 - g2) ** 2 / lam))

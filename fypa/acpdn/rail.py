@@ -478,9 +478,10 @@ def _analyse_lumped(inputs: RailInputs, rail_ac: RailAc,
             f"{len(inputs.series)} series part(s) in the rail "
             "(beads, sense resistors) are modelled only by the quasi-static "
             "and plane levels; the lumped level treats the rail as one net.")
+    first_port = probes[0][1] if probes else None
     if with_effect and result.curves:
         _lumped_tolerance(result, caps, y - y_caps_only(branches, omega),
-                          omega)
+                          omega, result.curves[0].probe, first_port)
     if with_effect and result.curves:
         cv = result.curves[0]
         band = _band(result, cv.probe)
@@ -491,10 +492,40 @@ def _analyse_lumped(inputs: RailInputs, rail_ac: RailAc,
             y2 = y - 1.0 / zb
             with np.errstate(divide="ignore", invalid="ignore"):
                 z2 = np.where(y2 == 0, np.inf + 0j, 1.0 / y2)
+            z2 = _at_probe(z2, omega, cv.probe, first_port)
             result.effect.append(_effect(b.name, np.abs(cv.z), np.abs(z2),
                                          band, result.freqs_hz,
                                          cv.probe.target.f_cutoff_hz))
         result.effect.sort(key=lambda e: -e.peak_change_ohm)
+
+
+# The optimiser's grid: the sweep's own points where a mask is judged, thinned
+# to at most this many per decade (a 3.9 % step - the peak interpolation in
+# fypa.acpdn.optimise covers what falls between), and a sparse grid elsewhere.
+_OPT_PPD_IN_BAND = 60
+_OPT_PPD_OUT_OF_BAND = 10
+
+
+def _opt_grid(f: np.ndarray, probes: list, check_from_hz: float
+              ) -> np.ndarray:
+    """Indices of the sweep points the optimiser judges on."""
+    judged = np.zeros(f.size, dtype=bool)
+    for probe in probes:
+        judged |= np.isfinite(probe.target.at(f))
+    judged &= f >= check_from_hz
+    lf = np.log10(f)
+    keep: list[int] = []
+    for mask, ppd in ((judged, _OPT_PPD_IN_BAND),
+                      (~judged, _OPT_PPD_OUT_OF_BAND)):
+        idx = np.flatnonzero(mask)
+        last = -math.inf
+        for i in idx:
+            if lf[i] - last >= 1.0 / ppd - 1e-12:
+                keep.append(int(i))
+                last = lf[i]
+        if idx.size:
+            keep.append(int(idx[-1]))      # the band's end, always
+    return np.unique(np.asarray(keep, dtype=np.int64))
 
 
 def _store_opt_base(result: RailResult, omega: np.ndarray, zr: np.ndarray,
@@ -502,7 +533,7 @@ def _store_opt_base(result: RailResult, omega: np.ndarray, zr: np.ndarray,
                     probe_ports: list[int], ports: list, probes: list,
                     distributed: bool) -> None:
     f = result.freqs_hz
-    sel = np.unique(np.linspace(0, f.size - 1, min(f.size, 150)).astype(int))
+    sel = _opt_grid(f, probes, result.check_from_hz)
     limits = []
     for probe in probes:
         lim = probe.target.at(f[sel]).astype(float)
@@ -541,8 +572,21 @@ def _samples(caps: list[CapInput], n: int, seed: int = 7):
     return cs, es
 
 
+def _at_probe(z: np.ndarray, omega: np.ndarray, probe: Probe,
+              port: PortInput | None) -> np.ndarray:
+    """What a probe reads from the network impedance at its port: its own
+    via inductance in series, then its package - as the probe's curve is
+    built, so envelopes and effects compare like with like."""
+    l_via = port.l_via_h if port is not None else 0.0
+    if l_via > 0:
+        z = z + 1j * omega * l_via
+    return network.series_package(z, omega, probe.package_l_h,
+                                  probe.package_c_f)
+
+
 def _lumped_tolerance(result: RailResult, caps: list[CapInput],
                       y_rest: np.ndarray, omega: np.ndarray,
+                      probe: Probe, port: PortInput | None,
                       n: int = 40) -> None:
     usable = [c for c in caps if _cap_branch_l(c, False) is not None]
     if not usable:
@@ -556,7 +600,9 @@ def _lumped_tolerance(result: RailResult, caps: list[CapInput],
                            cs[k, j], es[k, j]).impedance(omega)
             if z is not None:
                 y += 1.0 / z
-        mags.append(np.abs(1.0 / y))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            zs = np.where(y == 0, np.inf + 0j, 1.0 / y)
+        mags.append(np.abs(_at_probe(zs, omega, probe, port)))
     m = np.asarray(mags)
     result.tolerance = (result.freqs_hz, m.min(axis=0), m.max(axis=0))
 
@@ -982,8 +1028,7 @@ def _distributed_effect(result: RailResult, z: np.ndarray, all_branches,
     ybm = network._admittance_matrix(all_branches, n, ws)
     eye = np.eye(n, dtype=np.complex128)
     zl = np.linalg.solve(eye[None] + zs @ ybm, zs)   # full loaded Z
-    base = np.abs(zl[:, probe_port, probe_port]
-                  + 1j * ws * port.l_via_h)
+    base = np.abs(_at_probe(zl[:, probe_port, probe_port], ws, probe, port))
     band = (fs >= max(result.check_from_hz, fs[0])) & \
         (fs <= probe.target.f_cutoff_hz)
     for b in cap_branches:
@@ -995,7 +1040,7 @@ def _distributed_effect(result: RailResult, z: np.ndarray, all_branches,
         zcp = zl[:, b.port, probe_port]
         zcc = zl[:, b.port, b.port]
         zpp = zl[:, probe_port, probe_port] - dy * zpc * zcp / (1 + dy * zcc)
-        without = np.abs(zpp + 1j * ws * port.l_via_h)
+        without = np.abs(_at_probe(zpp, ws, probe, port))
         result.effect.append(_effect(b.name, base, without, band, fs,
                                      probe.target.f_cutoff_hz))
     result.effect.sort(key=lambda e: -e.peak_change_ohm)
@@ -1021,8 +1066,7 @@ def _distributed_tolerance(result: RailResult, z, caps, cap_branches,
         br = [cap_branch(c, b.port, b.l_h, cs[k, j], es[k, j])
               for j, (b, c) in enumerate(used)] + list(other_branches)
         zp = network.reduce_to_probes(zs, br, [probe_port], ws)[:, 0, 0]
-        zp = zp + 1j * ws * port.l_via_h
-        mags.append(np.abs(zp))
+        mags.append(np.abs(_at_probe(zp, ws, _probe, port)))
     m = np.asarray(mags)
     result.tolerance = (f[sel], m.min(axis=0), m.max(axis=0))
 

@@ -74,6 +74,7 @@ def _value(token: str) -> float:
 
 def _touchstone_rows(text: str):
     unit, fmt, param, rref = 1e9, "MA", "S", 50.0   # Touchstone defaults
+    normalised = True        # Touchstone 1.0: Z and Y data are per R
     nums: list[float] = []
     for raw in text.splitlines():
         line = raw.split("!", 1)[0].strip()
@@ -93,9 +94,13 @@ def _touchstone_rows(text: str):
                     rref = float(toks[i + 1])
             continue
         if line.startswith("["):
-            continue          # Touchstone 2.0 keywords: not supported
+            # Touchstone 2.0 keywords. Version 2 stores Z and Y in ohms and
+            # siemens rather than normalised to the reference resistance.
+            if line.lower().startswith("[version]") and                     not line.split("]", 1)[1].strip().startswith("1"):
+                normalised = False
+            continue
         nums.extend(float(x) for x in line.split())
-    return unit, fmt, param, rref, nums
+    return unit, fmt, param, rref, nums, normalised
 
 
 def _pair(fmt: str, a: float, b: float) -> complex:
@@ -107,7 +112,10 @@ def _pair(fmt: str, a: float, b: float) -> complex:
 
 def parse_touchstone(text: str, n_ports: int) -> tuple[np.ndarray,
                                                         np.ndarray, str, float]:
-    unit, fmt, param, rref, nums = _touchstone_rows(text)
+    """Frequencies (Hz), the parameter matrix per row (flattened, v1 port
+    order), the parameter letter and the reference resistance. Z and Y are
+    returned normalised to that resistance whatever the file's version."""
+    unit, fmt, param, rref, nums, normalised = _touchstone_rows(text)
     per = 1 + 2 * n_ports * n_ports
     if len(nums) < per:
         raise ValueError("no data rows found")
@@ -118,6 +126,12 @@ def parse_touchstone(text: str, n_ports: int) -> tuple[np.ndarray,
     for k in range(n_ports * n_ports):
         m[:, k] = [_pair(fmt, a, b) for a, b in
                    zip(arr[:, 1 + 2 * k], arr[:, 2 + 2 * k])]
+    if not normalised and rref > 0:
+        # Touchstone 2.0 Z and Y are in ohms and siemens.
+        if param == "Z":
+            m = m / rref
+        elif param == "Y":
+            m = m * rref
     return f, m, param, rref
 
 
@@ -145,7 +159,7 @@ def from_s1p(text: str, name: str = "") -> ImportedModel:
         if param == "S":
             z = rref * (1 + v) / (1 - v)
         elif param == "Y":
-            z = 1.0 / v
+            z = rref / v         # Touchstone Y is normalised to 1/R
         else:
             z = v * rref
     ok = np.isfinite(z)

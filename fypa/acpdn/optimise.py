@@ -32,7 +32,10 @@ good feasible set quickly and says how far it got.
 **Judging.** |Z| at each probe must stay at or below its mask times
 ``(1 − margin)`` over the band the pass/fail uses (above an assumed
 regulator's loop bandwidth, up to the probe's cut-off). Optionally the
-tolerance envelope must pass too.
+tolerance envelope must pass too. The grid is the sweep's own points there,
+at most 60 per decade (``fypa.acpdn.rail._opt_grid``), and each local
+maximum is interpolated between its neighbours (:func:`_worst`), so a sharp
+anti-resonance between two points is not read low.
 """
 
 from __future__ import annotations
@@ -114,6 +117,7 @@ class _State:
     def __init__(self, prob: OptProblem, choice: list[int]):
         self.prob = prob
         self.omega = 2.0 * math.pi * prob.freqs_hz
+        self.lf = np.log10(prob.freqs_hz)
         self.choice = list(choice)
         self._ys = [[_y(v.branch, self.omega) for v in c.variants]
                     for c in prob.caps]
@@ -162,7 +166,7 @@ class _State:
                 / denom
             z = network.series_package(zpp + 1j * self.omega * lv,
                                        self.omega, pkg[0], pkg[1])
-            worst = max(worst, _worst(np.abs(z), p.limits[i]))
+            worst = max(worst, _worst(np.abs(z), p.limits[i], self.lf))
         return worst
 
     def apply(self, k: int, new: int) -> None:
@@ -176,7 +180,7 @@ class _State:
 
     def ratio(self) -> float:
         z = np.abs(self.probe_z())
-        return max(_worst(z[i], self.prob.limits[i])
+        return max(_worst(z[i], self.prob.limits[i], self.lf)
                    for i in range(z.shape[0]))
 
 
@@ -187,11 +191,46 @@ def _y(branch: network.Branch, omega: np.ndarray) -> np.ndarray:
     return 1.0 / z
 
 
-def _worst(z_abs: np.ndarray, limit: np.ndarray) -> float:
+# A peak interpolated between samples may read at most this many times the
+# highest sample beside it (a guard against a near-zero fitted denominator).
+_PEAK_FIT_MAX_GAIN = 3.0
+
+
+def _worst(z_abs: np.ndarray, limit: np.ndarray,
+           lf: np.ndarray | None = None) -> float:
+    """Worst |Z| / limit over the judged points. With ``lf`` (log10 of the
+    frequencies) each local maximum is also interpolated between its
+    neighbours, so a sharp anti-resonance that falls between two grid points
+    is not read low: near a resonance ``1/|Z|²`` is a parabola in
+    frequency (exactly so for a parallel tank), so a parabola through the
+    three samples around the maximum gives the peak's height."""
     ok = np.isfinite(limit) & (limit > 0)
     if not ok.any():
         return 0.0
-    return float(np.max(z_abs[ok] / limit[ok]))
+    worst = float(np.max(z_abs[ok] / limit[ok]))
+    if lf is None or z_abs.size < 3:
+        return worst
+    z = np.maximum(z_abs, 1e-300)
+    mid = np.flatnonzero((z[1:-1] >= z[:-2]) & (z[1:-1] > z[2:])) + 1
+    mid = mid[ok[mid - 1] & ok[mid] & ok[mid + 1]]
+    if not mid.size:
+        return worst
+    x0, x1, x2 = lf[mid - 1], lf[mid], lf[mid + 1]
+    y0, y1, y2 = 1.0 / z[mid - 1] ** 2, 1.0 / z[mid] ** 2,         1.0 / z[mid + 1] ** 2
+    # Parabola y = a (x - x1)^2 + b (x - x1) + y1 through the three points.
+    d0, d2 = x0 - x1, x2 - x1
+    den = d0 * d2 * (d0 - d2)
+    a = ((y0 - y1) * d2 - (y2 - y1) * d0) / den
+    b = ((y2 - y1) * d0 * d0 - (y0 - y1) * d2 * d2) / den
+    with np.errstate(divide="ignore", invalid="ignore"):
+        xv = np.where(a > 0, -b / (2.0 * a), 0.0)
+        xv = np.clip(xv, d0, d2)
+        yv = a * xv * xv + b * xv + y1
+        peak = np.where(yv > 0, 1.0 / np.sqrt(yv), np.inf)
+    peak = np.minimum(peak, _PEAK_FIT_MAX_GAIN * z[mid])
+    peak = np.where(a > 0, peak, z[mid])
+    lim = np.minimum(np.minimum(limit[mid - 1], limit[mid]), limit[mid + 1])
+    return max(worst, float(np.max(peak / lim)))
 
 
 # --- objective ---------------------------------------------------------------------

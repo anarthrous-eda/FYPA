@@ -411,8 +411,17 @@ def _worker_viewer() -> _Viewer:
 
     Collect the earlier tests' viewers first: left to the cyclic GC, one can
     be torn down mid-build, and destroying a Qt window while the worker
-    thread runs aborts the process."""
+    thread runs aborts the process.
+
+    Then drain the event queue. Viewers built by earlier test modules are
+    still alive, and the first ``processEvents`` of a long run repaints all
+    their pending matplotlib canvases - over 20 s on the full suite. Left in
+    the queue, that backlog lands inside the test's wait for its worker and
+    eats its timeout; drained here, the wait times only this test's work."""
     gc.collect()
+    app = QApplication.instance()
+    if app is not None:
+        app.processEvents()
     v = _Viewer()
     v._caps_tab_index = v.tabs.addTab(v._build_capacitors_tab(), "Capacitors")
     return v

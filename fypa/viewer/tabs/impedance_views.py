@@ -862,6 +862,10 @@ class _ImpedanceViewsMixin:
                          f"{est.resonant_v * 1e3:.3g} mV")
             if budget:
                 line += f" (budget {budget * 1e3:.3g} mV)"
+            if est.window_short:
+                line += (f" - window shortened to "
+                         f"{est.window_s * 1e6:.3g} µs to keep the edge "
+                         "resolved; a slow regulator recovery may be cut off")
             lines.append(line + ".")
         ax.set_xlabel("Time after the step (µs)")
         ax.set_ylabel("Rail deviation (mV)")

@@ -95,7 +95,10 @@ and targets update at once.
 - **Capacitors**: each capacitor's loop inductance to the first probe against
   the limit, and how much that probe's worst peak rises when it is left off.
 - **Noise**: the response to a load step, and the noise from a square-wave
-  load at the worst peak.
+  load at the worst peak. The step response keeps the whole sweep and the
+  edge (four samples per rise time), extending the curve above the sweep as
+  R + L; if that leaves too few points for the regulator's slow recovery, the
+  time window is shortened instead and the summary says so.
 
 ## 7. Cases
 
@@ -138,7 +141,10 @@ DF/(ωC), which matters at low frequency (typical DF: X7R/X5R 1.5–2 %, C0G
 vendors publish them (series-through or shunt-through, detected
 automatically), a 1-port Touchstone file, or a SPICE subcircuit of R, L and C.
 The curve replaces the group's C / ESR / ESL; the board's mounting
-inductance is still added. Download vendor files yourself - their terms
+inductance is still added. Outside the file's frequency range the curve is
+extended as a capacitor below it and an inductor above it (the end point's
+resistance held), rather than held flat; the same applies to an imported
+regulator or series-part impedance. Download vendor files yourself - their terms
 generally forbid redistribution, so FYPA ships none. Derating is not applied
 to an imported model: import the vendor's model at your bias.
 
@@ -166,7 +172,9 @@ you add the candidate). It never adds or moves parts.
   starts from the layout as designed (choose "As designed" first).
 - Each target is held with a margin (default 10 %), and only where
   pass/fail judges it (above an assumed regulator's loop bandwidth, up to
-  the cut-off).
+  the cut-off). It judges on up to 60 sweep points per decade there and
+  interpolates each anti-resonance between its neighbours, so a sharp peak
+  between two points is not read low.
 - Tick the capacitors to keep. Parts within 5 mm of a regulator or source
   are ticked the first time: they serve the converter's own ripple and
   stability, which a target impedance does not see.

@@ -22,16 +22,34 @@ import numpy as np
 
 def table_impedance(freqs_hz, z_table, omega: np.ndarray) -> np.ndarray:
     """A measured / imported impedance, log-interpolated in frequency
-    (magnitude and unwrapped phase); held flat outside the table."""
+    (magnitude and unwrapped phase).
+
+    Outside the table each end is extended as the element it looks like
+    there: the end point's resistance held, its reactance scaled as a
+    capacitor's (``1/f``) where the table ends capacitive and as an
+    inductor's (``f``) where it ends inductive. A capacitor file that starts
+    at 100 kHz then keeps rising as ``1/ωC`` below it, and one that stops at
+    1 GHz keeps its ESL above, instead of both going flat - which read the
+    impedance low (optimistic) outside the measured range."""
     f = np.asarray(freqs_hz, dtype=np.float64)
     z = np.asarray(z_table, dtype=np.complex128)
     order = np.argsort(f)
     f, z = f[order], z[order]
+    fq = np.maximum(np.asarray(omega, dtype=np.float64) / (2.0 * math.pi),
+                    1e-6)
     lf = np.log10(np.maximum(f, 1e-6))
-    lq = np.log10(np.maximum(np.asarray(omega) / (2.0 * math.pi), 1e-6))
+    lq = np.log10(fq)
     mag = 10 ** np.interp(lq, lf, np.log10(np.maximum(np.abs(z), 1e-15)))
     ph = np.interp(lq, lf, np.unwrap(np.angle(z)))
-    return mag * np.exp(1j * ph)
+    out = mag * np.exp(1j * ph)
+    for sel, f_end, z_end in ((fq < f[0], f[0], z[0]),
+                              (fq > f[-1], f[-1], z[-1])):
+        if not np.any(sel):
+            continue
+        ratio = fq[sel] / f_end
+        x = z_end.imag * (ratio if z_end.imag >= 0 else 1.0 / ratio)
+        out[sel] = z_end.real + 1j * x
+    return out
 
 
 @dataclass(frozen=True)
