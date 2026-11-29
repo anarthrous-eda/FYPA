@@ -473,7 +473,7 @@ def build_problem(result, rows_by_name: dict, setup, locked: set[str]
     (``result.opt_base``), each capacitor's current model and the other
     candidate models of its group (Capacitor Models), the locks and costs.
     ``rows_by_name`` are the capacitor rows (for the nominal value and the
-    derating factor)."""
+    derating; a candidate of another value is derated for its own value)."""
     import dataclasses as _dc
 
     from fypa.acpdn.library import default_model
@@ -498,7 +498,8 @@ def build_problem(result, rows_by_name: dict, setup, locked: set[str]
                      and grp.active_model() is not None else "Library")
         variants = [Variant(cur_label, cur_index, cap_branch(c, port, l_h),
                             c.cost)]
-        derate = getattr(row.get("derating"), "factor", 1.0) or 1.0
+        derating = row.get("derating")
+        derate = getattr(derating, "factor", 1.0) or 1.0
         nominal = row.get("capacitance_f") or c.capacitance_f or 0.0
         options: list[tuple[str, int, Any]] = []
         if grp is not None:
@@ -518,8 +519,15 @@ def build_problem(result, rows_by_name: dict, setup, locked: set[str]
                                 includes_mounting=False)
                 cost = grp.cost if grp is not None else None
             else:
-                c_f = (m.capacitance_f or nominal) * (
-                    1.0 if m.is_table else derate)
+                # A candidate of another value packs more (or less) into
+                # the same case, so its bias loss differs: redo the
+                # estimate for its own capacitance.
+                c_nom = m.capacitance_f or nominal
+                c_f = c_nom * (
+                    1.0 if m.is_table else
+                    derating.factor_at(c_nom)
+                    if m.capacitance_f and hasattr(derating, "factor_at")
+                    else derate)
                 v = _dc.replace(
                     c, esl_h=m.esl_h, esr_ohm=m.esr_ohm, capacitance_f=c_f,
                     includes_mounting=m.includes_mounting,

@@ -432,6 +432,29 @@ def test_optimiser_produces_a_case_that_still_passes(viewer, monkeypatch):
     assert shown
 
 
+def test_optimiser_derates_a_candidate_for_its_own_value(viewer):
+    # A 10x candidate in the same case loses more to DC bias than the
+    # part it would replace, so it must not inherit that part's factor.
+    from fypa.acpdn import optimise as _opt
+    from fypa.acpdn.library import ModelChoice
+    rows = {r["designator"]: r for r in viewer._caps_rows_cache}
+    c1 = rows["C1"]
+    assert c1["derating"].dc_source == "estimate"
+    grp = viewer._capm_group_model(c1["group_key"])
+    big = c1["capacitance_f"] * 10
+    grp.models.append(ModelChoice("Bigger", 0.3e-9, 0.01,
+                                  capacitance_f=big))
+    viewer._capm_commit()
+    res = _run(viewer, "quasi")
+    rows = {r["designator"]: r for r in viewer._caps_rows_cache}
+    d = rows["C1"]["derating"]
+    prob = _opt.build_problem(res, rows, viewer._ac_setup(), locked=set())
+    cap = next(c for c in prob.caps if c.name == "C1")
+    v = next(v for v in cap.variants if v.label == "Bigger")
+    assert v.branch.capacitance_f == pytest.approx(big * d.factor_at(big))
+    assert d.factor_at(big) < d.factor
+
+
 def test_group_by_part_number(viewer):
     from fypa.acpdn.library import group_key
     assert group_key("mlcc", "0402", 1e-7, "part_number", "GRM155") == \

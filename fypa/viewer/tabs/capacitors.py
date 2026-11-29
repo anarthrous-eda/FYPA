@@ -160,17 +160,17 @@ def _apply_derating(row: dict, cap, model, group_key: str,
     rated = (grp.rated_v if grp is not None and grp.rated_v
              else cap.voltage_rating_v)
     imported = model.table is not None
-    d = derate(model.cap_type, model.package, dielectric,
-               cap.design_voltage_v, rated,
-               enabled=ac_setup.derating and not imported,
-               dc_bias_pct=grp.dc_bias_pct if grp is not None else None,
-               temp_pct=grp.temp_pct if grp is not None else 0.0,
-               ageing_pct=grp.ageing_pct if grp is not None else 0.0)
     active = grp.active_model() if grp is not None else None
     if active is not None and active.capacitance_f \
             and not row.get("capacitance_is_override"):
         row["capacitance_f"] = active.capacitance_f
     c_nom = row.get("capacitance_f")
+    d = derate(model.cap_type, model.package, dielectric,
+               cap.design_voltage_v, rated, capacitance_f=c_nom,
+               enabled=ac_setup.derating and not imported,
+               dc_bias_pct=grp.dc_bias_pct if grp is not None else None,
+               temp_pct=grp.temp_pct if grp is not None else 0.0,
+               ageing_pct=grp.ageing_pct if grp is not None else 0.0)
     row["dielectric"] = dielectric
     row["derating"] = d
     row["capacitance_eff_f"] = (None if c_nom is None

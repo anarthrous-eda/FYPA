@@ -123,14 +123,21 @@ last plane run.
 ## Model depth: derating, ESR, vendor models, series parts
 
 **Derating.** Ceramic capacitors (X5R, X7R, …) lose capacitance under DC
-bias, more in small cases. FYPA reads the dielectric from the part's
-parameters and estimates the loss at the rail voltage from a generic curve
-anchored on published figures (0.1 µF 10 V X7R at 10 V: about 25 % lost in
-0402, 70 % in 0201). The estimate is a starting point: double-click
-**C eff** on Capacitor Models to enter the vendor's figure for a group, plus
-temperature and ageing losses and the tolerance. C0G, tantalum and
-aluminium parts are not bias-derated. Untick **Derate capacitance** on the
-Impedance tab to see the nominal values.
+bias, and the more capacitance a part packs into its case, the more it
+loses: a 10 µF 10 V 0603 X5R loses about half at 3.3 V, a 0.1 µF 16 V 0402
+X7R only a few percent. FYPA reads the dielectric from the part's parameters
+and estimates the loss at the rail voltage from the capacitance, the case
+size (at its full standard height), the rating and the dielectric, with a
+formula fitted to published DC-bias curves from several vendors. It is
+typically within 10 points of the vendor's curve; the **C eff** cell turns
+to the warning colour where it is less reliable (Y5V, ratings above 100 V,
+cases outside 01005-1210, bias above the rating), and a low-profile part
+loses a few points more than estimated. Double-click **C eff** on
+Capacitor Models to enter the vendor's figure for a group, plus temperature
+and ageing losses and the tolerance. C0G, tantalum and aluminium parts are
+not bias-derated. The optimiser derates a candidate of another value for
+that value. Untick **Derate capacitance** on the Impedance tab to see the
+nominal values.
 
 **Frequency-dependent ESR.** Each ceramic's ESR gains its dielectric loss,
 DF/(ωC), which matters at low frequency (typical DF: X7R/X5R 1.5–2 %, C0G

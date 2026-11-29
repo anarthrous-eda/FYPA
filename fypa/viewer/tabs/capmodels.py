@@ -388,7 +388,8 @@ class _CapModelsTabMixin:
                     elif d is not None and d.note:
                         tip += "\n" + d.note + "."
                         if d.dc_source == "estimate":
-                            item.setForeground(muted)
+                            item.setForeground(warn if d.low_confidence
+                                               else muted)
                     tip += (f"\nTolerance ±{g.get('tolerance_pct') or 0:g} %"
                             " (tolerance envelope). Double-click to set the "
                             "group's derating.")
@@ -630,7 +631,7 @@ class _CapModelsTabMixin:
             self, "Derating for this group",
             "Dielectric (" + "/".join(DIELECTRICS) + "), rated voltage (V), "
             "DC-bias loss at this rail's voltage (%, from the vendor's curve; "
-            "empty = FYPA's generic estimate), temperature loss (%), ageing "
+            "empty = FYPA's estimate), temperature loss (%), ageing "
             "loss (%), tolerance (±%) - comma separated, empty fields keep "
             f"the default.\n{hint}",
             text=", ".join(cur))

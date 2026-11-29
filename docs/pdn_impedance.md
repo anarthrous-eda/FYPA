@@ -235,10 +235,11 @@ choices, so setting one never disturbs another.
 * **Coupling between plane pairs** is modelled by the distributed levels as
   series via inductance at via clusters (closed-form via-pair loops), not by
   a full 3-D field solve; via barrel resistance between pairs is left out.
-* **Frequency-dependent ESR** (dielectric loss, skin effect) and the DC bias
-  and temperature derating of MLCC capacitance - a 100 nF X5R at 80 % of its
-  rated voltage is not 100 nF. Override `C (µF)` on the part to model the
-  effective value if it matters.
+* **Skin effect** in capacitor ESR. Dielectric loss (DF/ωC) is modelled, and
+  MLCC DC-bias loss is estimated from capacitance per volume (see the user
+  guide, *Model depth*); temperature and ageing losses are 0 unless entered
+  per group. Override `C (µF)` on the part, or enter the vendor's figure on
+  Capacitor Models, when the estimate is not good enough.
 * **The IC's package and die capacitance**, which take over above F_MAX.
 * The regulator defaults to a series R + L preset for its type, marked
   *assumed* (the band below its loop bandwidth is not judged). The Impedance

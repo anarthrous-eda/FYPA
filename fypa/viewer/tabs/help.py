@@ -452,8 +452,11 @@ aluminium examples. Tantalum, polymer and aluminium ESR depends on the part
 number - check the datasheet. The MLCC package table below it edits a whole
 case size. <b>Export</b> / <b>Import</b> share group models as a file.</p>
 <p><b>C eff</b> is the capacitance after DC-bias, temperature and ageing
-derating; FYPA estimates the bias loss from a generic curve - double-click it
-to enter the vendor's figure, the tolerance and the dielectric. Right-click a
+derating; FYPA estimates the bias loss from the part's capacitance per
+volume, case and rating (typically within 10 points of the vendor curve;
+shown in the warning colour where the estimate is less reliable) -
+double-click it to enter the vendor's figure, the tolerance and the
+dielectric. Right-click a
 group to <b>Import a vendor model</b> (.s2p, .s1p or a SPICE subcircuit),
 which replaces its C / ESR / ESL with the measured curve.</p>
 """),

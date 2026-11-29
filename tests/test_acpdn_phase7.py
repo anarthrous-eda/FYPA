@@ -22,33 +22,113 @@ def test_detect_dielectric():
     assert derate.detect_dielectric({"Comment": "100nF"}) is None
 
 
-def test_dc_bias_estimate_hits_the_published_anchors():
-    # 0.1 µF 10 V X7R at 10 V: about 25 % lost in 0402, 70 % in 0201.
-    d402 = derate.derate("mlcc", "0402", "X7R", 10.0, 10.0)
-    d201 = derate.derate("mlcc", "0201", "X7R", 10.0, 10.0)
-    assert d402.dc_loss == pytest.approx(0.25, abs=0.01)
-    assert d201.dc_loss == pytest.approx(0.70, abs=0.01)
-    assert d402.factor == pytest.approx(0.75, abs=0.01)
+def test_dc_bias_estimate_meets_the_published_anchors():
+    # Not used in the fit: 0.1 µF 10 V X7R at its rated 10 V loses about
+    # 25 % in 0402 and about 70 % in 0201 (RS DesignSpark, "Downsizing to
+    # smaller MLCCs"). Within the formula's typical 10 points.
+    d402 = derate.derate("mlcc", "0402", "X7R", 10.0, 10.0,
+                         capacitance_f=0.1e-6)
+    d201 = derate.derate("mlcc", "0201", "X7R", 10.0, 10.0,
+                         capacitance_f=0.1e-6)
+    assert d402.dc_loss == pytest.approx(0.25, abs=0.10)
+    assert d201.dc_loss == pytest.approx(0.70, abs=0.10)
+    assert d402.factor == pytest.approx(1.0 - d402.dc_loss)
     # Less bias, less loss.
-    assert derate.derate("mlcc", "0402", "X7R", 3.3, 10.0).dc_loss < 0.1
+    assert derate.derate("mlcc", "0402", "X7R", 3.3, 10.0,
+                         capacitance_f=0.1e-6).dc_loss < 0.1
+
+
+@pytest.mark.parametrize("package,dielectric,c_f,bias,rated,loss", [
+    # The handoff's worked cases (design-review §3.3): the formula's own
+    # values, pinned so a change to the constants is deliberate.
+    ("0603", "X5R", 10e-6, 3.3, 10.0, 0.473),
+    ("0402", "X5R", 10e-6, 3.3, 6.3, 0.759),
+    ("0805", "X5R", 22e-6, 5.0, 6.3, 0.593),
+    ("0402", "X7R", 0.1e-6, 3.3, 16.0, 0.041),
+    ("1210", "X5R", 100e-6, 3.3, 6.3, 0.327),
+])
+def test_dc_bias_estimate_worked_cases(package, dielectric, c_f, bias,
+                                       rated, loss):
+    d = derate.derate("mlcc", package, dielectric, bias, rated,
+                      capacitance_f=c_f)
+    assert d.dc_source == "estimate"
+    assert d.dc_loss == pytest.approx(loss, abs=0.005)
+    assert d.low_confidence == ()
+
+
+def test_dc_bias_grows_with_capacitance_in_the_same_case():
+    # The point of the capacitance-aware estimate: a 10 µF loses far more
+    # than a 1 µF in the same 0603 at the same bias and rating.
+    small = derate.derate("mlcc", "0603", "X5R", 3.3, 10.0,
+                          capacitance_f=1e-6)
+    big = derate.derate("mlcc", "0603", "X5R", 3.3, 10.0,
+                        capacitance_f=10e-6)
+    assert big.dc_loss > 3 * small.dc_loss
+    # A larger case for the same part loses less.
+    assert derate.derate("mlcc", "1206", "X5R", 3.3, 10.0,
+                         capacitance_f=10e-6).dc_loss < big.dc_loss
+    # X7R holds up better than X5R.
+    assert derate.derate("mlcc", "0603", "X7R", 3.3, 10.0,
+                         capacitance_f=10e-6).dc_loss < big.dc_loss
+
+
+def test_factor_at_rederates_a_candidate_of_another_value():
+    d = derate.derate("mlcc", "0603", "X5R", 3.3, 10.0, capacitance_f=1e-6)
+    assert d.factor_at(1e-6) == pytest.approx(d.factor)
+    assert d.factor_at(10e-6) == pytest.approx(
+        derate.derate("mlcc", "0603", "X5R", 3.3, 10.0,
+                      capacitance_f=10e-6).factor)
+    assert d.factor_at(None) == d.factor
+    # A user figure is the vendor's number: kept for every candidate.
+    u = derate.derate("mlcc", "0603", "X5R", 3.3, 10.0, capacitance_f=1e-6,
+                      dc_bias_pct=30)
+    assert u.factor_at(10e-6) == pytest.approx(0.7)
+
+
+def test_dc_bias_estimate_flags_its_weak_spots():
+    def reasons(**kw):
+        args = {"cap_type": "mlcc", "package": "0603", "dielectric": "X7R",
+                "bias_v": 3.3, "rated_v": 10.0, "capacitance_f": 1e-6}
+        args.update(kw)
+        d = derate.derate(**args)
+        assert d.dc_source == "estimate"
+        return " ".join(d.low_confidence)
+    assert reasons() == ""
+    assert "outside the fitted" in reasons(package="1812")
+    assert "unknown" in reasons(package=None)
+    assert "Y5V" in reasons(dielectric="Y5V")
+    assert "above 100 V" in reasons(rated_v=250.0)
+    assert "above the rating" in reasons(bias_v=12.0)
+    d = derate.derate("mlcc", "1812", "Y5V", 30, 25, capacitance_f=1e-6)
+    assert "low confidence" in d.note
+    assert d.dc_loss <= 0.95
+
+
+def test_new_dielectric_codes_are_detected():
+    assert derate.detect_dielectric({"Comment": "10uF 6.3V X7T"}) == "X7T"
+    assert derate.detect_dielectric({"Comment": "4.7uF X8L 16V"}) == "X8L"
 
 
 def test_dc_bias_is_not_applied_where_it_does_not_exist():
-    assert derate.derate("mlcc", "0402", "C0G", 10, 10).factor == 1.0
-    assert derate.derate("tant_mno2", "D", None, 10, 16).factor == 1.0
-    assert derate.derate("mlcc", "0402", "X7R", 10, 10,
+    assert derate.derate("mlcc", "0402", "C0G", 10, 10,
+                         capacitance_f=1e-9).factor == 1.0
+    assert derate.derate("tant_mno2", "D", None, 10, 16,
+                         capacitance_f=10e-6).factor == 1.0
+    assert derate.derate("mlcc", "0402", "X7R", 10, 10, capacitance_f=1e-7,
                          enabled=False).factor == 1.0
+    # No capacitance, nothing to estimate from.
+    assert derate.derate("mlcc", "0402", "X7R", 3.3, 6.3).dc_source == "n/a"
 
 
 def test_user_figures_replace_the_estimate():
-    d = derate.derate("mlcc", "0402", "X7R", 3.3, 6.3, dc_bias_pct=40,
-                      temp_pct=10, ageing_pct=5)
+    d = derate.derate("mlcc", "0402", "X7R", 3.3, 6.3, capacitance_f=1e-6,
+                      dc_bias_pct=40, temp_pct=10, ageing_pct=5)
     assert d.dc_source == "user"
     assert d.factor == pytest.approx(0.6 * 0.9 * 0.95)
 
 
 def test_rating_is_assumed_when_missing():
-    d = derate.derate("mlcc", "0603", "X5R", 3.3, None)
+    d = derate.derate("mlcc", "0603", "X5R", 3.3, None, capacitance_f=1e-6)
     assert d.rated_assumed and d.rated_v == 6.3
     assert "rating assumed" in d.note
 
