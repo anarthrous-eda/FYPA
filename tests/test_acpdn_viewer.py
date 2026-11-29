@@ -450,6 +450,9 @@ def test_part_number_is_read_from_parameters():
                           ) == "GRM155R71C104KA88D"
     assert part_number_of({}, {"MPN": "CL05B104KO5NNNC"}) == "CL05B104KO5NNNC"
     assert part_number_of({"Comment": "100nF"}) is None
+    # Libraries that keep the MPN under "Part Name"; a real MPN key wins.
+    assert part_number_of({"Part Name": "CL05A105KA5NQNC"}) == "CL05A105KA5NQNC"
+    assert part_number_of({"Part Name": "CAP", "MPN": "GRM155"}) == "GRM155"
 
 
 def test_esr_window_flags_parts(viewer):

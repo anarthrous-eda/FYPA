@@ -31,9 +31,11 @@ from fypa.viewer.prefs import (
     load_fuse_backend,
     load_markers_always_on_top,
     load_mesh_max_workers,
+    load_part_number_keys,
     load_minres_budget_s,
     load_show_board_only_warning,
     load_show_bridge_notice,
+    load_show_issues_popup,
     load_show_setup_chooser,
     load_solve_in_subprocess,
     load_supersampling_enabled,
@@ -42,9 +44,11 @@ from fypa.viewer.prefs import (
     save_fuse_backend,
     save_markers_always_on_top,
     save_mesh_max_workers,
+    save_part_number_keys,
     save_minres_budget_s,
     save_show_board_only_warning,
     save_show_bridge_notice,
+    save_show_issues_popup,
     save_show_setup_chooser,
     save_solve_in_subprocess,
     save_supersampling_enabled,
@@ -394,6 +398,20 @@ class _SettingsTabMixin:
             self._on_bridge_notice_toggled)
         gen_layout.addWidget(self._settings_bridge_notice_check)
 
+        self._settings_issues_popup_check = QCheckBox(
+            "Show a pop-up when a design has errors or warnings")
+        self._settings_issues_popup_check.setChecked(load_show_issues_popup())
+        self._settings_issues_popup_check.setToolTip(
+            "When checked, a pop-up says how many errors and warnings a "
+            "design has after a load, and after a solve that turned up new "
+            "ones. Unchecked, the same message shows as a toast in the "
+            "corner of the window, which goes away by itself. The Design "
+            "issues panel lists them either way. Persists across launches."
+        )
+        self._settings_issues_popup_check.toggled.connect(
+            lambda checked: save_show_issues_popup(bool(checked)))
+        gen_layout.addWidget(self._settings_issues_popup_check)
+
         self._settings_setup_chooser_check = QCheckBox(
             "Show the setup chooser when a design has no sources or sinks")
         self._settings_setup_chooser_check.setChecked(load_show_setup_chooser())
@@ -455,6 +473,9 @@ class _SettingsTabMixin:
         gen_layout.addLayout(via_op_row)
 
         outer.addWidget(gen_box)
+
+        # ----- Capacitor part number group -----
+        outer.addWidget(self._build_part_number_keys_box())
 
         # ----- Performance group -----
         # Tunables previously reachable only via env vars. Persisted and applied
@@ -567,6 +588,52 @@ class _SettingsTabMixin:
         outer.addLayout(button_row)
         outer.addStretch(1)
         return self._settings_page(inner)
+
+    # --- Capacitor part-number parameter names --------------------------------
+
+    def _build_part_number_keys_box(self) -> QGroupBox:
+        """Which component parameters a capacitor's manufacturer part number
+        is read from, in priority order. Persisted immediately; the capacitor
+        rows are rebuilt (on the next caps run) with the new list."""
+        from fypa.caploop.identify import DEFAULT_PART_NUMBER_KEYS
+        from fypa.viewer.string_list_editor import StringListEditor
+
+        t = _T()
+        box = QGroupBox("Capacitor part number")
+        lay = QVBoxLayout(box)
+        note = QLabel(
+            "Component parameters the part number is read from. Case "
+            "insensitive, first match wins.")
+        note.setWordWrap(True)
+        note.setStyleSheet(f"QLabel {{ color: {t['fg_label']}; }}")
+        lay.addWidget(note)
+        editor = StringListEditor(
+            load_part_number_keys(), defaults=DEFAULT_PART_NUMBER_KEYS,
+            placeholder="Parameter name, e.g. Part Name", parent=box)
+        editor.list.setMinimumHeight(150)
+        editor.list.setMaximumHeight(220)
+        for b in (editor.add_btn, editor.reset_btn):
+            if b is not None:
+                b.setStyleSheet(self._secondary_button_qss())
+        editor.changed.connect(self._on_part_number_keys_changed)
+        self._settings_pn_keys_editor = editor
+        lay.addWidget(editor, 0, Qt.AlignLeft)
+        return box
+
+    def _on_part_number_keys_changed(self, keys: list) -> None:
+        from fypa.caploop.identify import DEFAULT_PART_NUMBER_KEYS
+        # Back on the defaults: forget the saved list so a later change to
+        # the built-in list reaches this user too.
+        save_part_number_keys(
+            None if list(keys) == list(DEFAULT_PART_NUMBER_KEYS) else keys)
+        # Part numbers are read when the capacitors are identified: drop the
+        # cached rows so the next caps run re-reads them (none in the launcher).
+        invalidate = getattr(self, "_invalidate_caps_cache", None)
+        if callable(invalidate):
+            invalidate(repopulate=False, heavy=True)
+            sync = getattr(self, "_sync_capmodels_page", None)
+            if callable(sync):
+                sync()
 
     # --- Assembly variant picker ------------------------------------------------
 

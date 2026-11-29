@@ -18,6 +18,7 @@ from __future__ import annotations
 import dataclasses
 import math
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -279,20 +280,29 @@ def _parse_banded_tokens(
 
 
 # Parameter names a manufacturer part number is stored under, most specific
-# first (Altium libraries, octopart / supplier plug-ins, KiCad fields).
-_PART_NUMBER_KEYS = (
+# first (Altium libraries, octopart / supplier plug-ins, KiCad fields). The
+# viewer lets the user edit this list (Settings > Capacitor part number); this
+# is the built-in default it starts from and resets to.
+DEFAULT_PART_NUMBER_KEYS: tuple[str, ...] = (
     "Manufacturer Part Number", "Manufacturer Part Number 1",
     "Mfr Part Number", "Mfr. Part Number", "MPN", "Manufacturer_PN",
     "Part Number", "PartNumber", "MFR_PN", "Mfr_PN", "PN",
+    # Some Altium libraries (e.g. Signaloid Hermes Mezz) keep the MPN here.
+    "Part Name",
 )
 
 
-def part_number_of(*param_dicts) -> str | None:
-    """The part's manufacturer part number, or None."""
+def part_number_of(*param_dicts, keys: Sequence[str] | None = None) -> str | None:
+    """The part's manufacturer part number, or None.
+
+    ``keys`` are the parameter names tried, in priority order (matched
+    without regard to case); ``None`` uses :data:`DEFAULT_PART_NUMBER_KEYS`.
+    Each dict is searched with every key before the next dict is tried."""
+    keys = DEFAULT_PART_NUMBER_KEYS if keys is None else keys
     for params in param_dicts:
         if not params:
             continue
-        for key in _PART_NUMBER_KEYS:
+        for key in keys:
             text = _ci_param(params, key)
             if text and text.strip() and text.strip() not in ("*", "-"):
                 return text.strip()
@@ -895,6 +905,7 @@ def identify_capacitors(
     include_overrides: dict[str, bool] | None = None,
     target_overrides: dict[str, str] | None = None,
     footprint_convention: str = "auto",
+    part_number_keys: Sequence[str] | None = None,
 ) -> list[CapInstance]:
     """Find every decoupling capacitor and bundle its analysis geometry.
 
@@ -907,7 +918,8 @@ def identify_capacitors(
     flag). Overrides are keyed by physical designator: ``include_overrides``
     forces a structurally-valid cap in (``True``) or drops a detected one
     (``False``); ``target_overrides`` repoints the loop endpoint at another
-    directive label.
+    directive label. ``part_number_keys`` are the parameter names the part
+    number is read from (see :func:`part_number_of`; ``None`` = defaults).
     """
     settings = settings or CapLoopSettings()
     include_overrides = include_overrides or {}
@@ -1029,7 +1041,7 @@ def identify_capacitors(
         part_number = part_number_of(
             sch_params_by_designator.get(comp.source_designator)
             or sch_params_by_designator.get(comp.designator),
-            comp.parameters)
+            comp.parameters, keys=part_number_keys)
         from fypa.acpdn.derate import detect_dielectric
         dielectric = detect_dielectric(
             sch_params_by_designator.get(comp.source_designator)

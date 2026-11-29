@@ -544,11 +544,13 @@ class _CapacitorsTabMixin(_AcStateMixin):
         _t1 = time.monotonic()
         forced = frozenset(d for d, v in includes.items() if v)
         convention = self._footprint_convention()
+        from fypa.viewer.prefs import load_part_number_keys
+        pn_keys = tuple(load_part_number_keys())
         cached = getattr(self, "_caps_identity_cache", None)
         if (cached is not None and cached[0] is extracted
                 and cached[1] == settings and cached[2] == forced
-                and cached[3] == convention):
-            base = cached[4]
+                and cached[3] == convention and cached[4] == pn_keys):
+            base = cached[5]
         else:
             base = identify_capacitors(
                 extracted, self._rail_to_members,
@@ -557,9 +559,10 @@ class _CapacitorsTabMixin(_AcStateMixin):
                 net_layer_shapes=shapes,
                 include_overrides=dict.fromkeys(forced, True),
                 footprint_convention=convention,
+                part_number_keys=pn_keys,
             )
             self._caps_identity_cache = (
-                extracted, settings, forced, convention, base)
+                extracted, settings, forced, convention, pn_keys, base)
             log.info("Caps report: identify %.2fs (%d caps)",
                      time.monotonic() - _t1, len(base))
         caps = apply_cap_overrides(

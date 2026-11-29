@@ -40,6 +40,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QCheckBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -448,6 +449,15 @@ def issue_summary_text(issues) -> tuple[str, str]:
     return headline, detail
 
 
+ISSUE_TOAST_MS = 15000
+
+
+def issue_toast_text(issues) -> str:
+    """The same announcement as a toast (Settings > General options)."""
+    return (f"This design has {summary_text(issues)} - see the Design "
+            "issues panel along the bottom of the window.")
+
+
 def build_issue_summary_box(window, issues):
     """``(box, show button)``: the pop-up, built but not shown."""
     counts = count_by_severity(issues)
@@ -461,6 +471,12 @@ def build_issue_summary_box(window, issues):
     show = box.addButton("Show Issues", QMessageBox.ButtonRole.AcceptRole)
     box.addButton(QMessageBox.StandardButton.Close)
     box.setDefaultButton(show)
+    quiet = QCheckBox("Show this as a toast notification from now on", box)
+    quiet.setToolTip(
+        "No pop-up for later loads and solves: the message shows in the "
+        "corner of the window and goes away by itself. Settings > General "
+        "options turns the pop-up back on.")
+    box.setCheckBox(quiet)
     # A message box ignores a minimum width of its own; a spacer across the
     # bottom of its grid is what widens it.
     lay = box.layout()
@@ -480,7 +496,24 @@ def show_issue_summary(window, issues) -> bool:
         return False
     box, show = build_issue_summary_box(window, issues)
     box.exec()
+    apply_issue_summary_choice(window, box)
     return box.clickedButton() is show
+
+
+def apply_issue_summary_choice(window, box) -> None:
+    """Save the pop-up's "toast from now on" tick, and untick the Settings
+    checkbox to match."""
+    quiet = box.checkBox()
+    if quiet is None or not quiet.isChecked():
+        return
+    from fypa.viewer.prefs import save_show_issues_popup
+    save_show_issues_popup(False)
+    check = getattr(window, "_settings_issues_popup_check", None)
+    if check is not None:
+        try:
+            check.setChecked(False)
+        except RuntimeError:  # the Settings tab was torn down
+            pass
 
 
 # --- the window's side ---------------------------------------------------------
@@ -542,8 +575,26 @@ class _DesignIssuesMixin:
         fresh = problems - self._issues_announced
         self._issues_announced = problems
         if fresh and panel is not None:
-            if show_issue_summary(self, issues):
+            from fypa.viewer.prefs import load_show_issues_popup
+            try:
+                popup = bool(load_show_issues_popup())
+            except Exception:  # noqa: BLE001 - a preference, never a failure
+                popup = True
+            if not popup:
+                self._toast_issue_summary(issues)
+            elif show_issue_summary(self, issues):
                 panel.set_expanded(True)
+
+    def _toast_issue_summary(self, issues) -> None:
+        """The pop-up's message on a toast card instead: nothing to click."""
+        try:
+            bar = self.statusBar()
+            # A card of its own where there is one (fypa.viewer.toast), so
+            # the next status message doesn't replace it.
+            getattr(bar, "notify", bar.showMessage)(
+                issue_toast_text(issues), ISSUE_TOAST_MS)
+        except RuntimeError:
+            pass
 
     def _ac_design_issues(self) -> list:
         """AC-mode notes from the capacitor rows, once they exist: parts

@@ -416,6 +416,45 @@ def test_show_issues_in_the_popup_opens_the_list(qapp, popups):
     assert win._issues_panel.is_expanded()
 
 
+def test_with_the_popup_off_a_toast_announces_instead(qapp, popups):
+    from fypa.viewer import prefs
+
+    prefs.save_show_issues_popup(False)
+    assert prefs.load_show_issues_popup() is False
+    win = _Window(_metadata())
+    toasts = []
+    win.statusBar = lambda: SimpleNamespace(
+        notify=lambda text, ms: toasts.append((text, ms)),
+        showMessage=lambda text, ms=0: None)
+    win._refresh_design_issues(announce=True, new_design=True)
+    win._refresh_design_issues(announce=True)       # the same problems
+    assert popups.calls == []
+    assert toasts == [(
+        "This design has 2 errors and 3 warnings - see the Design issues "
+        "panel along the bottom of the window.", IP.ISSUE_TOAST_MS)]
+    assert not win._issues_panel.is_expanded()
+    prefs.save_show_issues_popup(True)
+    win._refresh_design_issues(announce=True, new_design=True)
+    assert len(popups.calls) == 1 and len(toasts) == 1
+
+
+def test_the_popup_can_turn_itself_into_a_toast(qapp):
+    from PySide6.QtWidgets import QCheckBox
+
+    from fypa.viewer import prefs
+
+    win = _Window(_metadata())
+    win._settings_issues_popup_check = QCheckBox(win)
+    win._settings_issues_popup_check.setChecked(True)
+    box, _show = IP.build_issue_summary_box(win, win._design_issues)
+    IP.apply_issue_summary_choice(win, box)         # left unticked
+    assert prefs.load_show_issues_popup() is True
+    box.checkBox().setChecked(True)
+    IP.apply_issue_summary_choice(win, box)
+    assert prefs.load_show_issues_popup() is False
+    assert not win._settings_issues_popup_check.isChecked()
+
+
 def test_the_popup_says_how_many_and_where_to_look():
     issues = collect_design_issues(_metadata())
     headline, detail = IP.issue_summary_text(issues)

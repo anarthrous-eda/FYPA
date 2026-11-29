@@ -81,6 +81,12 @@ _RECENT_PANEL_EXPANDED_QS_KEY = "ui/launcher_recent_panel_expanded"
 _BRIDGE_NOTICE_QS_KEY = "ui/show_bridge_notice"
 
 
+# Whether a design's errors and warnings are announced in a pop-up that has
+# to be dismissed (on, the default) or in a toast. The Design issues panel
+# lists them either way.
+_ISSUES_POPUP_QS_KEY = "ui/show_design_issues_popup"
+
+
 # Whether the "Set up sources and sinks" chooser opens by itself when a
 # design loads with no PDN setup. On by default; Help > Set up sources and
 # sinks… opens it either way.
@@ -92,6 +98,11 @@ _SETUP_CHOOSER_QS_KEY = "ui/show_setup_chooser"
 # with no .kicad_sch beside it. On by default. The prompt offering the
 # Altium project FYPA found beside a board is always shown.
 _BOARD_ONLY_WARNING_QS_KEY = "ui/show_board_only_warning"
+
+# Parameter names a capacitor's manufacturer part number is read from, in
+# priority order, stored as a JSON list. Unset = the built-in default
+# (fypa.caploop.identify.DEFAULT_PART_NUMBER_KEYS).
+_PART_NUMBER_KEYS_QS_KEY = "caps/part_number_keys"
 
 
 
@@ -623,6 +634,39 @@ def save_show_bridge_notice(enabled: bool) -> None:
         )
 
 
+def load_show_issues_popup() -> bool:
+    """Read whether a design's errors and warnings are announced in a pop-up
+    (``True``, the default) or in a toast that needs no click."""
+    try:
+        from PySide6.QtCore import QSettings
+        qs = QSettings(_THEME_QS_ORG, _THEME_QS_APP)
+        val = qs.value(_ISSUES_POPUP_QS_KEY, True)
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, str):
+            return val.strip().lower() in ("1", "true", "yes", "on")
+        return bool(int(val))
+    except Exception as e:
+        logging.getLogger(__name__).debug(
+            "Could not read design-issues-popup preference (%s); using "
+            "default.", e,
+        )
+    return True
+
+
+def save_show_issues_popup(enabled: bool) -> None:
+    """Persist whether design issues are announced in a pop-up."""
+    try:
+        from PySide6.QtCore import QSettings
+        qs = QSettings(_THEME_QS_ORG, _THEME_QS_APP)
+        qs.setValue(_ISSUES_POPUP_QS_KEY, bool(enabled))
+    except Exception as e:
+        logging.getLogger(__name__).debug(
+            "Could not persist design-issues-popup preference (%s); "
+            "ignoring.", e,
+        )
+
+
 def load_show_board_only_warning() -> bool:
     """Read whether a board-only Altium import (a .PcbDoc with no .PrjPcb
     found for it) shows its warning first. Defaults to ``True``."""
@@ -654,6 +698,60 @@ def save_show_board_only_warning(enabled: bool) -> None:
             "Could not persist board-only-warning preference (%s); ignoring.",
             e,
         )
+
+
+def _clean_part_number_keys(keys) -> list[str]:
+    """Trimmed, non-empty names with case-insensitive duplicates dropped
+    (the first spelling wins), order kept."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for k in keys or ():
+        text = str(k).strip()
+        if text and text.lower() not in seen:
+            seen.add(text.lower())
+            out.append(text)
+    return out
+
+
+def load_part_number_keys() -> list[str]:
+    """Read the parameter names a capacitor part number is taken from, in
+    priority order. Defaults to the built-in list. An empty saved list is
+    honoured (the user removed every name: no part numbers are read)."""
+    from fypa.caploop.identify import DEFAULT_PART_NUMBER_KEYS
+    try:
+        import json
+
+        from PySide6.QtCore import QSettings
+        qs = QSettings(_THEME_QS_ORG, _THEME_QS_APP)
+        raw = qs.value(_PART_NUMBER_KEYS_QS_KEY, None)
+        if raw is not None:
+            val = json.loads(str(raw))
+            if isinstance(val, list):
+                return _clean_part_number_keys(val)
+    except Exception as e:
+        logging.getLogger(__name__).debug(
+            "Could not read part-number-keys preference (%s); using "
+            "default.", e)
+    return list(DEFAULT_PART_NUMBER_KEYS)
+
+
+def save_part_number_keys(keys) -> None:
+    """Persist the part-number parameter names (``None`` = forget the saved
+    list, so the built-in default applies again)."""
+    try:
+        import json
+
+        from PySide6.QtCore import QSettings
+        qs = QSettings(_THEME_QS_ORG, _THEME_QS_APP)
+        if keys is None:
+            qs.remove(_PART_NUMBER_KEYS_QS_KEY)
+        else:
+            qs.setValue(_PART_NUMBER_KEYS_QS_KEY,
+                        json.dumps(_clean_part_number_keys(keys)))
+    except Exception as e:
+        logging.getLogger(__name__).debug(
+            "Could not persist part-number-keys preference (%s); ignoring.",
+            e)
 
 
 def load_show_setup_chooser() -> bool:

@@ -158,7 +158,11 @@ no one set of properties applies across roles.</p>
     (Notes start off). Double-click an issue to go to its part or rail -
     on the Topology diagram when that tab is open, else on the Board.
     Right-click to copy. Topology blocks with an issue carry a red or
-    amber triangle; rest the mouse on one to read the message.</li>
+    amber triangle; rest the mouse on one to read the message. The pop-up
+    that announces them after a load can be a toast instead: tick
+    <i>Show this as a toast notification from now on</i> in it, or untick
+    <i>Show a pop-up when a design has errors or warnings</i> in
+    Settings &gt; General options.</li>
   <li><b>Design changed</b> - a <i>DESIGN CHANGED &nbsp;Reload</i> chip at
     the right-hand end of the menu bar says the Altium or KiCad files were saved
     since FYPA read them (hover it for which ones). Solve keeps working

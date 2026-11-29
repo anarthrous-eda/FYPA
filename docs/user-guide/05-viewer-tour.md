@@ -126,6 +126,11 @@ the bottom of the window that stays there whichever tab is open:
 After a load, one pop-up says how many errors and warnings there are and
 points at the panel; **Show Issues** opens the list. It comes back after
 a solve only when the solve turned up something new, not every time.
+If most of your designs have issues and the pop-up gets in the way, tick
+**Show this as a toast notification from now on** in it: the same message then shows
+as a toast in the corner of the window, which goes away by itself. **Show
+a pop-up when a design has errors or warnings** in *Settings > General
+options* is the same setting, and turns the pop-up back on.
 
 Parts that join a solved rail to copper outside the solve (a ferrite to
 an unannotated net, say) count as warnings. If on your boards those parts
