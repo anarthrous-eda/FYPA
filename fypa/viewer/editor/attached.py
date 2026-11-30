@@ -58,7 +58,7 @@ class _AttachedPdnMixin:
             return set()
         nets = set()
         requested = term.get("requested_net")
-        if requested:
+        if requested and not term.get("resolved_via_local"):  # REPEAT local label: per room
             nets.add(requested)
         for pin in term.get("pins", []) or []:
             if pin.get("net"):

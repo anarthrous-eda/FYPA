@@ -379,3 +379,10 @@ def test_rail_groups_keep_repeat_regulator_outs_separate():
     # Shared local label must not appear as a cross-room hub member.
     assert "P_IN1" not in members["P_IN1.1"]
     assert "P_IN1" not in members["P_IN1.2"]
+
+
+def test_rail_groups_keep_pinless_requested_rail():
+    """A SOURCE whose pins resolved to nothing still names a rail."""
+    metadata = {"directives": [{"role": "SOURCE", "terminals": {
+        "P": {"requested_net": "VIN", "pins": []}}}]}
+    assert compute_rail_groups(metadata) == (["VIN"], {"VIN": ["VIN"]})
