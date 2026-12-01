@@ -117,35 +117,8 @@ class _DesignFetchMixin:
 
         def work() -> None:
             try:
-                from fypa.cli import _project_cache_dir, _try_load_cached_design_info
-
-                loaded = None
-                try:
-                    loaded = _try_load_cached_design_info(prj, None, pcbdoc_path=pcb)
-                except Exception:  # noqa: BLE001 - a bad cache just means re-extract
-                    loaded = None
-                if loaded is not None and no_bridge is not None and (
-                        {d.upper() for d in no_bridge}
-                        != set(getattr(loaded, "no_auto_bridge_applied", ()) or ())):
-                    loaded = None
-                if loaded is not None:
-                    from fypa.altium.variants import variant_reload_needed
-                    if variant_reload_needed(loaded, variant):
-                        loaded = None
-                if loaded is None:
-                    from fypa.altium.loader import load_project
-
-                    from fypa.design_source import is_board_only_path
-                    cache_dir = (_project_cache_dir(prj, pcb)
-                                 if pcb is not None and (
-                                     prj.suffix.lower() == ".prjpcb"
-                                     or is_board_only_path(prj))
-                                 else None)
-                    loaded = load_project(prj, pcbdoc_selector=pcb,
-                                          no_auto_bridge=no_bridge,
-                                          cache_dir=cache_dir,
-                                          variant=variant)
-                out["loaded"] = loaded
+                from fypa.cli import load_design_info
+                out["loaded"] = load_design_info(prj, pcb, no_bridge, variant)
             except Exception as e:  # noqa: BLE001 - reported to the user
                 log.exception("Loading %s failed", prj)
                 out["error"] = f"{type(e).__name__}: {e}"

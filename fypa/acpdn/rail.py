@@ -456,6 +456,11 @@ def _analyse_lumped(inputs: RailInputs, rail_ac: RailAc,
     result.branches = branches
     if not probes:
         probes = [(Probe(name=inputs.rail, label=""), None)]
+    # One node: every probe sees the same network impedance, so the transfer
+    # impedance between any two probes is that node's (the probes' own via
+    # and package sit only on their diagonal, added to each curve below).
+    result.transfer = np.repeat(z[:, None, None], len(probes), axis=1).repeat(
+        len(probes), axis=2)
     for probe, port in probes:
         zp = z
         if port is not None and port.l_via_h > 0:

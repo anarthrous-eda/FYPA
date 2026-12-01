@@ -242,7 +242,8 @@ The standard method for milliohm impedances.
    board tests the plane solve alone; the populated board tests the
    capacitor and mounting models as well.
 6. In FYPA, add a probe at the test point, run the plane model, and export
-   the curve as CSV or Touchstone.
+   the curve as CSV or Touchstone (or `FYPA.py export-z out.pkl --rail <rail>
+   --level plane` from the command line).
 
 | Board | Condition | Frequency range | Worst difference in a peak's frequency | Worst difference in a peak's height |
 |---|---|---|---|---|

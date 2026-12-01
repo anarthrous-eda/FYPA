@@ -29,7 +29,8 @@ import gc
 import logging
 import math
 import re
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -1425,11 +1426,34 @@ def _v9_dielectric_gaps(pcb) -> dict[str, tuple[float | None, float | None]]:
             if df > 0.0:
                 df_wsum += df * h
                 df_h += h
+        else:
+            # No copper below: what follows is solder mask and overlay, not a
+            # gap between conductors (the bottom layer has none).
+            out[str(layer.name).strip().lower()] = (None, None)
+            continue
         out[str(layer.name).strip().lower()] = (
             dk_wsum / dk_h if dk_h > 0.0 else None,
             df_wsum / df_h if df_h > 0.0 else None,
         )
     return out
+
+
+def _zero_gap_below_bottom(rows: list[RawStackupLayer]) -> list[RawStackupLayer]:
+    """Clear the dielectric "below" the last copper layer of the enabled
+    chain. There is no copper under it, so no gap: Altium stores the bottom
+    solder mask there (or a default thickness), which is not a dielectric
+    between conductors."""
+    by_id = {r.layer_id: r for r in rows}
+    cur, last, seen = 1, None, set()
+    while cur and cur in by_id and cur not in seen:
+        seen.add(cur)
+        last = cur
+        cur = by_id[cur].next_layer_id
+    if last is None or cur != 0:
+        return rows        # broken chain: leave the rows as read
+    return [replace(r, dielectric_thickness_mm=0.0, dielectric_dk=None,
+                    dielectric_df=None) if r.layer_id == last else r
+            for r in rows]
 
 
 def _extract_stackup(pcb) -> tuple[RawStackupLayer, ...]:
@@ -1481,7 +1505,7 @@ def _extract_stackup(pcb) -> tuple[RawStackupLayer, ...]:
     # byte unchanged.
     if plane_map:
         out = _splice_plane_layers(pcb, out, plane_map)
-    return tuple(out)
+    return tuple(_zero_gap_below_bottom(out))
 
 
 def _parse_mil_value(s) -> float:
@@ -1591,6 +1615,8 @@ def _splice_plane_layers(
             if _is_conductor(nxt):
                 break
             diel += float(nxt.thickness_mils or 0.0)
+        else:
+            diel = 0.0      # nothing but mask/overlay below the bottom layer
         conductors.append(
             (int(rl.legacy_id), float(rl.thickness_mils or 0.0), diel,
              str(rl.display_name or "")))
@@ -2094,6 +2120,23 @@ def _collect_schdoc_paths(
     return out
 
 
+#: Called with no arguments at the start of every project extract. Modules
+#: that memoize per-project state (``fypa.altium.annotations``) register their
+#: cache-clear here, so this module does not have to import them.
+_PROJECT_LOAD_HOOKS: list[Callable[[], None]] = []
+
+
+def register_project_load_hook(hook: Callable[[], None]) -> None:
+    """Run ``hook()`` whenever a project starts loading (once per hook)."""
+    if hook not in _PROJECT_LOAD_HOOKS:
+        _PROJECT_LOAD_HOOKS.append(hook)
+
+
+def run_project_load_hooks() -> None:
+    for hook in list(_PROJECT_LOAD_HOOKS):
+        hook()
+
+
 def extract_project(prjpcb_path: str | Path,
                     pcbdoc_selector: str | Path | None = None,
                     cache_dir: str | Path | None = None,
@@ -2145,10 +2188,10 @@ def extract_project(prjpcb_path: str | Path,
         log.info("Loading Altium board without its project: %s", prjpcb_path)
     else:
         log.info("Loading Altium project: %s", prjpcb_path)
-    # Drop annotation memoization from any previous project so a reload of the
-    # same path cannot reuse stale child-sheet / resolver state.
-    from fypa.altium.annotations import clear_annotation_caches
-    clear_annotation_caches()
+    # Drop per-project memoization held elsewhere (the annotation resolver
+    # registers itself here) so a reload of the same path cannot reuse stale
+    # child-sheet / resolver state.
+    run_project_load_hooks()
 
     # Parsing builds tens of millions of small objects that are never garbage
     # (a big board's vertices alone are ~45M). The cyclic GC would rescan the
@@ -2549,14 +2592,14 @@ def _save_two_part_cache(path: Path, fingerprint, payload, label: str) -> None:
     import pickle
     import time
 
-    from fypa.cli import _GilYieldingWriter
+    from fypa.pickle_io import GilYieldingWriter
 
     t0 = time.monotonic()
     tmp = path.with_name(path.name + ".tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(tmp, "wb") as f, paused_gc():
-            w = _GilYieldingWriter(f)
+            w = GilYieldingWriter(f)
             pickle.dump(fingerprint, w, protocol=pickle.HIGHEST_PROTOCOL)
             pickle.dump(payload, w, protocol=pickle.HIGHEST_PROTOCOL)
         os.replace(tmp, path)
@@ -2585,9 +2628,18 @@ def _plane_rule_kwargs(pcb) -> dict[str, float | int]:
 
 # --- self-check ---------------------------------------------------------------
 
+def enabled_layers_label(proj: ExtractedProject) -> str:
+    """The enabled copper stack as ``"1(Top Layer), 39(L2), ..."``, top to
+    bottom. Each id is labelled from its own stackup row: the stackup is in
+    record order, not indexed by layer id (planes 39+ are spliced in after
+    the signal layers), so ``stackup[i - 1]`` would name the wrong layer."""
+    names = {s.layer_id: s.name for s in proj.stackup}
+    return ", ".join(f"{i}({names[i]})" if i in names else str(i)
+                     for i in proj.enabled_copper_layer_ids())
+
+
 def _summarise(proj: ExtractedProject) -> str:
-    enabled = proj.enabled_copper_layer_ids()
-    enabled_str = ", ".join(f"{i}({proj.stackup[i-1].name})" if 1 <= i <= len(proj.stackup) else str(i) for i in enabled)
+    enabled_str = enabled_layers_label(proj)
     return (
         f"Project: {proj.prjpcb_path.name}\n"
         f"  tracks       : {len(proj.tracks):>6}\n"

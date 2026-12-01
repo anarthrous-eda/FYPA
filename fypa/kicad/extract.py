@@ -185,8 +185,10 @@ def _rotate_local(px: float, py: float, deg: float) -> tuple[float, float]:
         gx = px·cos(-θ) - py·sin(-θ)
         gy = px·sin(-θ) + py·cos(-θ)
 
-    NOTE: rotation sign is the top field-verification risk for KiCad import; it
-    is exercised only by rotated footprints (the bundled example uses 0°).
+    The sign is verified on KiCad's own demo boards: with it, routed track
+    ends and vias land on the pads of 90° and 270° footprints on both sides
+    (bottom footprints are written already flipped, so no extra mirroring).
+    ``test_pad_position_rotation_sign`` pins it.
     """
     a = math.radians(-deg)
     ca, sa = math.cos(a), math.sin(a)

@@ -5,10 +5,10 @@ terminal must face its load terminal toward the loads (right), instead of the
 static P-left/N-right default. But a mid-rail tap - driver and loads on the
 same terminal - must keep the default, or the driver wire wraps the box.
 
-Regression for the Methuselah design, where the source drives ``VOUT*_PRE``
-(the resistor N net) and the sinks hang off ``DAC_SOA_VDD`` (the resistor P
-net); the P ports were drawn on the left, forcing the rail to detour around
-the whole diagram to reach the sinks.
+Regression for a design where the source drives the resistor's N net (a
+pre-regulation net) and the sinks hang off its P net (the rail); the P ports
+were drawn on the left, forcing the rail to detour around the whole diagram
+to reach the sinks.
 """
 
 from __future__ import annotations
@@ -19,8 +19,9 @@ from fypa.topology import build_topology_model
 def _term(net: str, pad: str, *, pin_net: str | None = None) -> dict:
     """A terminal on ``net``; ``pin_net`` overrides the physical pin net.
 
-    Methuselah's SOURCE has ``requested_net`` = the rail but pins on the
-    ``*_PRE`` bridge net, so the two differ - ``pin_net`` reproduces that.
+    A SOURCE can name the rail in ``requested_net`` while its pins sit on the
+    bridge net before the resistor, so the two differ - ``pin_net``
+    reproduces that.
     """
     return {"requested_net": net, "pins": [{"net": pin_net or net, "pad": pad}]}
 

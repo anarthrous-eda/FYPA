@@ -225,6 +225,30 @@ def test_pad_rotation_is_absolute_not_footprint_plus_pad():
     assert math.isclose(pad.center.y, -49.0, abs_tol=1e-6)
 
 
+@pytest.mark.parametrize("side", ["F.Cu", "B.Cu"])
+@pytest.mark.parametrize(("frot", "expected"), [
+    (0, (51.0, -50.0)), (90, (50.0, -49.0)), (180, (49.0, -50.0)),
+    (270, (50.0, -51.0)),
+])
+def test_pad_position_rotation_sign(side, frot, expected):
+    """A positive footprint angle turns the pad counter-clockwise on screen,
+    on either side of the board: KiCad writes a bottom footprint's pads
+    already flipped, so no extra mirroring applies. Checked against KiCad's
+    own demo boards (``pic_programmer``, ``video``): with this sign the routed
+    track ends and vias land on the pads of 90° and 270° parts on both sides,
+    and with the opposite sign almost none do."""
+    board = (
+        '(kicad_pcb (version 20241229) (net 0 "") (net 1 "N1")' + _STACKUP +
+        f' (footprint "test:fp" (layer "{side}") (at 50 50 {frot})'
+        '   (property "Reference" "U1")'
+        f'   (pad "1" smd rect (at 1 0 {frot}) (size 2 1)'
+        f'     (layers "{side}") (net 1 "N1"))))'
+    )
+    pad = _extract_from_string(board).pads[0]
+    assert math.isclose(pad.center.x, expected[0], abs_tol=1e-6)
+    assert math.isclose(pad.center.y, expected[1], abs_tol=1e-6)
+
+
 def test_pad_at_45_degrees_lines_up_with_its_footprint():
     """Two 2 x 1 pads at local (-2, 0) and (2, 0) on a footprint turned 45°
     lie end to end, so each pad's long side runs along the line joining their

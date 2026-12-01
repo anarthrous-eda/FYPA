@@ -12,6 +12,8 @@ CLI entry point. Subcommands:
   gui           Open the viewer and import a .PrjPcb (same as File > Import).
   paraview      Export a pickled solution to ParaView VTK.
   report        Write a design report (HTML or PDF) for a pickled solution.
+  export-z      Write a rail's PDN impedance matrix (Touchstone Z) and its
+                port map for a pickled solution, as the Impedance tab does.
 """
 from __future__ import annotations
 
@@ -28,35 +30,8 @@ from pathlib import Path
 import pickle
 
 
-class _GilYieldingWriter:
-    """File wrapper that drops the GIL on every pickle ``write()`` call,
-    rate-limited to once every ``min_interval_s`` seconds.
-
-    Why: ``pickle.dump`` of the per-solve metadata + lean solution is one
-    long C call that holds the GIL through its serialisation loop. On
-    large boards the metadata dict can be tens of MB and the dump can run
-    for several seconds - long enough to freeze the GUI's progress dialog
-    and trip the Windows "Not Responding" watchdog. Each time the C
-    pickler flushes its internal buffer it calls ``write()`` on us; we
-    hand the bytes through to the real file and drop the GIL
-    (``time.sleep`` enters ``Py_BEGIN_ALLOW_THREADS``) so the GUI thread
-    can repaint. The time-based throttle keeps overhead bounded if pickle
-    happens to call ``write()`` in many small chunks (cap at one yield
-    per ~30 ms - comfortably finer-grained than the progress-bar repaint
-    timer and Windows' "Not Responding" watchdog window)."""
-
-    def __init__(self, f, min_interval_s: float = 0.030) -> None:
-        self._f = f
-        self._min_interval_s = min_interval_s
-        self._next_yield = time.monotonic()
-
-    def write(self, data) -> int:
-        n = self._f.write(data)
-        now = time.monotonic()
-        if now >= self._next_yield:
-            time.sleep(0.001)
-            self._next_yield = time.monotonic() + self._min_interval_s
-        return n
+# Re-exported under its old name for existing callers.
+from fypa.pickle_io import GilYieldingWriter as _GilYieldingWriter  # noqa: E402
 
 from fypa.altium.annotations import _describe_directive, parse_annotations
 from fypa.altium.extract import extract_project
@@ -306,6 +281,32 @@ def _build_parser() -> argparse.ArgumentParser:
                          "(fail) or a failure or warning (warn) - for CI.")
 
     sp = sub.add_parser(
+        "export-z",
+        help="Write a rail's PDN impedance between its probes as Touchstone "
+             "Z parameters, plus <output>.ports.json naming each port - the "
+             "Impedance tab's export, from the command line.")
+    sp.add_argument("solution", type=Path,
+                    help="Solution pickle (from `solve`, or the viewer's "
+                         "solve cache).")
+    sp.add_argument("output", type=Path, nargs="?", default=None,
+                    help="Touchstone file to write (.sNp). Default: "
+                         "<rail>-impedance.sNp in the current folder.")
+    sp.add_argument("--rail", default=None,
+                    help="Rail to export. Omit to list the rails.")
+    sp.add_argument("--level", choices=("lumped", "quasi", "plane"),
+                    default="lumped",
+                    help="lumped (default): one node, fast. quasi / plane: "
+                         "the plane-pair model, with position-dependent "
+                         "transfer impedance between probes.")
+    sp.add_argument("--case", default=None,
+                    help="A what-if case saved in the project (name or id). "
+                         "Default: as designed.")
+    sp.add_argument("--project", type=Path, default=None,
+                    help="A .fypa project to take the AC setup and capacitor "
+                         "overrides from. Default: the setup saved beside "
+                         "the design.")
+
+    sp = sub.add_parser(
         "gerber-gui",
         help="Open the viewer and import a board from Gerber + Excellon files",
     )
@@ -354,12 +355,9 @@ def _force_utf8_console() -> None:
 
 
 def do_extract(args: argparse.Namespace) -> int:
+    from fypa.altium.extract import enabled_layers_label
     proj = extract_project(args.prjpcb, pcbdoc_selector=args.pcbdoc)
-    enabled = proj.enabled_copper_layer_ids()
-    enabled_desc = ", ".join(
-        f"{i}({proj.stackup[i-1].name})" if 1 <= i <= len(proj.stackup) else str(i)
-        for i in enabled
-    )
+    enabled_desc = enabled_layers_label(proj)
     print(f"Project: {proj.prjpcb_path.name}")
     print(f"  tracks         : {len(proj.tracks):>6}")
     print(f"  arcs           : {len(proj.arcs):>6}")
@@ -1710,6 +1708,40 @@ def tag_design_cache_ref(loaded, ref: tuple[str, int, int] | None) -> None:
         pass
 
 
+def load_design_info(prj: Path, pcb: Path | None,
+                     no_bridge: set[str] | None = None,
+                     variant: str | None = None):
+    """The :class:`LoadedProject` behind a solve: the design-info cache when
+    it matches (same auto-bridge exclusions and assembly variant), else a
+    full load. No Qt - the viewer runs it on a worker thread and
+    ``export-z`` calls it directly."""
+    loaded = None
+    try:
+        loaded = _try_load_cached_design_info(prj, None, pcbdoc_path=pcb)
+    except Exception:  # noqa: BLE001 - a bad cache just means re-extract
+        loaded = None
+    if loaded is not None and no_bridge is not None and (
+            {d.upper() for d in no_bridge}
+            != set(getattr(loaded, "no_auto_bridge_applied", ()) or ())):
+        loaded = None
+    if loaded is not None:
+        from fypa.altium.variants import variant_reload_needed
+        if variant_reload_needed(loaded, variant):
+            loaded = None
+    if loaded is None:
+        from fypa.altium.loader import load_project
+        from fypa.design_source import is_board_only_path
+        cache_dir = (_project_cache_dir(prj, pcb)
+                     if pcb is not None and (
+                         prj.suffix.lower() == ".prjpcb"
+                         or is_board_only_path(prj))
+                     else None)
+        loaded = load_project(prj, pcbdoc_selector=pcb,
+                              no_auto_bridge=no_bridge,
+                              cache_dir=cache_dir, variant=variant)
+    return loaded
+
+
 def _try_load_cached_design_info(
     prjpcb_path: Path, current_fp: dict | None,
     pcbdoc_path: Path | None = None,
@@ -2106,6 +2138,68 @@ def do_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def do_export_z(args: argparse.Namespace) -> int:
+    """Run the Impedance tab's AC analysis for one rail with no window and
+    write its impedance matrix and port map."""
+    if not _require_pyside6("export-z"):
+        return 2
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from fypa.project_file import ProjectFile
+    from fypa.viewer.headless_ac import HeadlessAc, write_export
+
+    solution, metadata = _load_solution_pickle(args.solution, lean_ify=True)
+    if metadata is None:
+        print("This solution pickle carries no metadata (a very old run); "
+              "re-solve it first.", file=sys.stderr)
+        return 2
+    if metadata.get("source_kind") == "gerber":
+        print("Impedance analysis needs component data, which a Gerber "
+              "import doesn't carry.", file=sys.stderr)
+        return 2
+    project = ProjectFile.load(args.project) if args.project else ProjectFile()
+    prj = metadata.get("prjpcb_path")
+    if not prj or not Path(prj).exists():
+        print(f"The design this solve was made from isn't at {prj!r}.",
+              file=sys.stderr)
+        return 2
+    pcb = Path(metadata["pcbdoc_path"]) if metadata.get("pcbdoc_path") else None
+    _app = QApplication.instance() or QApplication([])
+    no_bridge = set(project.no_auto_bridge or ()) or None
+    loaded = load_design_info(Path(prj), pcb, no_bridge, project.variant)
+    ac = HeadlessAc(solution, metadata, loaded, project)
+    rails = ac.rails()
+    if not args.rail or args.rail not in rails:
+        if args.rail:
+            print(f"No rail {args.rail!r}.", file=sys.stderr)
+        print("Rails: " + (", ".join(rails) or "none"))
+        return 0 if not args.rail else 2
+    try:
+        result = ac.analyse_rail(args.rail, args.level, args.case)
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    if not result.curves:
+        print(f"{args.rail}: nothing to export (no probes).", file=sys.stderr)
+        return 1
+    n = len(result.curves)
+    ext = f".s{n}p"
+    output = args.output or Path(
+        f"{re.sub(r'[^A-Za-z0-9_.+-]', '_', args.rail)}-impedance{ext}")
+    if output.suffix.lower() != ext:
+        # Touchstone v1 readers take the port count from the extension.
+        print(f"  note: {n} port(s), so the file is written as {ext}")
+        output = output.with_suffix(ext)
+    ts, ports = write_export(result, output)
+    print(f"{args.rail} ({result.level}, {result.case_name}): {n} port(s) "
+          f"- {', '.join(cv.probe.name or cv.probe.label for cv in result.curves)}")
+    print(f"Wrote {ts} and {ports}")
+    for note in result.notes:
+        print(f"  note: {note}")
+    return 0
+
+
 _DISPATCH = {
     "extract": do_extract,
     "geometry": do_geometry,
@@ -2117,6 +2211,7 @@ _DISPATCH = {
     "gerber-gui": do_gerber_gui,
     "paraview": do_paraview,
     "report": do_report,
+    "export-z": do_export_z,
 }
 
 

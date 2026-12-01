@@ -251,6 +251,7 @@ from fypa.altium.extract import (
     Pt2D,
     RawPad,
     RawSchSheetSymbol,
+    register_project_load_hook,
 )
 from fypa.altium_geometry import _pad_polygon
 from fypa.worst_case import NO_DROPOUT_TOPOLOGIES
@@ -2150,6 +2151,9 @@ def clear_annotation_caches() -> None:
     _net_indices_cache.clear()
     _pads_by_comp_cache.clear()
     _warned_sheet_compiles.clear()
+
+
+register_project_load_hook(clear_annotation_caches)
 
 
 def _instance_resolver(proj: ExtractedProject) -> InstanceLocalNetResolver:

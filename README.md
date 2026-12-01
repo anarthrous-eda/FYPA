@@ -220,8 +220,18 @@ python FYPA.py solve       YourBoard.PrjPcb out.pkl   # solve + pickle
 python FYPA.py show        out.pkl                    # open viewer on a saved pickle
 python FYPA.py paraview    out.pkl out_dir\           # export to ParaView VTK (writes into a folder)
 python FYPA.py report      out.pkl report.pdf         # design report (.html or .pdf); --fail-on fail for CI
+python FYPA.py export-z    out.pkl --rail +3V3        # rail impedance between its probes: Touchstone Z + port map
 python FYPA.py gerber-gui  path\to\gerber_folder      # import a board from Gerber + Excellon files
 ```
+
+`export-z` runs the Impedance tab's analysis without the window and writes
+what its Export > Touchstone writes: the impedance matrix between the rail's
+probes (`.sNp`, Z parameters in ohms, ports named `! Port[n] = <probe>`) and
+`<file>.ports.json`, which gives each port's part, pins and position so
+another tool can map ports to parts. It uses the AC setup saved beside the
+design (or `--project X.fypa`); `--level quasi|plane` gives the plane-pair
+model with position-dependent transfer impedance, `--case` a saved what-if.
+Omit `--rail` to list the rails.
 
 A lone Altium `.PcbDoc` is accepted in place of the `.PrjPcb` when you
 don't have the project (board only: no schematic `PDN_*` parameters or

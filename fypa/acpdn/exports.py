@@ -49,8 +49,10 @@ def touchstone_z(result) -> tuple[str, str]:
             zmat[:, k, k] = cv.z
     lines = ["! FYPA PDN impedance - rail " + result.rail,
              "! level: " + result.level + ", case: " + result.case_name]
+    # The ``! Port[n] = name`` form is the one other tools read port names
+    # from (Keysight, Ansys, scikit-rf); TYSA maps ports to parts with it.
     for k, cv in enumerate(probes):
-        lines.append(f"! port {k + 1}: {cv.probe.name or cv.probe.label}")
+        lines.append(f"! Port[{k + 1}] = {cv.probe.name or cv.probe.label}")
     lines.append("# Hz Z RI R 1")
     for i, f in enumerate(result.freqs_hz):
         vals = []

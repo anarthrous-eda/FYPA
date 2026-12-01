@@ -660,6 +660,43 @@ def test_v9_dielectric_gaps_missing_dk_yields_none():
     assert _v9_dielectric_gaps(pcb)["top layer"] == (None, None)
 
 
+def test_v9_bottom_solder_mask_is_not_a_gap():
+    """The plies under the bottom copper are its solder mask and overlay,
+    not a dielectric between conductors: no Dk/Df for the bottom layer."""
+    pcb = SimpleNamespace(board=SimpleNamespace(v9_stack=[
+        _v9("Top Solder", 0, h=0.4, dk=3.5),
+        _v9("Top Layer", 1, cu=1.4),
+        _v9("Dielectric 1", 2, h=10.0, dk=4.2, df=0.02),
+        _v9("Bottom Layer", 3, cu=1.4),
+        _v9("Bottom Solder", 4, h=0.4, dk=3.5),
+    ]))
+    gaps = _v9_dielectric_gaps(pcb)
+    assert gaps["top layer"] == (pytest.approx(4.2), pytest.approx(0.02))
+    assert gaps["bottom layer"] == (None, None)
+
+
+def test_bottom_copper_gap_is_zeroed():
+    """Altium stores the bottom solder mask (or a default) as the "dielectric
+    below" the last copper layer; the extract reports no gap there."""
+    from fypa.altium.extract import _zero_gap_below_bottom
+
+    def _layer(lid, name, diel, nxt):
+        return RawStackupLayer(
+            layer_id=lid, name=name, copper_thickness_mm=0.035,
+            dielectric_thickness_mm=diel, next_layer_id=nxt, is_plane=False,
+            plane_net_name=None, mech_enabled=True, dielectric_dk=3.5)
+    rows = [_layer(1, "Top Layer", 0.07, 32), _layer(32, "Bottom Layer", 0.0102, 0),
+            _layer(2, "Mid-Layer 1", 0.32, 0)]           # disabled row
+    out = {r.layer_id: r for r in _zero_gap_below_bottom(rows)}
+    assert out[1].dielectric_thickness_mm == 0.07 and out[1].dielectric_dk == 3.5
+    assert out[32].dielectric_thickness_mm == 0.0
+    assert out[32].dielectric_dk is None and out[32].dielectric_df is None
+    assert out[2].dielectric_thickness_mm == 0.32         # not in the chain
+    # A broken chain (dangling next id) is left as read.
+    broken = [_layer(1, "Top Layer", 0.07, 5), _layer(32, "Bottom Layer", 0.01, 0)]
+    assert _zero_gap_below_bottom(broken) == broken
+
+
 def test_v9_dielectric_gaps_no_stack():
     pcb = SimpleNamespace(board=SimpleNamespace(v9_stack=[]))
     assert _v9_dielectric_gaps(pcb) == {}
