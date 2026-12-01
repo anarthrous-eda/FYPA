@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import types
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -16,7 +17,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from fypa.acpdn.exports import touchstone_z  # noqa: E402
+from fypa.acpdn.exports import touchstone_z, write_touchstone_z  # noqa: E402
 from fypa.project_file import ProjectFile  # noqa: E402
 from tests.test_acpdn_viewer import _board, _directives  # noqa: E402
 
@@ -49,10 +50,10 @@ def test_rails_come_from_the_directives(ac):
 
 
 def test_lumped_export_has_the_shared_node_as_transfer(ac, tmp_path):
-    from fypa.viewer.headless_ac import write_export
     res = ac.analyse_rail("+3V3", "lumped")
     assert [cv.probe.name for cv in res.curves] == ["U5", "U9"]
-    ts, ports = write_export(res, tmp_path / "rail.s2p")
+    ts, ports = write_touchstone_z(res, tmp_path / "rail.txt")
+    assert ts.name == "rail.s2p" and ports.name == "rail.ports.json"  # extension set
     names, z = _read_z(ts.read_text(encoding="utf-8"), 2)
     assert names == ["U5", "U9"]
     # One node: the transfer impedance is the rail's own, not zero.
@@ -90,3 +91,42 @@ def test_export_z_is_a_cli_command():
     args = _build_parser().parse_args(
         ["export-z", "s.pkl", "out.s2p", "--rail", "+3V3", "--level", "quasi"])
     assert args.rail == "+3V3" and args.level == "quasi" and args.case is None
+    assert args.source.name == "s.pkl"
+
+
+def test_export_z_finds_the_solve(tmp_path, monkeypatch):
+    """A design finds its last solve in FYPA's cache (what the viewer
+    writes); a .fypa its own solve; a pickle is taken as given."""
+    import fypa.cli as cli
+    from fypa.project_file import ProjectFile
+
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    keys = []
+
+    def fake_cache(prj, pcb=None):
+        keys.append((Path(prj).name, Path(pcb).name if pcb else None))
+        return cache / "solve.pkl"
+
+    monkeypatch.setattr(cli, "_solve_cache_path", fake_cache)
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text("", encoding="utf-8")
+    (tmp_path / "board.kicad_pro").write_text("", encoding="utf-8")
+    with pytest.raises(FileNotFoundError, match="No solve of board.kicad_pcb"):
+        cli._export_z_solution(board, None)
+    (cache / "solve.pkl").write_bytes(b"")
+    assert cli._export_z_solution(board, None) == (cache / "solve.pkl", None)
+    # A .kicad_pro means its board, as everywhere else in FYPA.
+    assert cli._export_z_solution(tmp_path / "board.kicad_pro", None)[0] == cache / "solve.pkl"
+    assert keys[-1] == ("board.kicad_pcb", "board.kicad_pcb")
+    pkl = tmp_path / "given.pkl"
+    pkl.write_bytes(b"")
+    assert cli._export_z_solution(pkl, None) == (pkl, None)
+    proj = ProjectFile()
+    proj.solve_pickle = str(pkl)
+    fp = tmp_path / "board.fypa"
+    proj.save(fp)
+    sol, loaded = cli._export_z_solution(fp, None)
+    assert sol == pkl and loaded is not None
+    with pytest.raises(FileNotFoundError, match="Not found"):
+        cli._export_z_solution(tmp_path / "missing.PrjPcb", None)

@@ -280,6 +280,23 @@ def test_exports_from_a_run(viewer):
     assert exports.curves_csv(res).count("\n") == res.freqs_hz.size + 1
 
 
+def test_touchstone_export_writes_the_port_map(viewer, tmp_path, monkeypatch):
+    """Export > Touchstone writes the .ports.json beside the .sNp, so the
+    file can be used by another tool with no port setup."""
+    import json
+
+    import fypa.viewer.tabs.impedance_views as iv
+    _run(viewer, "quasi")
+    target = tmp_path / "rail.s2p"
+    monkeypatch.setattr(iv.QFileDialog, "getSaveFileName",
+                        staticmethod(lambda *a, **k: (str(target), "")))
+    viewer._imp_export("touchstone")
+    assert target.is_file()
+    doc = json.loads((tmp_path / "rail.ports.json").read_text(encoding="utf-8"))
+    assert [p["designator"] for p in doc["ports"]] == ["U5", "U9"]
+    assert "! Port[1] = U5" in target.read_text(encoding="utf-8")
+
+
 def test_product_mode_hides_the_ac_tabs(viewer, monkeypatch):
     from fypa.viewer import product_mode as pm
     monkeypatch.setattr(pm, "store_mode", lambda m: None)

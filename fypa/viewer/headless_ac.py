@@ -12,9 +12,7 @@ creates one with ``QT_QPA_PLATFORM=offscreen``.
 """
 from __future__ import annotations
 
-import json
 import logging
-from pathlib import Path
 
 from PySide6.QtWidgets import QMainWindow, QTabWidget
 
@@ -79,41 +77,3 @@ class HeadlessAc(PdnViewer):
         rail_ac.level = level
         inputs = self._imp_inputs_builder(rail, case)()
         return analyse(inputs, rail_ac, case, self._ac_cavity_cache())
-
-
-def port_map(result) -> dict:
-    """What each Touchstone port is: the probe's name, the part it sits on
-    and its pins, so another tool (TYSA's supply-noise path) can map ports
-    to parts."""
-    ports = []
-    for k, cv in enumerate(result.curves):
-        p = cv.probe
-        ports.append({
-            "port": k + 1,
-            "name": p.name or p.label or f"port{k + 1}",
-            "designator": p.label,
-            "kind": p.kind,
-            "terminal": p.terminal,
-            "pins": list(p.pins),
-            "x_mm": p.x_mm,
-            "y_mm": p.y_mm,
-            "package_l_h": p.package_l_h,
-            "package_c_f": p.package_c_f,
-        })
-    return {"rail": result.rail, "level": result.level,
-            "case": result.case_name, "parameter": "Z", "unit": "ohm",
-            "ports": ports}
-
-
-def write_export(result, output: Path) -> tuple[Path, Path]:
-    """Write ``output`` (Touchstone Z) and ``<output stem>.ports.json``
-    beside it. Returns both paths."""
-    from fypa.acpdn.exports import touchstone_z
-
-    text, _ext = touchstone_z(result)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(text, encoding="utf-8")
-    sidecar = output.with_suffix(".ports.json")
-    sidecar.write_text(json.dumps(port_map(result), indent=2) + "\n",
-                       encoding="utf-8")
-    return output, sidecar

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import math
+from pathlib import Path
 
 import numpy as np
 
@@ -71,6 +72,53 @@ def touchstone_z(result) -> tuple[str, str]:
                     head = f"{f:.9e} " if (row == 0 and j == 0) else "  "
                     lines.append(head + " ".join(chunk[j:j + 4]))
     return "\n".join(lines) + "\n", f".s{n}p"
+
+
+def port_map(result) -> dict:
+    """What each Touchstone port of :func:`touchstone_z` is: the probe's
+    name, the part it sits on and its pins, so another tool (TYSA's
+    supply-noise path) can map ports to parts."""
+    ports = []
+    for k, cv in enumerate(result.curves):
+        p = cv.probe
+        ports.append({
+            "port": k + 1,
+            "name": p.name or p.label or f"port{k + 1}",
+            "designator": p.label,
+            "kind": p.kind,
+            "terminal": p.terminal,
+            "pins": list(p.pins),
+            "x_mm": p.x_mm,
+            "y_mm": p.y_mm,
+            "package_l_h": p.package_l_h,
+            "package_c_f": p.package_c_f,
+        })
+    return {"rail": result.rail, "level": result.level,
+            "case": result.case_name, "parameter": "Z", "unit": "ohm",
+            "ports": ports}
+
+
+def ports_json_path(touchstone_path) -> Path:
+    """``rail.s4p`` -> ``rail.ports.json``, beside it."""
+    return Path(touchstone_path).with_suffix(".ports.json")
+
+
+def write_touchstone_z(result, path) -> tuple[Path, Path]:
+    """Write :func:`touchstone_z` and :func:`port_map` beside it. The
+    extension is set to the port count (``.sNp``), which Touchstone v1
+    readers rely on. Returns the two paths written."""
+    import json
+
+    text, ext = touchstone_z(result)
+    path = Path(path)
+    if path.suffix.lower() != ext:
+        path = path.with_suffix(ext)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    ports = ports_json_path(path)
+    ports.write_text(json.dumps(port_map(result), indent=2) + "\n",
+                     encoding="utf-8")
+    return path, ports
 
 
 def bom_change(case, caps_by_designator: dict, groups: dict | None = None,

@@ -13,7 +13,8 @@ CLI entry point. Subcommands:
   paraview      Export a pickled solution to ParaView VTK.
   report        Write a design report (HTML or PDF) for a pickled solution.
   export-z      Write a rail's PDN impedance matrix (Touchstone Z) and its
-                port map for a pickled solution, as the Impedance tab does.
+                port map, as the Impedance tab's export does, for a design's
+                last solve (or a .fypa project, or a solution pickle).
 """
 from __future__ import annotations
 
@@ -285,9 +286,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Write a rail's PDN impedance between its probes as Touchstone "
              "Z parameters, plus <output>.ports.json naming each port - the "
              "Impedance tab's export, from the command line.")
-    sp.add_argument("solution", type=Path,
-                    help="Solution pickle (from `solve`, or the viewer's "
-                         "solve cache).")
+    sp.add_argument("source", type=Path,
+                    help="The design (.PrjPcb, .PcbDoc, .kicad_pcb or "
+                         ".kicad_pro: its last solve in FYPA's cache is "
+                         "used), a .fypa project, or a solution pickle "
+                         "(from `solve`).")
     sp.add_argument("output", type=Path, nargs="?", default=None,
                     help="Touchstone file to write (.sNp). Default: "
                          "<rail>-impedance.sNp in the current folder.")
@@ -303,8 +306,9 @@ def _build_parser() -> argparse.ArgumentParser:
                          "Default: as designed.")
     sp.add_argument("--project", type=Path, default=None,
                     help="A .fypa project to take the AC setup and capacitor "
-                         "overrides from. Default: the setup saved beside "
-                         "the design.")
+                         "overrides from. Default: the .fypa given as the "
+                         "source, else the setup saved beside the design.")
+    _add_pcbdoc_arg(sp)
 
     sp = sub.add_parser(
         "gerber-gui",
@@ -2138,6 +2142,40 @@ def do_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _export_z_solution(source: Path, pcbdoc: str | None):
+    """``(solution pickle, .fypa project or None)`` for ``export-z``'s
+    source: a pickle as given; a ``.fypa`` project's solve; or a design's
+    last solve in FYPA's cache (the one the viewer writes and reuses)."""
+    from fypa.project_file import ProjectFile
+
+    if not source.exists():
+        raise FileNotFoundError(f"Not found: {source}")
+    suffix = source.suffix.lower()
+    if suffix == ".pkl":
+        return source, None
+    if suffix == ".fypa":
+        proj = ProjectFile.load(source)
+        if proj.solve_pickle and Path(proj.solve_pickle).exists():
+            return Path(proj.solve_pickle), proj
+        if proj.prjpcb_path:
+            cand = _solve_cache_path(
+                Path(proj.prjpcb_path),
+                Path(proj.pcbdoc_path) if proj.pcbdoc_path else None)
+            if cand.exists():
+                return cand, proj
+        raise FileNotFoundError(
+            f"{source.name} points to no solve that is still on disk - "
+            "open it in FYPA and solve, then export again.")
+    if suffix == ".kicad_pro":
+        source = source.with_suffix(".kicad_pcb")
+    cand = _solve_cache_path(source, _resolve_pcbdoc(source, pcbdoc))
+    if not cand.exists():
+        raise FileNotFoundError(
+            f"No solve of {source.name} in FYPA's cache - solve it in FYPA "
+            "(or `FYPA.py gui`) first, or pass a solution pickle.")
+    return cand, None
+
+
 def do_export_z(args: argparse.Namespace) -> int:
     """Run the Impedance tab's AC analysis for one rail with no window and
     write its impedance matrix and port map."""
@@ -2146,10 +2184,16 @@ def do_export_z(args: argparse.Namespace) -> int:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
 
+    from fypa.acpdn.exports import write_touchstone_z
     from fypa.project_file import ProjectFile
-    from fypa.viewer.headless_ac import HeadlessAc, write_export
+    from fypa.viewer.headless_ac import HeadlessAc
 
-    solution, metadata = _load_solution_pickle(args.solution, lean_ify=True)
+    try:
+        sol_path, fypa_project = _export_z_solution(args.source, args.pcbdoc)
+    except (FileNotFoundError, ValueError, RuntimeError) as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    solution, metadata = _load_solution_pickle(sol_path, lean_ify=True)
     if metadata is None:
         print("This solution pickle carries no metadata (a very old run); "
               "re-solve it first.", file=sys.stderr)
@@ -2158,7 +2202,10 @@ def do_export_z(args: argparse.Namespace) -> int:
         print("Impedance analysis needs component data, which a Gerber "
               "import doesn't carry.", file=sys.stderr)
         return 2
-    project = ProjectFile.load(args.project) if args.project else ProjectFile()
+    if args.project:
+        project = ProjectFile.load(args.project)
+    else:
+        project = fypa_project or ProjectFile()
     prj = metadata.get("prjpcb_path")
     if not prj or not Path(prj).exists():
         print(f"The design this solve was made from isn't at {prj!r}.",
@@ -2190,8 +2237,7 @@ def do_export_z(args: argparse.Namespace) -> int:
     if output.suffix.lower() != ext:
         # Touchstone v1 readers take the port count from the extension.
         print(f"  note: {n} port(s), so the file is written as {ext}")
-        output = output.with_suffix(ext)
-    ts, ports = write_export(result, output)
+    ts, ports = write_touchstone_z(result, output)
     print(f"{args.rail} ({result.level}, {result.case_name}): {n} port(s) "
           f"- {', '.join(cv.probe.name or cv.probe.label for cv in result.curves)}")
     print(f"Wrote {ts} and {ports}")
