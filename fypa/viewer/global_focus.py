@@ -102,7 +102,7 @@ def _terminal_nets(term: dict | None) -> set[str]:
         return set()
     nets = {p.get("net") for p in term.get("pins", []) or [] if p.get("net")}
     rn = term.get("requested_net")
-    if rn:
+    if rn and not term.get("resolved_via_local"):  # REPEAT local label: per room
         nets.add(rn)
     return nets
 
