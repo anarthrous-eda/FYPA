@@ -726,7 +726,7 @@ def select_reference_cavity(
 def _terminal_nets(term: dict) -> set[str]:
     nets = {p.get("net") for p in term.get("pins", []) if p.get("net")}
     req = term.get("requested_net")
-    if req:
+    if req and not term.get("resolved_via_local"):  # REPEAT local label: per room
         nets.add(req)
     return nets
 

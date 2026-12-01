@@ -81,7 +81,10 @@ def compute_rail_groups(
             req = t.get("requested_net")
             for n in nets:
                 find(n)  # ensure presence in union-find
-            if req:
+            # A REPEAT local label (P_IN on every room) is not one net: alias it
+            # only when it canonicalises onto this terminal's own copper.
+            if req and (not t.get("resolved_via_local")
+                        or _canonical(req) in nets):
                 find(req)
                 for n in nets:
                     union(req, n)
@@ -281,7 +284,7 @@ def _rail_tree_adjacency(
             nets = {p.get("net") for p in t.get("pins", []) if p.get("net")}
             req = t.get("requested_net")
             _note_aliases(*(nets or set()), req or "")
-            if req:
+            if req and not t.get("resolved_via_local"):
                 for n in nets:
                     _add_undirected_edge(adj, req, n)
         for a, b in resistor_bridge_pairs(d):
