@@ -10,9 +10,14 @@ never need to import from this file.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+import os
 
-import numpy as np
+# As fypa/__init__.py: four OpenBLAS threads, set before numpy is imported.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "4")
+
+from dataclasses import dataclass  # noqa: E402
+
+import numpy as np  # noqa: E402
 import pytest
 import shapely
 from shapely.geometry import MultiPolygon, Point
