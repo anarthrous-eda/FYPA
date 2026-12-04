@@ -7,10 +7,10 @@ Two icons are produced:
   2026 the PA tile (style D3), which ``tools/build_app_icon.py`` also builds
   with Qt, without Inkscape. The fang logo is ``assets/fypa.svg``.
   Used by PyInstaller as the .exe icon, and by ``_force_native_window_icon``
-  as ``ICON_BIG`` (the bitmap Windows downscales for the taskbar slot).
+  as both ``ICON_BIG`` (taskbar) and ``ICON_SMALL`` (title bar).
 * ``assets/icon_titlebar.svg`` → ``assets/icon_titlebar.ico`` - the
-  text-only "FYPA" wordmark. Used as ``ICON_SMALL`` so the title bar
-  shows the wordmark while the taskbar keeps the fang logo.
+  text-only "FYPA" wordmark. No longer used by the app since 4 Dec 2026
+  (the title bar shows the PA tile too); still built for reference.
 
 One launcher PNG is also produced:
 

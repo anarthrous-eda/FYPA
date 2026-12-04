@@ -111,7 +111,7 @@ exe = EXE(
     # GUI launcher - no terminal window. CLI subcommands still run but their
     # stdout/stderr is discarded; rely on the file logger for diagnostics.
     console=False,
-    icon=os.path.join(_REPO_ROOT, 'assets', 'icon_titlebar.ico'),
+    icon=os.path.join(_REPO_ROOT, 'assets', 'icon.ico'),
 )
 
 coll = COLLECT(

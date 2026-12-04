@@ -36,10 +36,10 @@ _ICON_PATH_ICO: Path = _ICON_DIR / "icon.ico"
 _ICON_PATH_SVG: Path = _ICON_DIR / "icon.svg"
 
 
-# Title-bar variant - text-only "FYPA" wordmark. Used as ICON_SMALL so the
-# title bar shows the wordmark while the taskbar (ICON_BIG) shows the app
-# icon (the PA tile). Optional: if missing we fall back to icon.ico for both.
-_ICON_PATH_ICO_TITLE: Path = _ICON_DIR / "icon_titlebar.ico"
+# Title-bar icon (ICON_SMALL, and the Qt-side icon every dialog inherits).
+# Since 4 Dec 2026 this is the same PA tile as the taskbar, as in FYTA and
+# FYSA; the old text-only wordmark (icon_titlebar.ico) read as dots at 16 px.
+_ICON_PATH_ICO_TITLE: Path = _ICON_PATH_ICO
 
 
 # Cache the multi-resolution QIcon once we've built it.
@@ -52,19 +52,17 @@ def _load_app_icon() -> QIcon | None:
     """Return a multi-resolution :class:`QIcon` for use in
     ``QApplication.setWindowIcon`` / ``QMainWindow.setWindowIcon``.
 
-    Prefers ``assets/icon_titlebar.ico`` (text-only "FYPA" wordmark) so
-    that QDialog / QMessageBox popups - which aren't routed through
-    :func:`_force_native_window_icon` - inherit the wordmark in their
-    title bar instead of the fang logo. Falls back to ``icon.ico`` if
-    the title-bar variant is missing, then to rendering ``icon.svg``
-    directly when running an unbuilt working tree.
+    Loads ``assets/icon.ico`` (the PA tile), so the main window and the
+    QDialog / QMessageBox popups - which aren't routed through
+    :func:`_force_native_window_icon` - all show the PA tile. Falls back
+    to rendering ``icon.svg`` directly when the .ico is missing.
     """
     global _ICON_CACHE
     if _ICON_CACHE is not None:
         return _ICON_CACHE
-    # Preferred: text-only wordmark - covers all dialogs and the main
+    # Preferred: the pre-built .ico - covers all dialogs and the main
     # window's Qt-side icon. Main windows additionally call
-    # _force_native_window_icon to set ICON_BIG to the full fang logo.
+    # _force_native_window_icon to push it through WM_SETICON.
     for candidate in (_ICON_PATH_ICO_TITLE, _ICON_PATH_ICO):
         if candidate.is_file():
             icon = QIcon(str(candidate))
@@ -475,9 +473,8 @@ def _force_native_window_icon(window) -> None:
 
         hwnd = int(window.winId())
         ico_big = str(_ICON_PATH_ICO)
-        # ICON_SMALL drives the title bar bitmap; use the text-only
-        # wordmark when available so the title bar reads "FYPA" while
-        # the taskbar (ICON_BIG) still gets the fang logo.
+        # ICON_SMALL drives the title bar bitmap; ICON_BIG the taskbar.
+        # Both are the PA tile.
         ico_small = (str(_ICON_PATH_ICO_TITLE)
                      if _ICON_PATH_ICO_TITLE.is_file() else ico_big)
         hicon_big = user32.LoadImageW(

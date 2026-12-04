@@ -5,8 +5,9 @@ with Qt, for machines without Inkscape.
 
 ``assets/icon.svg`` is the PA tile (style D3, chosen on 4 Dec 2026): it uses no
 clip paths, so Qt's SVG renderer draws it exactly, unlike the fang logo that
-``tools/build_icon_ico.py`` renders with Inkscape. That tool still builds the
-title-bar wordmark (``icon_titlebar.ico``) and the launcher PNGs. Each size is
+``tools/build_icon_ico.py`` renders with Inkscape. The app uses this one .ico
+for the taskbar, the title bar, dialogs and the .exe. ``build_icon_ico.py``
+still builds the launcher PNGs. Each size is
 drawn at that size, not scaled down from a large one, so small icons stay crisp.
 """
 from __future__ import annotations
