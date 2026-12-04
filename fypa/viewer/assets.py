@@ -37,8 +37,8 @@ _ICON_PATH_SVG: Path = _ICON_DIR / "icon.svg"
 
 
 # Title-bar variant - text-only "FYPA" wordmark. Used as ICON_SMALL so the
-# title bar shows the wordmark while the taskbar (ICON_BIG) keeps the
-# full fang logo. Optional: if missing we fall back to icon.ico for both.
+# title bar shows the wordmark while the taskbar (ICON_BIG) shows the app
+# icon (the PA tile). Optional: if missing we fall back to icon.ico for both.
 _ICON_PATH_ICO_TITLE: Path = _ICON_DIR / "icon_titlebar.ico"
 
 

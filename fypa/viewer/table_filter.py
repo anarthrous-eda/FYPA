@@ -2,8 +2,10 @@
 
 A :class:`TableColumnFilter` swaps the table's horizontal header for a
 :class:`FilterHeaderView`, which draws a small funnel button at the right of
-every filterable section. Clicking the section's label still sorts, exactly as
-before; clicking the funnel (or right-clicking anywhere on the header) opens a
+every filterable section, and the sort arrow (when that column is sorted) just
+left of it. Both have a strip of their own, reserved whether the arrow shows or
+not, so the label never runs under them and sorting never resizes a column.
+Clicking the section's label still sorts, exactly as before; clicking the funnel (or right-clicking anywhere on the header) opens a
 popup with:
 
 * sort ascending / descending,
@@ -28,7 +30,7 @@ import re
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen, QPolygonF
+from PySide6.QtGui import QColor, QFontMetrics, QGuiApplication, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -38,6 +40,8 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QStyle,
+    QStyleOptionHeader,
     QTableWidget,
     QVBoxLayout,
 )
@@ -50,6 +54,11 @@ from fypa.viewer.theme import _T
 # funnel button. Added to the section's size hint so resizeColumnsToContents
 # leaves room for it rather than drawing it over the label.
 _BUTTON_W = 16
+
+# Width of the strip just left of the funnel that holds the sort arrow. It is
+# reserved on every filterable section, sorted or not, so the column is the
+# same width either way (the style's own arrow sat on top of the funnel).
+_SORT_W = 12
 
 # Label shown in the checklist for an empty / "-" cell.
 BLANK_LABEL = "(Blanks)"
@@ -106,25 +115,89 @@ class FilterHeaderView(QHeaderView):
         return QRect(section.right() - _BUTTON_W + 1, section.top(),
                      _BUTTON_W, section.height())
 
+    def _header_font(self, logical: int):
+        model = self.model()
+        return (model.headerData(logical, self.orientation(), Qt.FontRole)
+                if model is not None else None)
+
     def sectionSizeFromContents(self, logical: int) -> QSize:
-        size = super().sectionSizeFromContents(logical)
-        if logical not in self._skip:
-            size.setWidth(size.width() + _BUTTON_W)
+        if logical in self._skip:
+            return super().sectionSizeFromContents(logical)
+        # QHeaderView would add room for its own sort arrow while the
+        # indicator is shown (an amount that varies with the style sheet);
+        # measure the section without one and reserve our own arrow strip
+        # always, so showing the arrow never resizes the column.
+        opt = QStyleOptionHeader()
+        self.initStyleOption(opt)
+        self.initStyleOptionForIndex(opt, logical)
+        opt.sortIndicator = QStyleOptionHeader.SortIndicator.None_
+        font = self._header_font(logical)
+        if font is not None:
+            opt.fontMetrics = QFontMetrics(font)
+        size = self.style().sizeFromContents(
+            QStyle.ContentsType.CT_HeaderSection, opt, QSize(), self)
+        size.setWidth(size.width() + _SORT_W + _BUTTON_W)
         return size
+
+    def _paint_base(self, painter: QPainter, rect: QRect, logical: int) -> None:
+        """The section and its label, as QHeaderView would, but with the
+        label kept clear of the arrow and funnel strips and no style arrow."""
+        opt = QStyleOptionHeader()
+        self.initStyleOption(opt)
+        self.initStyleOptionForIndex(opt, logical)
+        opt.rect = rect
+        opt.sortIndicator = QStyleOptionHeader.SortIndicator.None_
+        font = self._header_font(logical)
+        if font is not None:
+            painter.setFont(font)
+            opt.fontMetrics = painter.fontMetrics()
+        style = self.style()
+        painter.setClipRect(rect)
+        style.drawControl(QStyle.ControlElement.CE_HeaderSection, opt, painter, self)
+        label_opt = QStyleOptionHeader(opt)
+        label_opt.rect = rect.adjusted(0, 0, -(_SORT_W + _BUTTON_W), 0)
+        label_rect = style.subElementRect(QStyle.SubElement.SE_HeaderLabel,
+                                          label_opt, self)
+        if label_rect.isValid():
+            label_opt.rect = label_rect
+            if self.textElideMode() != Qt.ElideNone:
+                label_opt.text = opt.fontMetrics.elidedText(
+                    opt.text, self.textElideMode(), label_rect.width(),
+                    Qt.TextShowMnemonic)
+            style.drawControl(QStyle.ControlElement.CE_HeaderLabel, label_opt,
+                              painter, self)
 
     def paintSection(self, painter: QPainter, rect: QRect, logical: int) -> None:
         painter.save()
-        super().paintSection(painter, rect, logical)
-        painter.restore()
         if logical in self._skip or not rect.isValid():
+            super().paintSection(painter, rect, logical)
+            painter.restore()
             return
+        self._paint_base(painter, rect, logical)
+        painter.restore()
         btn = self._button_rect(rect)
+        t = _T()
+        if (self.isSortIndicatorShown()
+                and self.sortIndicatorSection() == logical):
+            # Up for ascending (smallest at the top), as Excel draws it.
+            ax, ay = btn.left() - _SORT_W // 2, btn.center().y()
+            if self.sortIndicatorOrder() == Qt.AscendingOrder:
+                arrow = [QPointF(ax - 3.5, ay + 2), QPointF(ax + 3.5, ay + 2),
+                         QPointF(ax, ay - 2)]
+            else:
+                arrow = [QPointF(ax - 3.5, ay - 2), QPointF(ax + 3.5, ay - 2),
+                         QPointF(ax, ay + 2)]
+            painter.save()
+            painter.setRenderHint(QPainter.Antialiasing, True)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(t["fg"]))
+            painter.drawPolygon(QPolygonF(arrow))
+            painter.restore()
         cx, cy = btn.center().x() - 1, btn.center().y()
         # Funnel: a triangle over a short stem, ~8 px wide.
         poly = QPolygonF([QPointF(cx - 4, cy - 4), QPointF(cx + 4, cy - 4),
                           QPointF(cx + 1, cy), QPointF(cx + 1, cy + 4),
                           QPointF(cx - 1, cy + 4), QPointF(cx - 1, cy)])
-        t = _T()
         active = logical in self._active
         color = QColor(t["accent"] if active else t["fg_muted"])
         painter.save()

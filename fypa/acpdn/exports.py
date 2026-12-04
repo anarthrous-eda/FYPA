@@ -51,7 +51,7 @@ def touchstone_z(result) -> tuple[str, str]:
     lines = ["! FYPA PDN impedance - rail " + result.rail,
              "! level: " + result.level + ", case: " + result.case_name]
     # The ``! Port[n] = name`` form is the one other tools read port names
-    # from (Keysight, Ansys, scikit-rf); TYSA maps ports to parts with it.
+    # from (Keysight, Ansys, scikit-rf); FYSA maps ports to parts with it.
     for k, cv in enumerate(probes):
         lines.append(f"! Port[{k + 1}] = {cv.probe.name or cv.probe.label}")
     lines.append("# Hz Z RI R 1")
@@ -76,7 +76,7 @@ def touchstone_z(result) -> tuple[str, str]:
 
 def port_map(result) -> dict:
     """What each Touchstone port of :func:`touchstone_z` is: the probe's
-    name, the part it sits on and its pins, so another tool (TYSA's
+    name, the part it sits on and its pins, so another tool (FYSA's
     supply-noise path) can map ports to parts."""
     ports = []
     for k, cv in enumerate(result.curves):

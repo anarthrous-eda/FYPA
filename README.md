@@ -228,7 +228,7 @@ python FYPA.py gerber-gui  path\to\gerber_folder      # import a board from Gerb
 what its Export > Touchstone writes: the impedance matrix between the rail's
 probes (`.sNp`, Z parameters in ohms, ports named `! Port[n] = <probe>`) and
 `<file>.ports.json`, which gives each port's part, pins and position so
-another tool (such as TYSA) can map ports to parts. Give it the design: it
+another tool (such as FYSA) can map ports to parts. Give it the design: it
 uses the design's last solve in FYPA's cache (solve in the viewer first),
 and the AC setup saved beside the design. A `.fypa` project or a solution
 pickle from `solve` works too. `--level quasi|plane` gives the plane-pair

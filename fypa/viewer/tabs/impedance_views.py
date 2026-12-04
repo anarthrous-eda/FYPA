@@ -947,5 +947,5 @@ class _ImpedanceViewsMixin:
             Path(path).write_text(text, encoding="utf-8")
         elif path:
             # The port map beside it (which part each port is on) lets
-            # another tool, such as TYSA, map the ports with no setup.
+            # another tool, such as FYSA, map the ports with no setup.
             exports.write_touchstone_z(res, path)
