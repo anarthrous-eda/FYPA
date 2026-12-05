@@ -108,7 +108,7 @@ def adopt_restored_setup(window, metadata, solution) -> bool:
         f"{describe(by_id[i])} - has an ideal return, but {by_id[i].p_net} "
         "is supplied through copper, so it is not solved: give it "
         + (" or ".join(g) if g else "a ground net")
-        + " as its ground (Board, or Manual setup)"
+        + " as its ground (Board, or the Sources & Sinks tab)"
         for i, g in report.stranded.items() if i in by_id]
     if report.review:
         open_setup_review(window, applied_notes=auto + superseded + stranded)

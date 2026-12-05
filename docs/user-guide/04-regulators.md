@@ -171,7 +171,7 @@ For a regulator whose FB divider taps the rail at the far end, name the
 divider's top resistor (and its pin on the OUT net) as the sense point.
 An editor regulator takes the same setting on the Board
 (Step 6c of [Section 2.3](02-sources-and-sinks-editor.md#23-attaching-a-source-or-sink-to-a-component))
-or in Manual setup.
+or on the [Sources & Sinks tab](05-viewer-tour.md#53-the-sources--sinks-tab).
 
 ### Quiescent current (`PDN_QUIESCENT`)
 

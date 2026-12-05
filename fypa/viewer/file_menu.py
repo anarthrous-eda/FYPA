@@ -177,6 +177,16 @@ class _FileMenuMixin:
             lambda: self._on_menu_open_kicad(clean=True))
         file_menu.addAction(open_kicad_clean)
 
+        open_gerber = QAction("Import &Gerber Files…", self)
+        open_gerber.setShortcut("Ctrl+G")
+        open_gerber.setStatusTip(
+            "Pick a set of Gerber (RS-274X) + Excellon drill files; "
+            "FYPA imports them and opens the editor so you can add "
+            "sources / sinks."
+        )
+        open_gerber.triggered.connect(self._on_menu_import_gerber)
+        file_menu.addAction(open_gerber)
+
         reload_design = QAction("Reload &Design", self)
         reload_design.setShortcut("Ctrl+R")
         reload_design.setStatusTip(
@@ -200,16 +210,6 @@ class _FileMenuMixin:
 
         # "Solve automatically on import" is set in Settings > General options,
         # not the File menu; the import flow reads the persisted pref directly.
-
-        open_gerber = QAction("Import &Gerber Files…", self)
-        open_gerber.setShortcut("Ctrl+G")
-        open_gerber.setStatusTip(
-            "Pick a set of Gerber (RS-274X) + Excellon drill files; "
-            "FYPA imports them and opens the editor so you can add "
-            "sources / sinks."
-        )
-        open_gerber.triggered.connect(self._on_menu_import_gerber)
-        file_menu.addAction(open_gerber)
 
         from fypa.viewer.tomachie_menu import add_load_custom_menu
         add_load_custom_menu(self, file_menu)

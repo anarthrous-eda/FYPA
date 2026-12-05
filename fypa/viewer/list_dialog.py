@@ -1,13 +1,15 @@
 """A notice with a list that can be long: the list scrolls inside a dialog of sensible
 size instead of growing the dialog past the screen (a board can have dozens of
-skipped directives or unannotated bridges)."""
+skipped directives or unannotated bridges). The list reads as plain text - a
+bullet per entry, nothing to select, no box around it - since there is nothing
+to do with an entry but read it."""
 
 from __future__ import annotations
 
 from PySide6.QtCore import QRect, QSize, Qt
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget,
-    QListWidgetItem, QStyle, QVBoxLayout,
+    QAbstractItemView, QApplication, QCheckBox, QDialog, QDialogButtonBox, QFrame,
+    QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QStyle, QVBoxLayout,
 )
 
 MAX_SCREEN_FRACTION = 0.6
@@ -34,9 +36,18 @@ def show_list_notice(parent, title: str, intro: str, items: list[str], outro: st
 
     lst = QListWidget()
     lst.setWordWrap(True)
-    lst.setAlternatingRowColors(True)
+    lst.setSelectionMode(QAbstractItemView.NoSelection)
+    lst.setFocusPolicy(Qt.NoFocus)
+    lst.setFrameShape(QFrame.NoFrame)
+    lst.setStyleSheet(
+        "QListWidget { background: transparent; }"
+        "QListWidget::item, QListWidget::item:hover {"
+        "  background: transparent; padding: 0px; }")
+    lst.viewport().setAutoFillBackground(False)
     for item in items:
-        lst.addItem(QListWidgetItem(item))
+        row = QListWidgetItem(f"•  {item}")
+        row.setFlags(Qt.ItemIsEnabled)          # not selectable
+        lst.addItem(row)
     outer.addWidget(lst, 1)
 
     if outro:

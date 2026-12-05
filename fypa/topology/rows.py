@@ -1013,7 +1013,7 @@ class _Placer:
             net=net, text=text, kind="add", x=x, y=y, width=w, height=TAG_H,
             tooltip=(
                 f"{label}: {n} more part(s) on this rail (ICs, connectors) "
-                "could be a load.\nClick to add a SINK on it in Manual setup."
+                "could be a load.\nClick to add a SINK on it on the Sources & Sinks tab."
             ),
         ))
         self._grow_x(x + w)

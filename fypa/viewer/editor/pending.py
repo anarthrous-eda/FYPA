@@ -231,6 +231,9 @@ class _PendingRailsMixin:
         editor directives) - in that case the editor-directive list is
         simply empty and the solve runs with the new parameters."""
         if not self._resolve_button_enabled():
+            refuse = getattr(self, "_sources_sinks_solve_refusal", None)
+            if refuse is not None and refuse():
+                return
             if not self._has_solveable_directives():
                 QMessageBox.information(
                     self, "Nothing to solve",

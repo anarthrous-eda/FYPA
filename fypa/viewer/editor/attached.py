@@ -556,6 +556,11 @@ class _AttachedPdnMixin:
         if not self._has_design_to_solve():
             return False, ("This result isn't linked to a design, so there "
                            "is nothing to solve it from.")
+        errs = getattr(self, "_sources_sinks_errors", list)()
+        if errs:
+            more = f" (and {len(errs) - 1} more)" if len(errs) > 1 else ""
+            return False, ("Fix the Sources & Sinks rows with errors first: "
+                           f"{errs[0][1]}{more}")
         enabled = bool(self._resolve_button_enabled())
         solveable = self._has_solveable_directives()
         if enabled and not solveable:
@@ -599,6 +604,9 @@ class _AttachedPdnMixin:
         self._project_dirty = True
         self._refresh_solve_stale_overlay()
         self._invalidate_topology()
+        ss = getattr(self, "_invalidate_sources_sinks", None)
+        if ss is not None:
+            ss()
         # Keep the setup saved beside the design (fypa.setup_sidecar).
         from fypa.viewer.setup_restore import schedule_setup_save
         schedule_setup_save(self)
@@ -611,6 +619,9 @@ class _AttachedPdnMixin:
         marks the project dirty itself."""
         self._display_dirty = True
         self._invalidate_topology()
+        ss = getattr(self, "_invalidate_sources_sinks", None)
+        if ss is not None:
+            ss()
         from fypa.viewer.setup_restore import schedule_setup_save
         schedule_setup_save(self)
 

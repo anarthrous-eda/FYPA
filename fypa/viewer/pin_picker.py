@@ -1,4 +1,4 @@
-"""Checkbox pin list shared by Manual setup and the Board editor form."""
+"""Checkbox pin list shared by the Sources & Sinks tab and the Board editor form."""
 
 from __future__ import annotations
 

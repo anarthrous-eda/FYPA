@@ -376,6 +376,10 @@ class _NodesTabMixin:
                 self._populate_vias_table()
             finally:
                 QApplication.restoreOverrideCursor()
+        elif index == getattr(self, "_sources_sinks_tab_index", -1):
+            # Rows from the project; a design not in memory waits for the
+            # tab's own Load button rather than loading on a tab switch.
+            self._sync_sources_sinks()
         elif index == getattr(self, "_fixes_tab_index", -1):
             # Not run on open - the tab shows a Run button until the
             # report has run for this solution (_run_fixes_report).

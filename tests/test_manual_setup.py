@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import pytest
+from PySide6.QtCore import Qt
 
 from fypa.autosetup import manual as M
 from tests.test_autosetup import _board
@@ -500,44 +501,65 @@ def qapp():
     yield app
 
 
-def test_dialog_lists_copper_markers_with_location_and_values_only(qapp) -> None:
-    from fypa.viewer.manual_setup_dialog import ManualSetupDialog
+def _page(directives):
+    from fypa.viewer.sources_sinks_page import (
+        SourcesSinksPage,
+        entries_from_directives,
+        tab_view,
+    )
 
+    view = tab_view(_board(), directives)
+    return SourcesSinksPage(view, entries_from_directives(directives, None, view))
+
+
+def _cells(page, row: int = 0) -> dict[str, str]:
+    t = page.table
+    return {t.horizontalHeaderItem(c).text(): t.item(row, c).text()
+            for c in range(t.columnCount())}
+
+
+def test_page_lists_copper_markers_with_location_and_values_only(qapp) -> None:
     src = _free("SOURCE", "+12V", voltage=12.0)
     load = _free("SINK", "+3V3", current=0.25)
     series = _free("SERIES", "+3V3", resistance=0.01)
-    dlg = ManualSetupDialog(None, view=_board(), editor_directives=[src, load, series],
-                            metadata=None)
-    sup, ld = dlg.supplies, dlg.loads
-    assert [sup.list.item(i).text() for i in range(sup.list.count())] == [
-        "◎ (34.2, 18.7)  Source  +12V · 12 V"]
-    assert ld.list.count() == 1
+    page = _page([src, load, series])
+    sup, ld = page.supplies, page.loads
+    assert sup.table.rowCount() == 1
+    assert _cells(sup) == {"": "◎", "Type": "Source", "Net": "+12V",
+                           "Part": "(34.2, 18.7)", "Voltage": "12 V",
+                           "Issues": ""}
+    assert ld.table.rowCount() == 1
+    assert _cells(ld)["Current"] == "250 mA"
     ed = sup.editor
     assert ed.entry.directive.id == src.id
     assert not ed.net.isEnabled() and not ed.type.isEnabled()
     assert ed.value.isEnabled() and ed.gnd.isEnabled()
     assert ed.location.text() == "Top Layer (34.2, 18.7) mm"
     assert ed.part_row.isHidden() and ed.pins.isHidden() and not ed.location.isHidden()
-    assert not ed.locate_btn.isHidden()
+    assert not ed.locate_btn.isHidden() and ed.locate_btn.text().endswith("Show on Board")
     assert not sup._duplicate_btn.isEnabled() and sup._remove_btn.isEnabled()
-    # A value edit goes to the working copy, not the project's directive.
+    # A value edit goes to the page's copy (the tab writes it into the
+    # project), says so, and shows in the table.
+    edited = []
+    page.edited.connect(lambda: edited.append(True))
     ed.value.setText("11 V")
     ed._on_value()
-    out = {d.id: d for d in dlg.result_directives()}
+    assert edited == [True]
+    out = {d.id: d for d in page.result_directives()}
     assert out[src.id].voltage == 11.0 and src.voltage == 12.0
+    assert _cells(sup)["Voltage"] == "11 V"
     assert set(out) == {src.id, load.id}          # SERIES stays on the Bridges tab
-    # "Apply and show on Board" applies and names the marker.
+    # "Show on Board" names the marker.
+    located = []
+    page.locate.connect(located.append)
     ed.locate_btn.click()
-    from PySide6.QtWidgets import QDialog
-    assert dlg.result() == QDialog.Accepted and dlg.locate_id == src.id
+    assert located == [src.id]
 
 
-def test_dialog_sets_remote_sense_on_a_regulator(qapp) -> None:
-    from fypa.viewer.manual_setup_dialog import ManualSetupDialog
-
+def test_page_sets_remote_sense_on_a_regulator(qapp) -> None:
     reg = _ldo_u2()
-    dlg = ManualSetupDialog(None, view=_board(), editor_directives=[reg], metadata=None)
-    ed = dlg.supplies.editor
+    page = _page([reg])
+    ed = page.supplies.editor
     assert ed.entry.directive.id == reg.id
     (lab, combo, plab, picker), (nlab, ncombo, _nplab, _npicker) = ed._sense_rows
     # Rows show for a component-bound supply; pin lists only once a part is picked.
@@ -553,9 +575,64 @@ def test_dialog_sets_remote_sense_on_a_regulator(qapp) -> None:
     assert not picker.isHidden() and picker.all.isChecked()
     picker.all.setChecked(False)                           # pick by hand
     assert d.sense_pins == ["2"]
-    out = {x.id: x for x in dlg.result_directives()}
+    out = {x.id: x for x in page.result_directives()}
     assert out[reg.id].sense_des == ["U3"] and reg.sense_des is None
     # Back to local sense clears the pins too.
     combo.setCurrentIndex(0)
     ed._on_sense("p")
     assert d.sense_des is None and d.sense_pins is None
+
+
+def test_value_typed_into_the_table_applies(qapp) -> None:
+    load = M.new_load()
+    load.p_net, load.designator = "+1V8", "U3"
+    page = _page([load])
+    ld = page.loads
+    col = ld._value_col()
+    item = ld.table.item(0, col)
+    assert item.flags() & Qt.ItemIsEditable
+    assert not ld.table.item(0, ld._col["Net"]).flags() & Qt.ItemIsEditable
+    edited = []
+    page.edited.connect(lambda: edited.append(True))
+    item.setText("250 mA")                  # what the cell editor commits
+    out = {d.id: d for d in page.result_directives()}
+    assert out[load.id].current == 0.25 and edited
+    assert ld.table.item(0, col).text() == "250 mA"
+    assert ld.editor.value.text() == "250 mA"     # the form follows
+    # Not a value: the old one comes back, nothing changes.
+    ld.table.item(0, col).setText("lots")
+    assert ld.table.item(0, col).text() == "250 mA"
+    assert out[load.id].current == 0.25 and len(edited) == 1
+
+
+def test_schematic_rows_values_are_not_editable_in_the_table(qapp) -> None:
+    from fypa.viewer.sources_sinks_page import SourcesSinksPage
+
+    view = _board()
+    sch = M.Entry(directive=_ldo_u2(), locked=True)
+    page = SourcesSinksPage(view, [sch])
+    sup = page.supplies
+    assert not sup.table.item(0, sup._value_col()).flags() & Qt.ItemIsEditable
+
+
+def test_page_marks_a_row_with_an_error_and_keeps_it(qapp) -> None:
+    page = _page([])
+    page.supplies._add()
+    assert page.supplies.table.rowCount() == 1
+    cells = _cells(page.supplies)
+    assert cells["Issues"].startswith("✖") and "pick a net" in cells["Issues"]
+    assert [i.level for i in page.last_issues] == ["error"]
+    assert len(page.result_directives()) == 1      # kept, not refused
+
+
+def test_columns_widen_for_a_new_rows_text(qapp) -> None:
+    page = _page([])
+    ld = page.loads
+    net_col = ld._col["Net"]
+    before = ld.table.horizontalHeader().sectionSize(net_col)
+    d = M.new_load()
+    d.p_net, d.designator = "+1V8D_O_A_VERY_LONG_RAIL_NAME", "U3"
+    ld.add_entry(M.Entry(directive=d))
+    text_w = ld.table.fontMetrics().horizontalAdvance(d.p_net)
+    after = ld.table.horizontalHeader().sectionSize(net_col)
+    assert after > before and after >= text_w

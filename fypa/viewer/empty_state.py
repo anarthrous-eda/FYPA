@@ -15,6 +15,7 @@ Actions: ``"chooser"``, ``"solve"`` and the route names in
 """
 from __future__ import annotations
 
+import html
 from collections.abc import Callable
 
 from PySide6.QtCore import Qt
@@ -39,7 +40,7 @@ SOLVE_TITLE = "Not solved yet"
 _ROUTE_LINKS = (
     (ROUTE_BOARD, "Place on the board"),
     (ROUTE_AUTO, "Auto setup"),
-    (ROUTE_MANUAL, "Manual setup"),
+    (ROUTE_MANUAL, "Sources & Sinks tables"),
 )
 
 _MAX_WIDTH_PX = 520
@@ -142,7 +143,7 @@ class EmptyStatePanel(QWidget):
                      if has_schematic or r == ROUTE_BOARD]
             links = "Or go straight to: " + " &nbsp;·&nbsp; ".join(
                 f"<a href='{r}' style='color:{accent}; text-decoration:none;'>"
-                f"{label}</a>" for r, label in items)
+                f"{html.escape(label)}</a>" for r, label in items)
         self._links.setText(links)
         self._links.setVisible(bool(links))
 

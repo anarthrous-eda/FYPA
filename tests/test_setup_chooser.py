@@ -27,6 +27,7 @@ class _FakeWindow(QWidget):
         self.tabs = QTabWidget()
         self._heatmap_tab_index = self.tabs.addTab(QWidget(), "Board")
         self._topology_tab_index = self.tabs.addTab(QWidget(), "Topology")
+        self._sources_sinks_tab_index = self.tabs.addTab(QWidget(), "Sources")
         self.tabs.setCurrentIndex(self._topology_tab_index)
         self._editor_toggle_btn = QPushButton()
         self._editor_toggle_btn.setCheckable(True)
@@ -36,7 +37,8 @@ class _FakeWindow(QWidget):
     def _topology_run_autosetup(self) -> None:
         self.calls.append("auto")
 
-    def _topology_run_manual_setup(self) -> None:
+    def _open_sources_sinks(self) -> None:
+        self.tabs.setCurrentIndex(self._sources_sinks_tab_index)
         self.calls.append("manual")
 
     def statusBar(self):
@@ -89,13 +91,13 @@ def test_dont_show_box_only_on_the_automatic_prompt(qapp):
 @pytest.mark.parametrize("route, tab, call", [
     ("board", "_heatmap_tab_index", None),
     ("auto", "_topology_tab_index", "auto"),
-    ("manual", "_topology_tab_index", "manual"),
+    ("manual", "_sources_sinks_tab_index", "manual"),
 ])
 def test_routes_open_the_right_place(qapp, route, tab, call):
     from fypa.viewer.setup_chooser import run_setup_route
 
     win = _FakeWindow()
-    win.tabs.setCurrentIndex(1 - getattr(win, tab))
+    win.tabs.setCurrentIndex((getattr(win, tab) + 1) % win.tabs.count())
     run_setup_route(win, route)
     assert win.tabs.currentIndex() == getattr(win, tab)
     assert win.calls == ([call] if call else [])

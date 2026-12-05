@@ -266,47 +266,11 @@ def _sparkle_badge_pixmap(badge: str, mark: str) -> QPixmap:
     return pm
 
 
-def _spanner_badge_pixmap(badge: str, mark: str) -> QPixmap:
-    """A filled circle with a diagonal open-ended spanner knocked out of
-    it - the Manual setup icon, in the Solve / What-If badge style.
-    20 x 20 logical px at 2x."""
-    scale = 2
-    pm = QPixmap(20 * scale, 20 * scale)
-    pm.setDevicePixelRatio(scale)
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing, True)
-    p.setPen(Qt.NoPen)
-    p.setBrush(QColor(badge))
-    p.drawEllipse(QRectF(1.5, 1.5, 17.0, 17.0))
-    # Drawn along the x axis (head to the right), then rotated so the
-    # head sits top-right.
-    p.translate(10.0, 10.0)
-    p.rotate(-45.0)
-    p.setBrush(QColor(mark))
-    # Handle with a rounded tail, and the round head.
-    p.drawRoundedRect(QRectF(-6.0, -1.25, 9.0, 2.5), 1.25, 1.25)
-    p.drawEllipse(QPointF(3.6, 0.0), 2.9, 2.9)
-    # Jaw opening: cut back out of the head in the badge colour.
-    p.setBrush(QColor(badge))
-    p.drawRect(QRectF(3.7, -1.2, 3.5, 2.4))
-    p.end()
-    return pm
-
-
 def _autosetup_icon(accent: str, bg: str) -> QIcon:
     """Icon for the Topology tab's Auto setup button: an accent sparkle
     badge."""
     icon = QIcon()
     icon.addPixmap(_sparkle_badge_pixmap(accent, bg), QIcon.Normal)
-    return icon
-
-
-def _manual_setup_icon(accent: str, bg: str) -> QIcon:
-    """Icon for the Topology tab's Manual setup button: an accent spanner
-    badge."""
-    icon = QIcon()
-    icon.addPixmap(_spanner_badge_pixmap(accent, bg), QIcon.Normal)
     return icon
 
 

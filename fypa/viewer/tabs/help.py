@@ -287,6 +287,32 @@ no one set of properties applies across roles.</p>
     <b>&#8634;</b> reset button to restore the data range.</li>
 </ul>
 """),
+    ("Sources & Sinks", """
+<p>Every source, regulator and sink as a table: one of the four ways to
+set them up, beside the Board's editor mode, the Topology tab and Auto
+setup. <b>Sources &amp; regulators</b> and <b>Sinks</b> each list their
+rows; the form on the right edits the selected one. Pick its net, then the
+part on that net, then (optionally) its pins - empty fields fill in from
+the design. Click a column header to sort, or its funnel to filter;
+click a row's Voltage / Current cell to type the value straight in.</p>
+<p><b>Changes apply as you make them</b> - there is no Apply. A row with an
+error (no net, no part, no value&hellip;) stays, marked <b>&#10006;</b> in its
+Issues column and listed in the Design issues panel, and Solve waits until
+they are fixed. <b>Undo</b> / <b>Redo</b>
+(<kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd>) step through
+this tab's changes; an edit made elsewhere (Board, Topology, Auto setup)
+starts a fresh history.</p>
+<p>Schematic directives show locked (&#128274;); <b>Override</b> copies one
+into an editable FYPA row that replaces it on the next solve, and
+<b>Remove</b> on that row brings the schematic one back. Free markers
+(&#9678;) are placed on the Board: their values are edited here, and
+<b>Show on Board</b> takes you to one to move it or change its net.
+<b>Split across nets&hellip;</b> shares one part's total current over its
+supply rails. Series elements (sense resistors, ferrites, links) are on the
+Bridges tab.</p>
+<p class='muted'>A Gerber import has no parts and pins to list: place
+sources and sinks on the Board instead.</p>
+"""),
     ("Properties", """
 <p>Everything that defines this design's solve. <b>Left - Base
 properties:</b> what the real board is - physics (temperature, copper
@@ -324,8 +350,8 @@ same form as the Board's editor panel); its &#8982; icon jumps to it on
 the Board. Click an amber or grey tag to add a source, regulator or sink
 on that rail. <b>Auto setup&hellip;</b> proposes a whole setup from the
 design and, optionally, a folder of datasheets, for you to review and apply.
-<b>Manual setup&hellip;</b> lists every source, regulator and load to add or
-edit by hand: pick the net, the part on it and its pins.
+To add and edit them by hand as a table, use the <b>Sources &amp;
+Sinks</b> tab.
 <b>What-If</b> (or <b>W</b>) shows the What-If panel on the right, in place of
 the part sidebar - open / closed is kept separately from the Board's.
 <b>Solve</b>, at the right-hand end of the tab row (or <kbd>F5</kbd>),

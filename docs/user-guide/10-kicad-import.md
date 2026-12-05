@@ -3,8 +3,8 @@
 FYPA reads KiCad designs directly: the board (`.kicad_pcb`) for the copper,
 nets, stackup and parts, and the schematic (`.kicad_sch`) beside it for
 symbol fields, Do-not-populate marks and power symbols. After the import,
-everything works as it does for an Altium design: editor mode, Auto and
-Manual setup, What-If, reports, Reload Design.
+everything works as it does for an Altium design: editor mode, Auto
+setup, the Sources & Sinks tab, What-If, reports, Reload Design.
 
 > **Beta.** KiCad import is new. It has been checked against KiCad's own
 > Gerber output (copper area within 0.02 % per layer, same position) on a
@@ -120,7 +120,7 @@ Example, a 500 mA load on `+3V3`:
 | `PDN_N_NET` | `GND`  |
 
 You don't have to use fields at all: the FYPA editor, Auto setup and
-Manual setup work the same on a KiCad design (Help > **Set up sources and
+the Sources & Sinks tab work the same on a KiCad design (Help > **Set up sources and
 sinks...**). Their setup is saved beside the board as
 `<Board>.fypa-setup.json` and restored on the next import.
 

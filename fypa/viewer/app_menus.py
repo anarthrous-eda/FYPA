@@ -146,7 +146,8 @@ def _build_help_menu(window) -> None:
         setup = QAction("&Set up sources and sinks…", window)
         setup.setStatusTip(
             "The ways to define where power enters the board and where it "
-            "is drawn: in Altium, on the board, Auto setup or Manual setup.")
+            "is drawn: in Altium, on the board, Auto setup or the Sources & "
+            "Sinks tab.")
 
         def _open_setup() -> None:
             from fypa.viewer.setup_chooser import open_setup_chooser

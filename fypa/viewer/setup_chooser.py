@@ -10,7 +10,7 @@ and each card's button takes the user straight into that route:
   design's tool (the user has to leave FYPA for this one).
 * **Place on the board** - the Board tab's editor mode.
 * **Auto setup** - the Topology tab's Auto setup wizard.
-* **Manual setup** - the Topology tab's Manual setup tables.
+* **Sources & Sinks** - the Sources & Sinks tab's tables.
 
 A Gerber import has no schematic, so only the board route is offered there.
 """
@@ -74,12 +74,12 @@ _CARDS = (
      "applied until you review it.",
      _FYPA_STORE_NOTE,
      "Run auto setup…"),
-    (ROUTE_MANUAL, "Manual setup",
+    (ROUTE_MANUAL, "Sources & Sinks tables",
      "",
      "Enter every source, regulator and load in tables: pick the net, the "
      "part on it and its pins. Suits working from a power budget.",
      _FYPA_STORE_NOTE,
-     "Open tables…"),
+     "Open the tables"),
 )
 
 # Why a route is unavailable on a design with no schematic (Gerber import).
@@ -388,8 +388,7 @@ def run_setup_route(window, route: str | None) -> None:
         _show_tab("_topology_tab_index")
         window._topology_run_autosetup()
     elif route == ROUTE_MANUAL:
-        _show_tab("_topology_tab_index")
-        window._topology_run_manual_setup()
+        window._open_sources_sinks()
     elif route == ROUTE_IMPORT:
         from fypa.viewer.setup_import import import_setup_from_design
         import_setup_from_design(window)

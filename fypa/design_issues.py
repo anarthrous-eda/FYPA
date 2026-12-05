@@ -48,6 +48,7 @@ class DesignIssue:
     message: str
     designators: tuple[str, ...] = ()   # parts the message names
     nets: tuple[str, ...] = ()          # nets / rails the message names
+    ref: str = ""                       # what it points at, e.g. a setup row's id
 
     @property
     def where(self) -> str:

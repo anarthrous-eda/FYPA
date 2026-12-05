@@ -19,7 +19,6 @@ from PySide6.QtWidgets import (
 from fypa.viewer.assets import (
     _autosetup_icon,
     _load_editmode_icon,
-    _manual_setup_icon,
     _triangle_icon,
     _whatif_icon,
 )
@@ -116,22 +115,17 @@ class _EditorModeMixin:
         # handler are unchanged, so the solve-time reads and the resolve-enable
         # logic keep working regardless of where the widget is.
 
-        # Auto / Manual setup - editor mode only, under the marker row.
-        # Same handlers as the Topology tab's pair, but icon-only squares
-        # here, like the marker row above; no tooltip - a hover reveals
-        # the label instead (hover_expand, below).
-        for attr, slot in (
-            ("_board_autosetup_btn",
-             lambda _c=False: self._topology_run_autosetup()),
-            ("_board_manual_btn",
-             lambda _c=False: self._topology_run_manual_setup()),
-        ):
-            sbtn = QPushButton(self._gl_viewer)
-            sbtn.setIconSize(QSize(18, 18))
-            sbtn.setCursor(Qt.PointingHandCursor)
-            sbtn.clicked.connect(slot)
-            sbtn.hide()
-            setattr(self, attr, sbtn)
+        # Auto setup - editor mode only, under the marker row. Same handler
+        # as the Topology tab's button, but an icon-only square here, like
+        # the marker row above; no tooltip - a hover reveals the label
+        # instead (hover_expand, below). (Setting up by hand as a table is
+        # the Sources & Sinks tab.)
+        sbtn = QPushButton(self._gl_viewer)
+        sbtn.setIconSize(QSize(18, 18))
+        sbtn.setCursor(Qt.PointingHandCursor)
+        sbtn.clicked.connect(lambda _c=False: self._topology_run_autosetup())
+        sbtn.hide()
+        self._board_autosetup_btn = sbtn
 
         # What-If panel toggle - under Edit. Viewer mode only:
         # hidden (and the panel closed) while editor mode is on.
@@ -149,8 +143,8 @@ class _EditorModeMixin:
 
         # The column buttons are icon-only squares that reveal their label
         # after a short hover (widen, then show the text) and shrink back on
-        # leave: Edit and What-If in viewer mode; Auto setup and
-        # Manual setup in editor mode. The edit toggle reveals
+        # leave: Edit and What-If in viewer mode; Auto setup in editor
+        # mode. The edit toggle reveals
         # nothing in editor mode, where it leads the marker row and would
         # widen over the SOURCE / SINK buttons. The label stands in for the
         # tooltip, except on a greyed-out button (hover_expand).
@@ -162,8 +156,6 @@ class _EditorModeMixin:
             btn: HoverExpander(btn, lambda: "Edit Mode", viewing),
             self._board_autosetup_btn: HoverExpander(
                 self._board_autosetup_btn, lambda: "Auto setup…", editing),
-            self._board_manual_btn: HoverExpander(
-                self._board_manual_btn, lambda: "Manual setup…", editing),
             wbtn: HoverExpander(wbtn, lambda: "What-If", always),
         }
         self._restyle_editor_overlay_buttons()
@@ -195,15 +187,13 @@ class _EditorModeMixin:
             if b is not None:
                 b.setStyleSheet(qss)
         self._sync_editor_toggle_look(force=True)
-        # Auto setup pastel yellow (deeper on light), Manual setup accent -
-        # matching the Topology tab's pair.
+        # Auto setup pastel yellow (deeper on light), matching the Topology
+        # tab's button.
         autosetup_yellow = ("#f2d675" if current_theme_mode() == "dark"
                             else "#c9a227")
         for attr, color, icon in (
             ("_board_autosetup_btn", autosetup_yellow,
              _autosetup_icon(autosetup_yellow, t["bg"])),
-            ("_board_manual_btn", t["accent"],
-             _manual_setup_icon(t["accent"], t["bg"])),
         ):
             sbtn = getattr(self, attr, None)
             if sbtn is None:
@@ -344,6 +334,8 @@ class _EditorModeMixin:
         # change: it alters which nets exist, so the design must be rebuilt
         # whether or not there is a rail to solve yet (the click then
         # reloads the design without solving - see _on_resolve_clicked).
+        if getattr(self, "_sources_sinks_errors", list)():
+            return False    # a setup row with an error: fix it first
         return wanted and (self._has_solveable_directives()
                            or self._design_reload_pending())
 
@@ -422,7 +414,7 @@ class _EditorModeMixin:
         """Pin the overlay buttons to the GL viewer's top-left corner, as a
         column: Edit, then What-If (viewer mode). In editor
         mode the top row is the square edit toggle plus the SOURCE / SINK
-        marker buttons, with Auto setup and Manual setup beneath
+        marker buttons, with Auto setup beneath
         it and What-If hidden. Safe before the widgets exist (no-op); wired to every
         GL-viewer resize via :meth:`eventFilter`."""
         gl = getattr(self, "_gl_viewer", None)
@@ -436,19 +428,17 @@ class _EditorModeMixin:
         if wbtn is not None:
             wbtn.setVisible(not editing)
         abtn = getattr(self, "_board_autosetup_btn", None)
-        mbtn = getattr(self, "_board_manual_btn", None)
-        for b in (abtn, mbtn):
-            if b is not None:
-                b.setVisible(editing)
+        if abtn is not None:
+            abtn.setVisible(editing)
         expanders = getattr(self, "_overlay_expanders", {})
         # A mode switch mid-hover: drop the expansion of any button that
         # no longer reveals its label in this mode.
         for exp in expanders.values():
             exp.reset_if_inactive()
-        stack = (abtn, mbtn, wbtn)
+        stack = (abtn, wbtn)
         # Every button in the column is an icon-only square (Edit and
-        # What-If in viewer mode; Auto setup and Manual setup in editor
-        # mode, matching the marker row above them).
+        # What-If in viewer mode; Auto setup in editor mode, matching the
+        # marker row above it).
         column = [b for b in stack if b is not None and not b.isHidden()]
         if not editing:
             column.insert(0, btn)

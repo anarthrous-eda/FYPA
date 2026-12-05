@@ -17,9 +17,11 @@ you work:
   and the electrical diagram of the same design. You set up sources,
   sinks and regulators on them, and they show results once you have
   solved, so their bracket shades from the setup colour into the results
-  colour. Until there are results, and while they are out of date, the
-  two tabs carry the same marks as the results tabs.
-- **SETUP** - Properties and Bridges: what goes into the solve.
+  colour. While the results are out of date the Board's name is in
+  italics, like the results tabs. It never carries the pending icon (below):
+  the Board is in use for setup before any solve.
+- **SETUP** - Sources & Sinks, Properties and Bridges (and Cap Models in
+  AC mode): what goes into the solve.
 - **RESULTS** - Nodes, Vias, Fixes, Capacitors and Impedance: what comes
   out of it. The caption is green while the results are current, and
   reads *OUT OF DATE* once the setup has changed since the last solve,
@@ -186,15 +188,93 @@ left-hand side panel (5.9). From top to bottom:
 > you want to see one rail without the visual noise of all the
 > others.
 
-## 5.3 The Topology tab
+## 5.3 The Sources & Sinks tab
+
+**Sources & Sinks**, first under **SETUP**, lists every source, regulator
+and sink as a table. It is one of four ways to set them up, beside the
+Board's editor mode (the physical layout), the Topology tab (the
+electrical diagram) and Auto setup (a proposal you review, still a
+pop-up). The setup chooser's *Sources & Sinks tables* card opens it
+too.
+
+It has two sub-tabs, **Sources & regulators** and **Sinks**. Each is a
+table - mark, type, net, part, value and issues - with **Add**,
+**Duplicate** and **Remove** under it and a form for the selected row on
+the right. Click a column header to sort, or its funnel to filter.
+Click a row's **Voltage** / **Current** cell to type the value straight
+into the table (`3.3`, `250 mA`, `250m`); everything else is set in the
+form.
+
+- **Sources & regulators** have a **Type**: *Source* (an ideal supply such as a
+  connector), *LDO* (input current = output current) or *Switcher* (input
+  power = output power ÷ efficiency). A regulator also needs its **Input
+  net**, and a switcher takes an efficiency and an optional topology.
+  **Sense at** sets remote sense: *at its own pins* (local sense) or a
+  part on the output net, usually the load, with an optional pin list.
+  **Sense return at** does the same on the ground net. The supply then
+  holds its voltage there and its own pins rise by the copper's drop
+  (see [Remote sense](01-sources-and-sinks.md#remote-sense-pdn_sense_des)).
+  Changing the output or ground net drops a sense point that is no
+  longer on it.
+- **Sinks** take a current and an optional minimum voltage; the Nodes tab
+  flags the sink if its pins sag below that.
+- Every row is picked the same way: the **net** (type to search; rails
+  come first), then the **part** on it (busiest first, e.g.
+  `U7  MAX38913AATD+  (3)`), then optionally its **pins** (blank = all
+  of that part's pins on the net). **Ground** is the return net, or
+  *(ideal return)* for a source or sink that returns through an ideal 0 V
+  node. A sink with an ideal return needs a source with an ideal return
+  on its rail to take its current back; on a rail supplied through GND
+  copper it must have that ground net instead.
+- Empty fields fill in from the design, and nothing you typed is
+  overwritten: the voltage from the net name (`+1V8` → 1.8 V), the
+  ground from the part's ground pins, and a regulator's input when the
+  part has exactly one other rail.
+- **Split across nets…** (Sinks) shares one part's total current over
+  all its supply rails by how many supply pins each has, e.g. a level
+  shifter on both its VCC(A) and VCC(B) rails.
+- Directives defined in the Altium schematic are listed locked (🔒).
+  **Override** turns one into an editable FYPA copy that replaces it on
+  the next solve; removing the copy brings the schematic one back.
+- Free source / sink markers dropped on the Board are listed too (◎,
+  with their location). Their value, output range, voltage limits and
+  ground can be edited here, and **Remove** deletes one. Their net and
+  place are the copper they sit on, so they are changed on the Board:
+  **Show on Board** switches to the Board in editor mode, zoomed to the
+  marker with it selected. **Duplicate** is off for them; drop another
+  marker on the Board instead.
+
+**Changes apply as you make them** - there is no Apply. A row with an
+error - a missing net, part or value, pins that aren't on the chosen net,
+a sense part or pin that isn't on the supply's net, input = output, an
+ideal-return sink on a rail supplied through copper - is kept, marked ✖
+in its **Issues** column and listed in the
+[Design issues](#design-issues---the-strip-along-the-bottom) panel
+(double-click it there to come back to the row), and **Solve** waits
+until they are fixed.
+Warnings (⚠), such as a sink on a rail nothing supplies yet, don't hold
+anything up. All the problems are also listed under the table.
+
+**Undo** and **Redo** (top right, or **Ctrl+Z** / **Ctrl+Y** while the
+tab is open and no text box has focus) step through this tab's changes.
+An edit made elsewhere - on the Board, the Topology tab or by Auto setup -
+refreshes the table and starts a fresh history, since stepping back over
+it would undo that edit too.
+
+Series elements (sense resistors, ferrites, 0 Ω links) are set up on the
+**Bridges** tab. A Gerber import has no parts and pins to list, so the tab
+says so and points you to the Board. A window opened from a saved result
+offers **Load parts and pins** first.
+
+## 5.4 The Topology tab
 
 The **Topology** tab shows the **power tree** of the PDN
 simulation model - each `PDN_*` directive appears as a coloured box with
 labelled input/output ports; wires connect ports that share the same net.
 This is **not** the PCB layout; for spatial placement use the Board tab.
 
-The icon-only squares at the diagram's top-left are **Auto setup**,
-**Manual setup** and **What-If**; rest the mouse on one
+The icon-only squares at the diagram's top-left are **Auto setup** and
+**What-If**; rest the mouse on one
 for a moment and it widens to show its name. **Solve** is at the
 right-hand end of the tab row, as on every tab.
 
@@ -325,7 +405,7 @@ right-hand end of the tab row, as on every tab.
   part with several FYPA directives (one per rail) gets a picker above the
   form. **Apply** updates the diagram straight away; **Solve** on the
   tab row re-solves.
-- **What-If** (under **Manual setup…**; or **W**) -
+- **What-If** (under **Auto setup…**; or **W**) -
   shows the What-If panel on the right of this tab, the same panel as on
   the Board. It shares that side with the part sidebar: whichever you
   opened last is shown. Open / closed is remembered separately for the
@@ -342,70 +422,15 @@ Click a **dashed amber tag** (a rail nothing drives) to add a SOURCE on
 it or a REGULATOR whose output it is; click a **grey tag** (a rail with
 no sinks) to add a SINK. To add **another** sink to a rail that already
 has one, click its dashed blue **`+ SINK (n)`** handle under the last
-sink. Each opens **Manual setup** (below) on a new entry for that net,
-with the part auto setup would pick, when it is confident, and its values
-filled in. A new sink is never preset to a part already on that rail. On
-the **Sinks** tab the **Part** list shows only the parts the handle
-counted: ICs and connectors on the net not already set up on it. Tick
-**Show all parts** to pick any part with a pin on the net, such as a
-resistor; there, a part already a sink on the net is listed last, marked
-*already a sink here*. Check the value (`3.3 V`, `250 mA` - SI prefixes
-are fine) and **Apply**.
-
-### Manual setup
-
-**Manual setup…** on the toolbar opens the whole supply side of the PDN
-as two lists, **Sources & regulators** and **Sinks**, each with **Add**,
-**Duplicate** and **Remove** and an editor for the selected row:
-
-- **Sources & regulators** have a **Type**: *Source* (an ideal supply such as a
-  connector), *LDO* (input current = output current) or *Switcher* (input
-  power = output power ÷ efficiency). A regulator also needs its **Input
-  net**, and a switcher takes an efficiency and an optional topology.
-  **Sense at** sets remote sense: *at its own pins* (local sense) or a
-  part on the output net, usually the load, with an optional pin list.
-  **Sense return at** does the same on the ground net. The supply then
-  holds its voltage there and its own pins rise by the copper's drop
-  (see [Remote sense](01-sources-and-sinks.md#remote-sense-pdn_sense_des)).
-  Changing the output or ground net drops a sense point that is no
-  longer on it.
-- **Sinks** take a current and an optional minimum voltage; the Nodes tab
-  flags the sink if its pins sag below that.
-- Every row is picked the same way: the **net** (type to search; rails
-  come first), then the **part** on it (busiest first, e.g.
-  `U7  MAX38913AATD+  (3)`), then optionally its **pins** (blank = all
-  of that part's pins on the net). **Ground** is the return net, or
-  *(ideal return)* for a source or sink that returns through an ideal 0 V
-  node. A sink with an ideal return needs a source with an ideal return
-  on its rail to take its current back; on a rail supplied through GND
-  copper it must have that ground net instead.
-- Empty fields fill in from the design, and nothing you typed is
-  overwritten: the voltage from the net name (`+1V8` → 1.8 V), the
-  ground from the part's ground pins, and a regulator's input when the
-  part has exactly one other rail.
-- **Split across nets…** (Sinks) shares one part's total current over
-  all its supply rails by how many supply pins each has, e.g. a level
-  shifter on both its VCC(A) and VCC(B) rails.
-- Directives defined in the Altium schematic are listed locked (🔒).
-  **Override** turns one into an editable FYPA copy that replaces it on
-  the next solve; removing the copy brings the schematic one back.
-- Problems are listed under the tabs. Errors, such as a missing value,
-  pins that aren't on the chosen net, a sense part or sense pin that
-  isn't on the supply's net, input = output, or an ideal-return
-  sink on a rail supplied through copper, must be fixed
-  before **Apply**. Warnings, such as a sink on a rail nothing supplies
-  yet, don't block it.
-
-- Free source / sink markers dropped on the Board are listed too (◎,
-  with their location). Their value, output range, voltage limits and
-  ground can be edited here, and **Remove** deletes one. Their net and
-  place are the copper they sit on, so they are changed on the Board:
-  **Apply and show on Board** applies your edits and zooms the Board to
-  the marker (selected, if editor mode is on). **Duplicate** is off for
-  them; drop another marker on the Board instead.
-
-Nothing changes until **Apply**. Series elements (sense resistors,
-ferrites, 0 Ω links) are set up on the **Bridges** tab.
+sink. Each opens the [Sources & Sinks tab](#53-the-sources--sinks-tab)
+on a new row for that net, with the part auto setup would pick, when it is
+confident, and its values filled in. A new sink is never preset to a part
+already on that rail. On the **Sinks** sub-tab the **Part** list shows only
+the parts the handle counted: ICs and connectors on the net not already
+set up on it. Tick **Show all parts** to pick any part with a pin on the
+net, such as a resistor; there, a part already a sink on the net is listed
+last, marked *already a sink here*. Check the value (`3.3 V`, `250 mA` - SI
+prefixes are fine); it applies as soon as you leave the field.
 
 ### Auto setup
 
@@ -461,11 +486,11 @@ Keyboard zoom shortcuts (**Ctrl++**, **Ctrl+=**, **Ctrl+-**) work while
 the Topology tab (or one of its controls) has focus.
 
 > **Note:** Board-tab gestures differ - there the mouse wheel zooms the
-> board view directly (see [Section 5.10](#510-interaction-reference)).
+> board view directly (see [Section 5.11](#511-interaction-reference)).
 > On the Topology tab, plain wheel scrolls and **Ctrl**+wheel zooms,
 > matching browser and document-viewer conventions.
 
-## 5.4 The display modes
+## 5.5 The display modes
 
 Switching the mode dropdown (or pressing **M** to cycle, **Shift+M**
 to cycle back) changes what each mesh vertex's colour represents:
@@ -483,7 +508,7 @@ to cycle back) changes what each mesh vertex's colour represents:
 > these modes so a single 10× spike does not flatten the rest of the
 > board into one colour. Use the Min / Max boxes to override.
 
-## 5.5 The Nodes tab
+## 5.6 The Nodes tab
 
 One row per terminal pin (every pad on every SOURCE / SINK /
 REGULATOR / SERIES directive). Columns:
@@ -567,7 +592,7 @@ a test trace was within 1 % of re-solving with the trace widened; a
 parallel-layer estimate within 10 %) and are optimistic for large ones.
 Re-solve to confirm a fix.
 
-## 5.6 The Vias tab
+## 5.7 The Vias tab
 
 One row per via on the board, with the current flowing through it.
 Columns:
@@ -583,7 +608,7 @@ a 0.3 mm hole carrying 2 A is a future failure. The
 [via resistance model](../via_resistance_model.md) covers how those
 currents are computed.
 
-## 5.7 The Messages tab
+## 5.8 The Messages tab
 
 Warnings and diagnostics from the loader and solver - anything that
 did not abort the run but is worth knowing about. Examples:
@@ -603,7 +628,7 @@ it wrote. The ones you need to act on are picked out in the
 [Design issues panel](#design-issues---the-strip-along-the-bottom) at the
 bottom of the window.
 
-## 5.8 The Settings and Help tabs
+## 5.9 The Settings and Help tabs
 
 - **Settings** - application preferences only, which never change a
   solve result: *Appearance* (theme, high-quality zoom), *Display
@@ -621,7 +646,7 @@ bottom of the window.
   across launches. The design's base properties are on the Properties tab.
 - **Help** - built-in cheatsheet of hotkeys and gestures.
 
-## 5.9 The Board tab
+## 5.10 The Board tab
 
 The viewport itself lives in a tab called *Board*; after a solve the
 heatmap is drawn over the board there. You will rarely
@@ -637,7 +662,7 @@ a magenta ◆. The legend at the top right lists them as **REG OUT**,
 **REG IN** and **REG RETURN**; like every legend row, each one hides or
 shows its markers when clicked.
 
-## 5.10 Interaction reference
+## 5.11 Interaction reference
 
 | Action                          | How                                                                  |
 |---------------------------------|----------------------------------------------------------------------|
@@ -650,7 +675,7 @@ shows its markers when clicked.
 | Left-drag on empty board (editor mode, 2D) | Rubber-band selects every PDN marker fully inside the box, for editing several sinks at once (see [Section 2.6](02-sources-and-sinks-editor.md#26-editing-several-sinks-at-once)). |
 | Solve after editor edits        | Click the green **Solve** button at the right-hand end of the tab row, or press `F5` (see [Section 2.7](02-sources-and-sinks-editor.md#27-re-solving-and-saving)). |
 
-## 5.11 Hotkeys worth remembering
+## 5.12 Hotkeys worth remembering
 
 | Key          | Action                                                                |
 |--------------|-----------------------------------------------------------------------|

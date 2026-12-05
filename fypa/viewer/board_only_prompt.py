@@ -64,7 +64,7 @@ def no_project_text(pcbdoc: Path) -> str:
         "the project and its schematics and will be missing:</p>"
         f"<ul style='margin-left:-20px;'>{items}</ul>"
         f"<p>{escape(BOARD_ONLY_STILL_READ)} Set them up on the board, with "
-        "Auto setup or with Manual setup.</p>"
+        "Auto setup or on the Sources &amp; Sinks tab.</p>"
         "<p><b>If you have the .PrjPcb, import that instead.</b></p>")
 
 

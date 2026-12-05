@@ -1,7 +1,7 @@
-"""Manual setup wizard (Topology tab): add / edit sources, regulators, loads.
+"""The Sources & Sinks tab's page: sources, regulators and sinks as a table.
 
-Modelled on KiPI's PI setup panel: a *Sources & regulators* tab and a
-*Loads* tab, each a list with Add / Duplicate / Remove and an editor for
+Modelled on KiPI's PI setup panel: a *Sources & regulators* sub-tab and a
+*Sinks* sub-tab, each a table with Add / Duplicate / Remove and a form for
 the selected row. Each pin field is a net → part → pins picker: a
 searchable net (rails first), the parts on it (busiest first), and an
 optional pin list (blank = every pin of that part on that net). Empty
@@ -9,12 +9,12 @@ fields fill themselves from the design (voltage from the net name, ground
 from the part, a regulator's input from its one other rail). Schematic
 directives appear locked, with **Override** to take them over.
 
-Problems that would stop a solve are listed under the tabs and block
-Apply; warnings (a load on a rail nothing supplies yet) don't. Apply hands
-the edited list back to the Topology tab, which swaps it into the project.
-Series elements stay on the Bridges tab.
+There is no Apply: every committed change goes straight into the project
+(see :mod:`fypa.viewer.tabs.sources_sinks`). A row with an error stays,
+marked in its Issues column; Solve waits until it is fixed. Warnings (a
+load on a rail nothing supplies yet) don't hold anything up. Series
+elements stay on the Bridges tab.
 """
-
 from __future__ import annotations
 
 import dataclasses
@@ -23,22 +23,26 @@ from collections.abc import Callable
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QCompleter,
-    QDialog,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
+    QHeaderView,
     QInputDialog,
     QLabel,
     QLineEdit,
-    QListWidget,
-    QListWidgetItem,
     QProxyStyle,
     QPushButton,
+    QScrollArea,
     QSplitter,
     QStyle,
-    QTabWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QStackedWidget,
+    QTabBar,
     QVBoxLayout,
     QWidget,
 )
@@ -52,10 +56,15 @@ from fypa.project_file import (
 )
 from fypa.viewer.autosetup_dialog import format_value, parse_value
 from fypa.viewer.pin_picker import PinPicker as _PinPicker
+from fypa.viewer.table_filter import TableColumnFilter
 from fypa.viewer.theme import _T
-from fypa.viewer.widgets import _esc
+from fypa.viewer.widgets import HelpBadge, _esc
 
 _TOPOLOGIES = ("-", "BUCK", "BOOST", "BUCKBOOST", "INVERTER")
+
+# Component-bound roles the tab owns (with the listed free markers); SERIES
+# elements belong to the Bridges tab.
+OWNED_ROLES = ("SOURCE", "SINK", "REGULATOR")
 
 
 class _ListPopupStyle(QProxyStyle):
@@ -312,10 +321,10 @@ class _Editor(QWidget):
             if mode == "supply":
                 form.addRow(lab, edit)
         lay.addLayout(form)
-        self.locate_btn = QPushButton("⌖  Apply and show on Board")
+        self.locate_btn = QPushButton("⌖  Show on Board")
         self.locate_btn.setToolTip(
-            "Apply the changes made here and switch to the Board, zoomed to "
-            "this marker - move it or change its net there.")
+            "Switch to the Board in editor mode, zoomed to this marker with "
+            "it selected - move it or change its net there.")
         self.locate_btn.clicked.connect(self.locate.emit)
         lay.addWidget(self.locate_btn)
         self._filled = QLabel("")
@@ -656,9 +665,64 @@ class _Editor(QWidget):
             setattr(d, attr, parse_value(self._limit_edits[attr].text()))
             self._edited()
 
+# --- the table of entries --------------------------------------------------------
+
+# Columns per sub-tab: (title, tooltip). Column 0 is the row's mark; the
+# entry id rides on it (Qt.UserRole).
+_MARK_TIP = ("🔒 defined in the schematic - select it and Override to edit it "
+             "here · ◎ a free marker placed on the Board")
+_ISSUES_TIP = ("✖ an error: Solve waits until it is fixed · ⚠ a warning: the "
+               "solve runs, but check it")
+_SUPPLY_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("", _MARK_TIP),
+    ("Type", "Source: an ideal supply. LDO / Switcher: a regulator fed from "
+             "its input net."),
+    ("Net", "The net it supplies."),
+    ("Part", "The part it sits on; a free marker shows where it is."),
+    ("Voltage", "Output voltage. Click a cell to type it (3.3, 3.3 V, 1800m)."),
+    ("Issues", _ISSUES_TIP),
+)
+_LOAD_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("", _MARK_TIP),
+    ("Net", "The net it draws from."),
+    ("Part", "The part it sits on; a free marker shows where it is."),
+    ("Current", "Current drawn. Click a cell to type it (0.25, 250 mA, 250m)."),
+    ("Issues", _ISSUES_TIP),
+)
+
+
+def _scrolling(widget: QWidget) -> QScrollArea:
+    """``widget`` in a frameless, vertical-only scroll area. The page's
+    minimum height would otherwise be the tallest form (a regulator's) plus
+    every listed problem, and in a maximised window that pushes the Design
+    issues panel off the bottom when it opens."""
+    area = QScrollArea()
+    area.setWidget(widget)
+    area.setWidgetResizable(True)
+    area.setFrameShape(QFrame.NoFrame)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    area.setStyleSheet("QScrollArea { background: transparent; }")
+    area.viewport().setAutoFillBackground(False)
+    widget.setAutoFillBackground(False)
+    return area
+
+
+class _SortItem(QTableWidgetItem):
+    """Sorts by its ``Qt.UserRole + 1`` value when it has one (a number for
+    the value column), else by text."""
+
+    def __lt__(self, other) -> bool:  # noqa: D105 - Qt sort hook
+        a = self.data(Qt.UserRole + 1)
+        b = other.data(Qt.UserRole + 1)
+        if a is not None and b is not None:
+            return float(a) < float(b)
+        if (a is None) != (b is None):
+            return a is None          # blank values first
+        return self.text().lower() < other.text().lower()
+
 
 class _RolePage(QWidget):
-    """List + Add / Duplicate / Remove + editor, for supplies or loads."""
+    """Table + Add / Duplicate / Remove + form, for supplies or loads."""
 
     changed = Signal()
     locate = Signal(str)      # a free marker's directive id
@@ -668,14 +732,40 @@ class _RolePage(QWidget):
         self.mode = mode
         self.view = view
         self.entries = entries
+        self._issues: dict[str, tuple[str, str]] = {}   # id -> (level, text)
+        self.columns = _SUPPLY_COLUMNS if mode == "supply" else _LOAD_COLUMNS
+        self._col = {name: i for i, (name, _tip) in enumerate(self.columns)}
         lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
         split = QSplitter(Qt.Horizontal)
         left = QWidget()
         ll = QVBoxLayout(left)
         ll.setContentsMargins(0, 0, 0, 0)
-        self.list = QListWidget()
-        self.list.currentRowChanged.connect(self._on_row)
-        ll.addWidget(self.list, 1)
+        self.table = QTableWidget(0, len(self.columns))
+        for i, (name, tip) in enumerate(self.columns):
+            item = QTableWidgetItem(name)
+            item.setToolTip(tip)
+            self.table.setHorizontalHeaderItem(i, item)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        # Only the value cell of a FYPA row is editable (its item flags): a
+        # single click opens it (cellClicked below), as do F2, typing on the
+        # selected row and a double-click.
+        self.table.setEditTriggers(QAbstractItemView.DoubleClicked
+                                   | QAbstractItemView.EditKeyPressed
+                                   | QAbstractItemView.AnyKeyPressed)
+        self.table.cellClicked.connect(self._on_cell_clicked)
+        self.table.itemChanged.connect(self._on_item_changed)
+        self.table.verticalHeader().hide()
+        self.table.setWordWrap(False)
+        self.table.currentCellChanged.connect(
+            lambda row, _c, prev, _pc: self._on_row(row) if row != prev else None)
+        self.col_filter = TableColumnFilter(self.table, skip_cols=[0])
+        self.col_filter.changed.connect(self._apply_filter)
+        head = self.table.horizontalHeader()
+        head.setSectionResizeMode(QHeaderView.Interactive)
+        head.setStretchLastSection(True)
+        ll.addWidget(self.table, 1)
         btns = QHBoxLayout()
         for text, slot, tip in (
                 ("Add", self._add, "New entry"),
@@ -703,10 +793,18 @@ class _RolePage(QWidget):
         self.editor.changed.connect(self._on_edit)
         self.editor.override.connect(self._override)
         self.editor.locate.connect(self._locate)
-        split.addWidget(self.editor)
-        split.setSizes([330, 520])
+        split.addWidget(_scrolling(self.editor))
+        split.setStretchFactor(0, 3)
+        split.setStretchFactor(1, 2)
+        split.setSizes([560, 460])
         lay.addWidget(split)
         self.refresh()
+
+    def set_view(self, view) -> None:
+        """Same design, new bridges (a series element changed): the form's
+        net lists stay, its checks use the new view."""
+        self.view = view
+        self.editor.view = view
 
     def _loads_on_net(self, d: EditorDirective) -> set[str]:
         """Parts of the *other* loads on ``d``'s net (the same part twice on
@@ -737,50 +835,157 @@ class _RolePage(QWidget):
         want_supply = self.mode == "supply"
         return [e for e in self.entries if e.is_supply == want_supply]
 
+    def entry_by_id(self, eid: str | None) -> M.Entry | None:
+        return next((e for e in self.entries if e.directive.id == eid), None)
+
+    def row_of(self, eid: str | None) -> int:
+        for r in range(self.table.rowCount()):
+            it = self.table.item(r, 0)
+            if it is not None and it.data(Qt.UserRole) == eid:
+                return r
+        return -1
+
+    def _id_at(self, row: int) -> str | None:
+        it = self.table.item(row, 0) if row >= 0 else None
+        return it.data(Qt.UserRole) if it is not None else None
+
     def refresh(self, select_id: str | None = None) -> None:
         rows = self.mine()
         cur = select_id or (self.editor.entry.directive.id if self.editor.entry else None)
-        with QSignalBlocker(self.list):
-            self.list.clear()
-            for e in rows:
-                it = QListWidgetItem(e.title())
-                it.setData(Qt.UserRole, e.directive.id)
-                if e.locked:
-                    it.setForeground(Qt.gray)
-                    it.setToolTip("Defined in the schematic - select and "
-                                  "Override to edit it here")
-                elif e.is_free:
-                    it.setToolTip(
-                        "Free marker on "
-                        f"{M.free_marker_where(e.directive, layer=True)} - its "
-                        "values are edited here, its place and net on the Board")
-                self.list.addItem(it)
-        idx = next((i for i, e in enumerate(rows) if e.directive.id == cur), 0)
-        if rows:
-            self.list.setCurrentRow(idx)
-            self._on_row(idx)
+        sort_col = self.table.horizontalHeader().sortIndicatorSection()
+        sort_order = self.table.horizontalHeader().sortIndicatorOrder()
+        with QSignalBlocker(self.table):
+            self.table.setSortingEnabled(False)
+            self.table.setRowCount(len(rows))
+            for r, e in enumerate(rows):
+                for c in range(len(self.columns)):
+                    self.table.setItem(r, c, _SortItem(""))
+                self._fill_row(r, e)
+            self.table.setSortingEnabled(True)
+            if 0 <= sort_col < len(self.columns):
+                self.table.sortByColumn(sort_col, sort_order)
+        self._fit_columns()
+        self._apply_filter()
+        row = self.row_of(cur)
+        if row < 0:
+            row = next((r for r in range(self.table.rowCount())
+                        if not self.table.isRowHidden(r)), -1)
+        if row >= 0:
+            with QSignalBlocker(self.table):
+                self.table.setCurrentCell(row, 0)
+            self._on_row(row)
         else:
             self.editor.load(None)
         self._update_buttons()
 
-    def mark_issues(self, ids_with_error: set[str], ids_with_warning: set[str]) -> None:
+    def _fill_row(self, r: int, e: M.Entry) -> None:
+        """Write entry ``e`` into table row ``r`` (its items exist)."""
+        d = e.directive
         t = _T()
-        for i in range(self.list.count()):
-            it = self.list.item(i)
-            eid = it.data(Qt.UserRole)
-            e = next((x for x in self.entries if x.directive.id == eid), None)
-            if e is None:
+        mark = "🔒" if e.locked else ("◎" if e.is_free else "")
+        cells: dict[str, tuple[str, float | None]] = {
+            "": (mark, None),
+            "Type": (M.supply_type(d) if e.is_supply else "Sink", None),
+            "Net": (d.p_net or "?", None),
+            "Part": ((f"{d.name}  " if d.name else "") + M.free_marker_where(d)
+                     if e.is_free else (d.designator or "?"), None),
+        }
+        val = d.voltage if self.mode == "supply" else d.current
+        kind = "voltage" if self.mode == "supply" else "current"
+        cells["Voltage" if self.mode == "supply" else "Current"] = (
+            format_value(val, kind) if val is not None else "", val)
+        level, text = self._issues.get(d.id, ("", ""))
+        cells["Issues"] = ((("✖ " if level == "error" else "⚠ ") + text)
+                           if level else "", None)
+        if e.locked:
+            tip = "Defined in the schematic - select it and Override to edit it here"
+        elif e.is_free:
+            tip = (f"Free marker on {M.free_marker_where(d, layer=True)} - its "
+                   "values are edited here, its place and net on the Board")
+        else:
+            tip = ""
+        color = (QColor(t["err"]) if level == "error"
+                 else QColor(t["fg_dim"]) if e.locked else None)
+        value_col = self._value_col()
+        for name, (text_, num) in cells.items():
+            c = self._col.get(name)
+            if c is None:
                 continue
-            mark = " ⚠" if eid in ids_with_error else (" ·" if eid in ids_with_warning else "")
-            it.setText(e.title() + mark)
-            if eid in ids_with_error:
-                it.setForeground(QColor(t["err"]))
-            elif not e.locked:
-                it.setForeground(self.list.palette().text().color())
+            it = self.table.item(r, c)
+            flags = Qt.ItemIsSelectable | Qt.ItemIsEnabled
+            if c == value_col and not e.locked:
+                flags |= Qt.ItemIsEditable
+            it.setFlags(flags)
+            it.setText(text_)
+            it.setData(Qt.UserRole + 1, num)
+            it.setToolTip(text if name == "Issues" and text else tip)
+            if color is not None:
+                it.setForeground(color)
+            else:
+                it.setData(Qt.ForegroundRole, None)
+        self.table.item(r, 0).setData(Qt.UserRole, d.id)
+
+    def _value_col(self) -> int:
+        return self._col["Voltage" if self.mode == "supply" else "Current"]
+
+    def _on_cell_clicked(self, row: int, col: int) -> None:
+        """A single click on a FYPA row's value cell starts typing in it."""
+        it = self.table.item(row, col)
+        if col == self._value_col() and it is not None and it.flags() & Qt.ItemIsEditable:
+            self.table.editItem(it)
+
+    def _on_item_changed(self, item: QTableWidgetItem) -> None:
+        """A value typed into the table: commit it through the form, so it
+        fills in and applies exactly as the form's own field does."""
+        if item.column() != self._value_col():
+            return
+        e = self.entry_by_id(self._id_at(item.row()))
+        if e is None or e.locked:
+            return
+        text = item.text().strip()
+        if text and parse_value(text) is None:
+            # Not a value: put the old one back.
+            self.update_entry_row(e)
+            return
+        if self.editor.entry is not e:
+            self.editor.load(e)
+            self._update_buttons()
+        self.editor.value.setText(text)
+        self.editor._on_value()
+
+    def update_entry_row(self, e: M.Entry) -> None:
+        r = self.row_of(e.directive.id)
+        if r >= 0:
+            with QSignalBlocker(self.table):
+                sorting = self.table.isSortingEnabled()
+                self.table.setSortingEnabled(False)
+                self._fill_row(r, e)
+                self.table.setSortingEnabled(sorting)
+            self._fit_columns()
+
+    def _fit_columns(self) -> None:
+        """Widen any column too narrow for its text (a new row's long net or
+        part name), never narrowing one the user widened. The last column,
+        Issues, takes the rest of the width."""
+        head = self.table.horizontalHeader()
+        for c in range(self.table.columnCount() - 1):
+            need = max(self.table.sizeHintForColumn(c), head.sectionSizeHint(c))
+            if head.sectionSize(c) < need:
+                head.resizeSection(c, need)
+
+    def mark_issues(self, issues: dict[str, tuple[str, str]]) -> None:
+        """``issues``: entry id -> (level, text) of its first problem."""
+        self._issues = issues
+        for e in self.mine():
+            self.update_entry_row(e)
+        self._apply_filter()
+
+    def _apply_filter(self) -> None:
+        for r in range(self.table.rowCount()):
+            self.table.setRowHidden(r, not self.col_filter.accepts(r))
 
     def _on_row(self, row: int) -> None:
-        rows = self.mine()
-        self.editor.load(rows[row] if 0 <= row < len(rows) else None)
+        self.editor.load(self.entry_by_id(self._id_at(row)))
         self._update_buttons()
 
     def _update_buttons(self) -> None:
@@ -801,16 +1006,19 @@ class _RolePage(QWidget):
     def _on_edit(self) -> None:
         ensure_marker_names([x.directive for x in self.entries])
         e = self.editor.entry
-        row = self.list.currentRow()
-        if e is not None and 0 <= row < self.list.count():
-            self.list.item(row).setText(e.title())
+        if e is not None:
+            self.update_entry_row(e)
         self.changed.emit()
 
     def _add(self) -> None:
         d = M.new_supply() if self.mode == "supply" else M.new_load()
-        self.entries.append(M.Entry(directive=d))
-        self.refresh(select_id=d.id)
+        self.add_entry(M.Entry(directive=d))
         self.editor.net.setFocus()
+
+    def add_entry(self, e: M.Entry) -> None:
+        self.entries.append(e)
+        self.col_filter.clear_all()      # so the new row is in view
+        self.refresh(select_id=e.directive.id)
         self.changed.emit()
 
     def _dup(self) -> None:
@@ -820,9 +1028,7 @@ class _RolePage(QWidget):
         d = M.duplicate(e.directive)
         if e.locked:
             d.overrides_designator = None
-        self.entries.append(M.Entry(directive=d))
-        self.refresh(select_id=d.id)
-        self.changed.emit()
+        self.add_entry(M.Entry(directive=d))
 
     def _remove(self) -> None:
         e = self.editor.entry
@@ -879,92 +1085,204 @@ class _RolePage(QWidget):
         self.changed.emit()
 
 
-class ManualSetupDialog(QDialog):
-    def __init__(self, parent, *, view, editor_directives, metadata,
-                 preset=None) -> None:
-        """``preset`` is a new directive (see :func:`M.preset`) to add and
-        open straight away - the Topology tab's click-to-add on a tag."""
-        super().__init__(parent)
-        self.setWindowTitle("Manual setup - sources, regulators and sinks")
-        self.resize(1040, 680)
-        # Work on the nets as drawn, like the auto-setup classifier: after the
-        # loader's 0 Ω merge a module's output (VOUT_PS1V8) and the rail it
-        # feeds (+PS_1V8) are one net, so the directives auto setup wrote
-        # would read as "no pin on VOUT_PS1V8". The absorbed links come back
-        # as bridges, and so do the project's SERIES elements (auto setup's
-        # accepted ferrites / sense resistors, the Bridges tab's) - the view
-        # may predate them.
-        view = view.schematic_view()
-        series = [(d.p_net.upper(), d.n_net.upper()) for d in editor_directives
-                  if d.role == "SERIES" and d.p_net and d.n_net]
-        if series:
-            view = dataclasses.replace(view, bridges=list(view.bridges) + series)
-        self.view = view
-        # Working copies: nothing in the project changes until Apply. Copper
-        # markers placed on the Board are listed too (values editable here,
-        # net and location on the Board).
-        self.entries: list[M.Entry] = [
-            M.Entry(directive=M.duplicate_keep_id(d))
-            for d in editor_directives
-            if (d.kind == "component" and d.role in ("SOURCE", "SINK", "REGULATOR"))
-            or M.is_listed_free_marker(d)
-        ]
-        # Set by "Apply and show on Board": the free marker to show.
-        self.locate_id: str | None = None
-        for e in self.entries:
-            md = next((m for m in (metadata or {}).get("directives") or []
-                       if m.get("designator") == e.directive.overrides_designator
-                       and m.get("schdoc") not in ("(editor)", "(auto-bridge)")), None)
-            e.schematic = md
-        self.entries += M.schematic_entries(metadata, editor_directives, view)
-        if preset is not None:
-            self.entries.append(M.Entry(directive=preset))
+# --- the whole page ----------------------------------------------------------------
 
+
+def entries_from_directives(editor_directives, metadata, view) -> list[M.Entry]:
+    """The rows for ``editor_directives``: working copies of the FYPA ones
+    (component-bound sources, regulators and sinks, and the listed free
+    markers), then the schematic directives no FYPA row overrides, locked."""
+    entries: list[M.Entry] = [
+        M.Entry(directive=M.duplicate_keep_id(d))
+        for d in editor_directives
+        if (d.kind == "component" and d.role in OWNED_ROLES)
+        or M.is_listed_free_marker(d)
+    ]
+    for e in entries:
+        e.schematic = next(
+            (m for m in (metadata or {}).get("directives") or []
+             if m.get("designator") == e.directive.overrides_designator
+             and m.get("schdoc") not in ("(editor)", "(auto-bridge)")), None)
+    return entries + M.schematic_entries(metadata, editor_directives, view)
+
+
+def tab_view(view, editor_directives):
+    """The view the tab works on: the nets as drawn, like the auto-setup
+    classifier. After the loader's 0 Ω merge a module's output (VOUT_PS1V8)
+    and the rail it feeds (+PS_1V8) are one net, so the directives auto setup
+    wrote would read as "no pin on VOUT_PS1V8". The absorbed links come back
+    as bridges, and so do the project's SERIES elements (auto setup's accepted
+    ferrites / sense resistors, the Bridges tab's)."""
+    out = view.schematic_view()
+    series = [(d.p_net.upper(), d.n_net.upper()) for d in editor_directives
+              if d.role == "SERIES" and d.p_net and d.n_net]
+    if series:
+        out = dataclasses.replace(out, bridges=list(out.bridges) + series)
+    return out
+
+
+# What the page is for: on the (i) after the sub-tabs, not as a paragraph
+# over the table.
+PAGE_HELP = (
+    "Every source, regulator and sink as a table. Pick a row's net, then the "
+    "part on that net, then (optionally) its pins; empty fields fill in from "
+    "the design. Click a row's Voltage / Current cell to type the value "
+    "straight in.<br><br>"
+    "<b>Changes apply as you make them.</b> A row with an error is kept, "
+    "marked &#10006;, and Solve waits until it is fixed.<br><br>"
+    "Schematic directives are shown locked; <b>Override</b> takes one over. "
+    "Free markers (&#9678;) are placed on the Board - their values can be "
+    "edited here. Series elements (sense resistors, ferrites, links) are on "
+    "the <b>Bridges</b> tab.")
+
+
+class _SubTabs(QWidget):
+    """A tab bar over stacked pages, with room on the bar's row for more
+    widgets (:attr:`header`) - a QTabWidget only has its two corners."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
         lay = QVBoxLayout(self)
-        intro = QLabel(
-            "Set up the power tree by hand. For each <b>source</b>, <b>regulator</b> or <b>sink</b> "
-            "pick its net, then the part on that net, then (optionally) its pins. "
-            "Empty fields fill in from the design. Schematic directives are shown "
-            "locked; <b>Override</b> takes one over. Free markers (◎) are placed "
-            "on the Board - their values can be edited here. Series elements (sense "
-            "resistors, ferrites, links) are set up on the <b>Bridges</b> tab.")
-        intro.setWordWrap(True)
-        intro.setTextFormat(Qt.RichText)
-        lay.addWidget(intro)
-        self.tabs = QTabWidget()
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        self.header = QHBoxLayout()
+        self.header.setContentsMargins(0, 0, 0, 0)
+        self.header.setSpacing(6)
+        self.bar = QTabBar()
+        self.bar.setExpanding(False)
+        self.bar.setDrawBase(False)
+        self.header.addWidget(self.bar, 0, Qt.AlignBottom)
+        lay.addLayout(self.header)
+        self.stack = QStackedWidget()
+        self.stack.setFrameShape(QFrame.StyledPanel)
+        lay.addWidget(self.stack, 1)
+        self.bar.currentChanged.connect(self.stack.setCurrentIndex)
+
+    def addTab(self, widget: QWidget, text: str) -> int:  # noqa: N802 - Qt name
+        self.stack.addWidget(widget)
+        return self.bar.addTab(text)
+
+    def currentWidget(self) -> QWidget | None:  # noqa: N802 - Qt name
+        return self.stack.currentWidget()
+
+    def setCurrentWidget(self, widget: QWidget) -> None:  # noqa: N802 - Qt name
+        i = self.stack.indexOf(widget)
+        if i >= 0:
+            self.bar.setCurrentIndex(i)
+
+
+class SourcesSinksPage(QWidget):
+    """The Sources & Sinks tab's content: a *Sources & regulators* and a
+    *Sinks* sub-tab, each a table with the selected row's form beside it.
+
+    There is no Apply: ``edited`` fires after every committed change to the
+    rows (a field left, a pick, Add, Duplicate, Remove, Override) and the
+    owner writes :meth:`result_directives` into the project."""
+
+    edited = Signal()
+    locate = Signal(str)          # a free marker's directive id
+    undo_requested = Signal()
+    redo_requested = Signal()
+
+    def __init__(self, view, entries: list[M.Entry], parent=None) -> None:
+        super().__init__(parent)
+        self.view = view
+        self.entries: list[M.Entry] = entries
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        # One row: the two sub-tabs, the (i) with what the page is for, and
+        # Undo / Redo at the right - no paragraph over the table.
+        self.tabs = _SubTabs()
         self.supplies = _RolePage("supply", view, self.entries)
         self.loads = _RolePage("load", view, self.entries)
         self.tabs.addTab(self.supplies, "Sources && regulators")
         self.tabs.addTab(self.loads, "Sinks")
+        head = self.tabs.header
+        self.help_badge = HelpBadge(PAGE_HELP)
+        head.addSpacing(2)
+        head.addWidget(self.help_badge, 0, Qt.AlignVCenter)
+        head.addStretch(1)
+        self.undo_btn = QPushButton("Undo")
+        self.undo_btn.setToolTip("Undo the last change made on this tab (Ctrl+Z)")
+        self.undo_btn.clicked.connect(self.undo_requested.emit)
+        self.redo_btn = QPushButton("Redo")
+        self.redo_btn.setToolTip("Redo the last undone change (Ctrl+Y)")
+        self.redo_btn.clicked.connect(self.redo_requested.emit)
+        for b in (self.undo_btn, self.redo_btn):
+            b.setEnabled(False)
+            head.addWidget(b, 0, Qt.AlignVCenter)
+        head.addSpacing(2)
         for page in (self.supplies, self.loads):
-            page.changed.connect(self._revalidate)
-            page.locate.connect(self._locate)
+            page.changed.connect(self._on_changed)
+            page.locate.connect(self.locate.emit)
         lay.addWidget(self.tabs, 1)
         self.issues = QLabel("")
+        self.issues.setAlignment(Qt.AlignLeft | Qt.AlignTop)
         self.issues.setWordWrap(True)
         self.issues.setTextFormat(Qt.RichText)
-        lay.addWidget(self.issues)
-        btns = QHBoxLayout()
-        btns.addStretch(1)
-        cancel = QPushButton("Cancel")
-        cancel.clicked.connect(self.reject)
-        self.apply_btn = QPushButton("Apply")
-        self.apply_btn.setDefault(True)
-        self.apply_btn.clicked.connect(self.accept)
-        btns.addWidget(cancel)
-        btns.addWidget(self.apply_btn)
-        lay.addLayout(btns)
-        if preset is not None:
-            page = self.loads if preset.role == "SINK" else self.supplies
-            self.tabs.setCurrentWidget(page)
-            page.refresh(select_id=preset.id)
-            ed = page.editor
-            # Focus whatever is still to fill in: the part, else the value.
-            (ed.part if not preset.designator else ed.value).setFocus()
-        self._revalidate()
+        # A few lines, then it scrolls: a long list here must not stop the
+        # page shrinking when the Design issues panel opens.
+        issues_box = _scrolling(self.issues)
+        issues_box.setMaximumHeight(self.issues.fontMetrics().lineSpacing() * 5 + 6)
+        lay.addWidget(issues_box)
+        self.last_issues: list[M.Issue] = []
+        self.revalidate()
 
-    def _revalidate(self) -> None:
+    def pages(self) -> tuple[_RolePage, _RolePage]:
+        return (self.supplies, self.loads)
+
+    def set_view(self, view) -> None:
+        self.view = view
+        for page in self.pages():
+            page.set_view(view)
+
+    def set_entries(self, entries: list[M.Entry], select_id: str | None = None) -> None:
+        """Swap in fresh rows (the project changed elsewhere, or an undo),
+        keeping the selected row where it still exists."""
+        keep = select_id or self.current_id()
+        self.entries[:] = entries
+        for page in self.pages():
+            page.refresh(select_id=keep if page.entry_by_id(keep) else None)
+        self.revalidate()
+
+    def current_id(self) -> str | None:
+        page = self.tabs.currentWidget()
+        e = page.editor.entry if page is not None else None
+        return e.directive.id if e is not None else None
+
+    def select(self, directive_id: str) -> bool:
+        """Show the row of ``directive_id`` on its sub-tab."""
+        for page in self.pages():
+            if page.entry_by_id(directive_id) is not None and any(
+                    e.directive.id == directive_id for e in page.mine()):
+                self.tabs.setCurrentWidget(page)
+                if page.row_of(directive_id) >= 0 and page.table.isRowHidden(
+                        page.row_of(directive_id)):
+                    page.col_filter.clear_all()
+                page.refresh(select_id=directive_id)
+                return True
+        return False
+
+    def add_preset(self, d: EditorDirective) -> None:
+        """Add the new row ``d`` (the Topology tab's click-to-add) and open it,
+        with focus on whatever is still to fill in: the part, else the value."""
+        page = self.loads if d.role == "SINK" else self.supplies
+        self.tabs.setCurrentWidget(page)
+        page.add_entry(M.Entry(directive=d))
+        ed = page.editor
+        (ed.part if not d.designator else ed.value).setFocus()
+
+    def set_undo_state(self, can_undo: bool, can_redo: bool) -> None:
+        self.undo_btn.setEnabled(can_undo)
+        self.redo_btn.setEnabled(can_redo)
+
+    def _on_changed(self) -> None:
+        self.revalidate()
+        self.edited.emit()
+
+    def revalidate(self) -> list[M.Issue]:
         issues = M.validate(self.entries, self.view)
+        self.last_issues = issues
         errs = [i for i in issues if i.level == "error"]
         warns = [i for i in issues if i.level == "warning"]
         t = _T()
@@ -975,24 +1293,24 @@ class ManualSetupDialog(QDialog):
         if more > 0:
             lines.append(f"… and {more} more")
         self.issues.setText("<br>".join(lines))
-        err_ids = {i.entry_id for i in errs}
-        warn_ids = {i.entry_id for i in warns}
-        for page in (self.supplies, self.loads):
-            page.mark_issues(err_ids, warn_ids)
-        n = sum(1 for e in self.entries if not e.locked)
-        self.apply_btn.setEnabled(not errs)
-        self.apply_btn.setText(f"Apply ({n} FYPA entr{'y' if n == 1 else 'ies'})")
-        for page in (self.supplies, self.loads):
-            page.editor.locate_btn.setEnabled(not errs)
+        first: dict[str, tuple[str, str]] = {}
+        for i in errs + warns:
+            first.setdefault(i.entry_id, (i.level, _short_issue(i.text)))
+        for page in self.pages():
+            page.mark_issues(first)
+        return issues
 
-    def _locate(self, directive_id: str) -> None:
-        """Apply, then have the caller show this free marker on the Board."""
-        if not self.apply_btn.isEnabled():
-            return
-        self.locate_id = directive_id
-        self.accept()
-
-    def result_directives(self):
-        """The edited supplies, loads and free markers (FYPA-owned rows
-        only)."""
+    def result_directives(self) -> list[EditorDirective]:
+        """The FYPA-owned rows' directives (locked schematic rows aside)."""
         return [e.directive for e in self.entries if not e.locked]
+
+
+def _short_issue(text: str) -> str:
+    """The table's Issues cell: the message without the row's own name,
+    which the Part column already shows ("U3: pick the net" -> "pick the
+    net")."""
+    head, sep, rest = text.partition(": ")
+    return rest if sep and rest else text
+
+
+__all__ = ["OWNED_ROLES", "SourcesSinksPage", "entries_from_directives", "tab_view"]

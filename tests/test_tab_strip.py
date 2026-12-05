@@ -243,7 +243,9 @@ def test_board_carries_the_results_marks_but_is_never_dimmed(qapp):
     board = lambda v: v._heatmap_tab_index  # noqa: E731
     unsolved = _Viewer(stub=True)
     s = unsolved._tab_strip
-    assert s.tab_pending(board(unsolved))
+    # No pending icon: that says a tab is no use until something is run,
+    # and the Board is in use for setup before any solve.
+    assert not s.tab_pending(board(unsolved))
     assert s.tab_state(board(unsolved)) == ""
     assert "After a solve" in s.tab_button(board(unsolved)).toolTip()
     # Topology draws no results yet, so it doesn't promise any.

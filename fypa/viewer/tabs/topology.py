@@ -726,7 +726,7 @@ class _TopologyTabMixin:
             "Add handles",
             "Show a dashed \"+ SINK (n)\" tap under each rail's last load when "
             "more parts on the rail (ICs, connectors) could be a load. Click one "
-            "to add a SINK there in Manual setup. Needs the Altium / KiCad design "
+            "to add a SINK there on the Sources & Sinks tab. Needs the Altium / KiCad design "
             "loaded.",
             self._topology_show_add_handles,
             self._on_topology_add_handles_toggled)
@@ -768,7 +768,6 @@ class _TopologyTabMixin:
         # padding for the label.
         from fypa.viewer.assets import (
             _autosetup_icon,
-            _manual_setup_icon,
             _whatif_icon,
         )
 
@@ -796,7 +795,6 @@ class _TopologyTabMixin:
             b.clicked.connect(slot)
             return b
 
-        accent = _t["accent"]
         # Auto setup: pastel yellow, a touch deeper on the light theme so the
         # label still reads against near-white.
         from fypa.viewer.theme import current_theme_mode
@@ -809,11 +807,6 @@ class _TopologyTabMixin:
             "design (and a datasheet folder, if you have one), then review "
             "and apply them.",
             self._topology_run_autosetup)
-        self._topology_manual_btn = _big_btn(
-            "Manual setup…", _manual_setup_icon(accent, _t["bg"]), accent,
-            "Add and edit sources, regulators and sinks by hand: pick a net, "
-            "the part on it and its pins, in one list per kind.",
-            self._topology_run_manual_setup)
         # Same pastel orange and badge as the Board's What-If button. Shows
         # the What-If panel on this tab's right-hand side, in place of the
         # part sidebar; open / closed is kept apart from the Board's.
@@ -855,8 +848,7 @@ class _TopologyTabMixin:
         # by hand.
         from fypa.viewer.editor.hover_expand import HoverExpander
 
-        setup_btns = (self._topology_autosetup_btn, self._topology_manual_btn,
-                      self._topology_whatif_btn)
+        setup_btns = (self._topology_autosetup_btn, self._topology_whatif_btn)
         y = 8
         for b in setup_btns:
             b.setParent(self._topology_view)
@@ -868,8 +860,6 @@ class _TopologyTabMixin:
         self._topology_expanders = {
             self._topology_autosetup_btn: HoverExpander(
                 self._topology_autosetup_btn, lambda: "Auto setup…", always),
-            self._topology_manual_btn: HoverExpander(
-                self._topology_manual_btn, lambda: "Manual setup…", always),
             wbtn: HoverExpander(wbtn, lambda: "What-If", always),
         }
         self._topology_setup_btns = setup_btns
@@ -1122,7 +1112,7 @@ class _TopologyTabMixin:
 
     def _topology_loaded_for_setup(self, title: str = "Auto setup"):
         """The loaded design, or ``None`` after telling the user why not
-        (in a message box titled ``title`` - Auto setup, Manual setup or
+        (in a message box titled ``title`` - Auto setup, Sources & Sinks or
         Import setup, whichever asked).
 
         A viewer opened through the solve cache (or from a bare solve
@@ -1177,7 +1167,15 @@ class _TopologyTabMixin:
         msg = f"Auto setup added {added} directive(s)"
         if skipped:
             msg += f"; {skipped} skipped (already present)"
-        self.statusBar().showMessage(msg + " - press Solve.", 10000)
+        bar = self.statusBar()
+        notify = getattr(bar, "notify", None)
+        if added and notify is not None:
+            # Offer the result as a table to review.
+            link = "Review them on Sources & Sinks"
+            notify(f"{msg}. {link}, or press Solve.", 15000, link=link,
+                   on_link=lambda: self._open_sources_sinks())
+        else:
+            bar.showMessage(msg + " - press Solve.", 10000)
 
     def _topology_apply_suggestions(self, suggestions) -> tuple[int, int]:
         """Turn accepted suggestions into editor directives (no duplicates)."""
@@ -1212,81 +1210,6 @@ class _TopologyTabMixin:
         self._schedule_topology_refresh()
         self._refresh_solve_button()
 
-    def _topology_run_manual_setup(self, *, net: str | None = None,
-                                   role: str | None = None) -> None:
-        """Open the Manual setup wizard. With ``net`` and ``role`` (SOURCE,
-        REGULATOR or SINK - the click-to-add menu on an undriven / no-load
-        tag) it opens on a new entry for that net, prefilled from the
-        auto-setup classifier's pick when it has one."""
-        from fypa.autosetup import manual as M
-        from fypa.project_file import ensure_marker_names
-        from fypa.viewer.manual_setup_dialog import ManualSetupDialog
-
-        pair = self._topology_design_view()
-        if pair is None:
-            return
-        result, view = pair
-        project = self._ensure_project()
-        preset = None
-        if net and role:
-            from fypa.autosetup import candidates_for_net
-
-            cands = candidates_for_net(view, result, net, role)
-            drawn: set[str] = set()
-            if role == "SINK":
-                # A new load on a rail is a *different* part: never preset
-                # one already drawn on it (the existing sink, its source…).
-                drawn = self._topology_parts_on_net(net)
-                cands = [c for c in cands if c.designator.upper() not in drawn]
-            pick = cands[0] if cands and cands[0].confidence >= 0.5 else None
-            preset = M.preset(view, net, role, pick, taken=drawn)
-        dlg = ManualSetupDialog(self, view=view,
-                                editor_directives=list(project.editor_directives),
-                                metadata=self.metadata, preset=preset)
-        if not dlg.exec():
-            return
-        # The dialog owns supplies and loads bound to parts and the copper
-        # source / sink markers; series elements (Bridges tab) are kept
-        # as-is. Edited rows stay where they were in the project's list (so
-        # an untouched setup compares equal), removed ones drop out and new
-        # ones go at the end.
-        owned = ("SOURCE", "SINK", "REGULATOR")
-        before = [d.to_dict() for d in project.editor_directives]
-        edited = {d.id: d for d in dlg.result_directives()}
-        merged = []
-        for d in project.editor_directives:
-            mine = ((d.kind == "component" and d.role in owned)
-                    or M.is_listed_free_marker(d))
-            if not mine:
-                merged.append(d)
-            elif d.id in edited:
-                merged.append(edited.pop(d.id))
-        project.editor_directives = merged + list(edited.values())
-        ensure_marker_names(project.editor_directives)   # names left blank
-        if [d.to_dict() for d in project.editor_directives] != before:
-            self._topology_close_sidebar()
-            self._topology_directives_changed()
-            self.statusBar().showMessage(
-                "Manual setup applied - press Solve.", 8000)
-        if dlg.locate_id:
-            self._topology_show_marker_on_board(dlg.locate_id)
-
-    def _topology_show_marker_on_board(self, directive_id: str) -> None:
-        """Switch to the Board zoomed to a free marker (Manual setup's
-        "Apply and show on Board"), selecting it when editor mode is on."""
-        project = self._ensure_project()
-        d = project.directive_by_id(directive_id)
-        if d is None or d.anchor_xy is None:
-            return
-        self._topology_close_sidebar()
-        self._jump_to_xy(float(d.anchor_xy[0]), float(d.anchor_xy[1]),
-                         [d.layer_id] if d.layer_id is not None else [])
-        if getattr(self, "_editor_mode", False):
-            self._select_free_marker(d)
-        else:
-            self.statusBar().showMessage(
-                "Turn on editor mode to move this marker or change its net.", 8000)
-
     def _topology_parts_on_net(self, net: str) -> set[str]:
         """Designators (upper) of parts drawn with a port on ``net``."""
         model = getattr(self, "_topology_model", None)
@@ -1298,33 +1221,17 @@ class _TopologyTabMixin:
             if any(p.net == net for p in n.ports)
         }
 
-    def _topology_design_view(self):
-        """Design view for click-to-add - the last auto-setup run's, or a
-        quick one without the power-port scan."""
-        last = getattr(self, "_autosetup_last", None)
-        if last is not None:
-            return last
-        loaded = self._topology_loaded_for_setup("Manual setup")
-        if loaded is None:
-            return None
-        from fypa.autosetup import build_design_view, suggest
-
-        project = self._ensure_project()
-        view = build_design_view(loaded, editor_directives=project.editor_directives,
-                                 scan_schdocs=False)
-        return suggest(view), view
-
     def _topology_tag_menu(self, tag, global_pos) -> None:
         """Click on an undriven / no-load tag: offer to add what's missing."""
         menu = QMenu(self)
         net = tag.net
         if tag.kind == "undriven":
             menu.addAction(f"Add a SOURCE on {net}…",
-                           lambda: self._topology_run_manual_setup(net=net, role="SOURCE"))
+                           lambda: self._open_sources_sinks(net=net, role="SOURCE"))
             menu.addAction(f"Add a REGULATOR feeding {net}…",
-                           lambda: self._topology_run_manual_setup(net=net, role="REGULATOR"))
+                           lambda: self._open_sources_sinks(net=net, role="REGULATOR"))
         menu.addAction(f"Add a SINK on {net}…",
-                       lambda: self._topology_run_manual_setup(net=net, role="SINK"))
+                       lambda: self._open_sources_sinks(net=net, role="SINK"))
         if tag.target is not None:
             menu.addSeparator()
             menu.addAction("Jump to where it continues",
@@ -1494,7 +1401,7 @@ class _TopologyTabMixin:
         cache = getattr(self, "_topology_cands_cache", None)
         if cache is not None and cache[0] is view:
             return cache[1]
-        # Same "likely load" rule as Manual setup's load picker, so the
+        # Same "likely load" rule as the Sources & Sinks load picker, so the
         # handle's n is the number of parts that picker lists.
         out = (M.likely_loads_by_net(view), M.premerge_parts_by_net(view))
         self._topology_cands_cache = (view, out)
@@ -1786,7 +1693,7 @@ class _TopologyTabMixin:
         * a part's ⌖ icon → jump to it on the Board;
         * a tag that continues elsewhere → pan to the other end;
         * an undriven / no-load tag → menu to add a source, regulator or sink;
-        * a "+ SINK (n)" handle → Manual setup on a new load for that rail;
+        * a "+ SINK (n)" handle → Sources & Sinks, on a new load for that rail;
         * a row's header → collapse / expand that row;
         * a part → its PDN properties in the sidebar (the editor form);
         * empty space → close the sidebar."""
@@ -1807,7 +1714,7 @@ class _TopologyTabMixin:
         if tag is not None:
             if tag.kind == "add" and tag.net:
                 self._topology_close_sidebar()
-                self._topology_run_manual_setup(net=tag.net, role="SINK")
+                self._open_sources_sinks(net=tag.net, role="SINK")
             elif tag.kind in ("undriven", "end") and tag.net:
                 self._topology_tag_menu(tag, event.globalPosition().toPoint())
             elif tag.target is not None:

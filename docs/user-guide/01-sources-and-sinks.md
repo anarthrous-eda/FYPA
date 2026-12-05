@@ -370,7 +370,7 @@ Indexed channels use `PDNn_SENSE_DES` and so on. Without the schematic,
 set it on a component-bound SOURCE or REGULATOR in the Board editor
 (*Sense DES* / *Sense N DES* and their pin lists - see
 Step 6c of [Section 2.3](02-sources-and-sinks-editor.md#23-attaching-a-source-or-sink-to-a-component))
-or in Manual setup (*Sense at* / *Sense return at*). Overriding a
+or on the [Sources & Sinks tab](05-viewer-tour.md#53-the-sources--sinks-tab) (*Sense at* / *Sense return at*). Overriding a
 remote-sensed schematic directive carries its sense parts and pins
 across.
 

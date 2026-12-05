@@ -1,4 +1,4 @@
-"""Manual setup: the logic behind the Topology tab's Manual setup wizard.
+"""Manual setup: the logic behind the Sources & Sinks tab's tables.
 
 The wizard edits a working list of FYPA editor directives - supplies
 (SOURCE / REGULATOR) and loads (SINK) bound to parts - the way KiPI's PI

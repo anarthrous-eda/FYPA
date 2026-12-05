@@ -556,6 +556,9 @@ class _DesignIssuesMixin:
             md if isinstance(md, dict) else None,
             bridges_as_warnings=bridges)
         issues = list(issues) + self._ac_design_issues()
+        rows = getattr(self, "_sources_sinks_design_issues", None)
+        if rows is not None:
+            issues += rows()
         changed = tuple(issues) != self._design_issues
         self._design_issues = tuple(issues)
         if changed:
@@ -692,6 +695,9 @@ class _DesignIssuesMixin:
         if issue.kind == "setup-held":
             from fypa.viewer.setup_restore import open_setup_review
             open_setup_review(self)
+            return
+        if issue.kind == "setup-row-error":
+            self._open_sources_sinks(select_id=issue.ref or None)
             return
         targets = [d.upper() for d in self._issue_target_designators(issue)]
         if targets and self._issue_jump_topology(targets):

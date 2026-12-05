@@ -2386,7 +2386,11 @@ class _EditorFormMixin:
     def _undo_marker_action(self) -> None:
         """Undo the most recent free-marker edit (move or delete). Outside
         Edit Mode, with the What-If panel open on the Board, it undoes the
-        selected what-if's last punched-via change instead."""
+        selected what-if's last punched-via change instead. On the Sources &
+        Sinks tab it undoes that tab's last change."""
+        if getattr(self, "_sources_sinks_tab_is_current", lambda: False)():
+            self._sources_sinks_undo()
+            return
         if (not self._editor_mode
                 and getattr(self, "_whatif_punch_undo_available",
                             lambda: False)()):
@@ -2434,7 +2438,11 @@ class _EditorFormMixin:
 
     def _redo_marker_action(self) -> None:
         """Redo the most recently undone free-marker edit (or, outside Edit
-        Mode with the What-If panel open, the last undone via change)."""
+        Mode with the What-If panel open, the last undone via change; on the
+        Sources & Sinks tab, that tab's last undone change)."""
+        if getattr(self, "_sources_sinks_tab_is_current", lambda: False)():
+            self._sources_sinks_undo(redo=True)
+            return
         if (not self._editor_mode
                 and getattr(self, "_whatif_punch_undo_available",
                             lambda: False)()):

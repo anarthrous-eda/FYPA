@@ -55,12 +55,12 @@ These things change when editor mode is active:
 2. Two extra buttons appear next to the toggle: a red up-triangle
    (**SOURCE**) and a blue down-triangle (**SINK**). These are the free
    marker buttons, covered in 2.4.
-3. **Auto setup…** (yellow sparkle) and **Manual setup…** (wrench)
-   appear in the button column - the same two wizards
-   as on the Topology tab. Like every button in that column (and the
-   Edit and What-If buttons in viewer mode) they are icon-only
-   squares; rest the mouse on one for a moment and it widens to show
-   its name, shrinking back when the mouse leaves. The What-If button is
+3. **Auto setup…** (yellow sparkle) appears under them, as on the
+   Topology tab. Like the Edit and What-If buttons in viewer mode it is
+   an icon-only square; rest the mouse on it for a moment and it widens
+   to show its name, shrinking back when the mouse leaves. (To set up
+   sources and sinks as a table, use the
+   [Sources & Sinks tab](05-viewer-tour.md#53-the-sources--sinks-tab).) The What-If button is
    hidden until you leave editor mode.
 4. The **PDN Editor** panel slides in on the right-hand side.
 5. Left-drag on empty board sweeps a selection box, for editing several
@@ -154,7 +154,7 @@ two-net.
 
 Under each net of a component (**Pins** / **P pins**, **N pins**, and a
 regulator's **OUT pins**, **GND pins** and **IN pins**) is a pin list,
-the same one Manual setup uses. **All of its pins on NET (n)** is ticked
+the same one the Sources & Sinks tab uses. **All of its pins on NET (n)** is ticked
 to start with: the directive uses every pad of the part on that net,
 including pads a later pinout change adds. Untick it to see the part's
 pads on the net (pad number and, when the design is loaded, pin name),
@@ -255,7 +255,7 @@ The flow is identical to 2.3, with these differences:
   name when you drop it: `SRC1`, `SRC2` ... for sources, `SNK1` ... for
   sinks. Type your own in the **Name** box at the top of the panel (for
   example `Bench PSU`) and **Apply**; clear the box to go back to the
-  automatic name. The name is what the Topology tab, Manual setup, the
+  automatic name. The name is what the Topology tab, the Sources & Sinks tab, the
   Board hover and the design report call the marker. An automatic name
   follows the role: switch `SRC3` to a sink and it becomes the next free
   `SNK` number. Projects saved before markers had names number them in
@@ -494,7 +494,7 @@ re-running the FEM.
 ## 2.9 The setup file beside the board
 
 Every source, sink, regulator and series element you set up in FYPA -
-on the board, with Auto setup or with Manual setup - is also saved
+on the board, with Auto setup or on the Sources & Sinks tab - is also saved
 automatically to `<Board>.fypa-setup.json`, next to the `.PcbDoc`. There
 is nothing to press: the file is rewritten a moment after each change,
 and deleted again if you remove everything. A board imported without its

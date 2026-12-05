@@ -313,6 +313,9 @@ class _LayerPanelMixin:
                 if k[0] in self._rails
             }
 
+        # No solve yet (a stub): a rail has nothing to show, so its eyes are
+        # off and disabled - like a pending rail's - until the first solve.
+        unsolved = self._rails_unsolved()
         for rail in self._rails:
             members = self._rail_display_members(rail)
             has_subnets = len(members) > 1
@@ -344,6 +347,9 @@ class _LayerPanelMixin:
                 label_text=rail,
                 bold=False,
             )
+            if unsolved:
+                row.setStyleSheet(
+                    f"color: {_T()['fg_muted']}; font-style: italic;")
             item = QListWidgetItem()
             item.setFlags(Qt.ItemIsEnabled)
             self.rail_list.addItem(item)
@@ -391,7 +397,9 @@ class _LayerPanelMixin:
                     )
                     self._subnet_eye_buttons[rail][net] = subnet_eye
                     key = (rail, net)
-                    if preserve_visibility and key in saved_subnets:
+                    if unsolved:
+                        vis = False
+                    elif preserve_visibility and key in saved_subnets:
                         vis = saved_subnets[key]
                     elif preserve_visibility and rail in saved_rails:
                         vis = saved_rails[rail]
@@ -401,7 +409,9 @@ class _LayerPanelMixin:
                 self._sync_rail_eye_from_subnets(rail)
                 self._sync_rail_tree_node_partials(rail)
             else:
-                if preserve_visibility and rail in saved_rails:
+                if unsolved:
+                    vis = False
+                elif preserve_visibility and rail in saved_rails:
                     vis = saved_rails[rail]
                 else:
                     vis = self._default_rail_visible(rail)
@@ -411,11 +421,40 @@ class _LayerPanelMixin:
                 self._insert_subnet_rows(rail, after_item=item)
 
         self._sync_all_rails_eye()
+        self._sync_rail_eyes_enabled()
         apply_focus = getattr(self, "_apply_focus_to_rail_list", None)
         if apply_focus is not None:
             apply_focus()  # also sets the height
         else:
             self._update_rail_list_height()
+
+    _UNSOLVED_RAIL_TIP = "Not solved yet - press Solve to show this rail."
+
+    def _rails_unsolved(self) -> bool:
+        """No solve to show yet (an unsolved stub): the rails can't be shown."""
+        info = getattr(getattr(self, "solution", None), "solver_info", None)
+        return bool((info or {}).get("stub", False))
+
+    def _sync_rail_eyes_enabled(self) -> None:
+        """Disable every rail eye - All Rails, each rail, each subnet - while
+        there is no solve, with a tooltip saying why; enable them after."""
+        unsolved = self._rails_unsolved()
+        eyes = [eye for _n, eye in self._rail_eye_buttons]
+        eyes += [e for nets in self._subnet_eye_buttons.values()
+                 for e in nets.values()]
+        all_eye = getattr(self, "_all_rails_eye", None)
+        if all_eye is not None:
+            eyes.append(all_eye)
+        for eye in eyes:
+            if not _qt_widget_alive(eye):
+                continue
+            eye.setEnabled(not unsolved)
+            if unsolved:
+                eye.setToolTip(self._UNSOLVED_RAIL_TIP)
+            elif eye.toolTip() == self._UNSOLVED_RAIL_TIP:
+                # Back to the eye's own show / hide tooltip.
+                eye._custom_tip = False
+                eye._apply_icon()
 
     def _insert_subnet_rows(
         self, rail: str, *, after_item: QListWidgetItem, pending: bool = False,
@@ -1115,7 +1154,11 @@ class _LayerPanelMixin:
 
     def _visible_rails(self) -> list[str]:
         """Names of the rails currently visible (eye open), in the
-        sort order they were registered (matches the rail list UI)."""
+        sort order they were registered (matches the rail list UI). None
+        while there is no solve to show (see :meth:`_rails_unsolved`)."""
+        unsolved = getattr(self, "_rails_unsolved", None)
+        if unsolved is not None and unsolved():
+            return []
         out: list[str] = []
         for name, eye in self._rail_eye_buttons:
             subnets = self._subnet_eye_buttons.get(name)

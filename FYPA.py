@@ -12,7 +12,7 @@ import sys
 
 if __name__ == "__main__":
     # Required on Windows when frozen with PyInstaller. pdnsolver runs the
-    # mesher in a ProcessPoolExecutor; on Windows the workers re-launch this
+    # mesher in a ProcessPoocommit lExecutor; on Windows the workers re-launch this
     # same .exe under the 'spawn' start method, and without freeze_support()
     # each child would re-enter main() instead of the worker bootstrap -
     # an infinite-loop GUI spawn. No-op in a dev checkout and on POSIX.

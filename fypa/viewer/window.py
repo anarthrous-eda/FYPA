@@ -53,6 +53,7 @@ from fypa.viewer.tabs.impedance import _ImpedanceTabMixin
 from fypa.viewer.tabs.messages import _MessagesTabMixin
 from fypa.viewer.tabs.nodes import _NodesTabMixin
 from fypa.viewer.tabs.properties import _PropertiesTabMixin
+from fypa.viewer.tabs.sources_sinks import _SourcesSinksTabMixin
 from fypa.viewer.tabs.topology import _TopologyTabMixin
 from fypa.viewer.tabs.vias import _ViasTabMixin
 from fypa.viewer.theme import _T
@@ -98,6 +99,7 @@ class PdnViewer(
     _DesignFetchMixin,
     _PropertiesTabMixin,
     _TopologyTabMixin,
+    _SourcesSinksTabMixin,
     _NodesTabMixin,
     _ViasTabMixin,
     _BridgesTabMixin,

@@ -69,6 +69,8 @@ class TabSpec:
 _TAB_SPECS: tuple[TabSpec, ...] = (
     TabSpec("_topology_tab_index", "_build_topology_tab", "Topology",
             resets=(("_topology_populated", False),)),
+    TabSpec("_sources_sinks_tab_index", "_build_sources_sinks_tab",
+            "Sources && Sinks"),
     TabSpec("_properties_tab_index", "_build_properties_tab", "Properties"),
     TabSpec("_bridges_tab_index", "_build_bridges_tab", "Bridges",
             resets=(("_bridges_table_populated", False),),
@@ -918,7 +920,8 @@ class _UiBuildMixin:
                       idx("_topology_tab_index")],
                      caption="VIEWS", key="views", tone="accent",
                      tone_end="dim"),
-            TabGroup([idx("_properties_tab_index"),
+            TabGroup([idx("_sources_sinks_tab_index"),
+                      idx("_properties_tab_index"),
                       idx("_bridges_tab_index"),
                       idx("_capmodels_tab_index")],
                      caption="SETUP", key="setup", tone="accent"),
@@ -965,10 +968,10 @@ class _UiBuildMixin:
                                  stale: bool, results_tone: str) -> None:
         """Keep the VIEWS group in step with the results: its bracket ends
         in the results caption's colour, the Topology tab's open bar shades
-        the same way, and a view that shows results carries the results
-        tabs' marks - the pending icon before the first solve (it works for
-        setup now; results arrive later), italics while out of date. Never
-        dimmed: a view is always usable for setup."""
+        the same way, and a view that shows results is in italics while
+        they are out of date. Never dimmed, and no pending icon before the
+        first solve: that icon says a tab is no use until something is run,
+        and a view is always usable for setup."""
         strip.set_group_caption("views", "VIEWS", "accent", results_tone)
         topo = getattr(self, "_topology_tab_index", -1)
         if topo >= 0:
@@ -981,7 +984,7 @@ class _UiBuildMixin:
         for index, what in views:
             if index < 0:
                 continue
-            strip.set_tab_pending(index, not has_results)
+            strip.set_tab_pending(index, False)
             if not has_results:
                 strip.set_tab_state(
                     index, "",
