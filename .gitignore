@@ -76,3 +76,5 @@ scripts/py314.local.json
 # Fork-local team config (team/test-combined.json is tracked on team/local only)
 team/*
 !team/test-combined.json
+# Local altium_monkey checkout (not part of FYPA)
+altium_monkey/
