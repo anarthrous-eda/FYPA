@@ -367,11 +367,19 @@ def prune_missing_recent_projects() -> list[dict]:
 
 
 def _remove_recent_project_entry(entry: dict) -> None:
-    norm = _normalize_recent_entry(entry)
-    if norm is None:
+    _remove_recent_project_entries([entry])
+
+
+def _remove_recent_project_entries(entries) -> None:
+    """Drop several entries in one write (one listener refresh)."""
+    keys = set()
+    for entry in entries:
+        norm = _normalize_recent_entry(entry)
+        if norm is not None:
+            keys.add(_recent_entry_key(norm))
+    if not keys:
         return
-    key = _recent_entry_key(norm)
-    kept = [e for e in load_recent_projects() if _recent_entry_key(e) != key]
+    kept = [e for e in load_recent_projects() if _recent_entry_key(e) not in keys]
     _save_recent_projects(kept)
 
 

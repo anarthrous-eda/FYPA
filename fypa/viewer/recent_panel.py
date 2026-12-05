@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
 
 from fypa.viewer.prefs import (
     _recent_entry_exists,
+    _remove_recent_project_entries,
     _remove_recent_project_entry,
     add_recent_projects_listener,
     clear_recent_projects,
@@ -198,7 +199,10 @@ class RecentPanel(QWidget):
         self._table.setTextElideMode(Qt.ElideMiddle)
         self._table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self._table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self._table.setSelectionMode(QAbstractItemView.SingleSelection)
+        # Ctrl+click toggles rows, Shift+click selects a range; several
+        # selected rows can only be removed together (the row icons still
+        # open just their own row).
+        self._table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self._table.setFocusPolicy(Qt.NoFocus)
         self._table.setContextMenuPolicy(Qt.CustomContextMenu)
         self._table.customContextMenuRequested.connect(self._on_context_menu)
@@ -385,12 +389,22 @@ class RecentPanel(QWidget):
             0, lambda: _open_recent_project(self._window, entry, clean=clean),
         )
 
+    def _selected_rows(self) -> list[int]:
+        return sorted({i.row() for i in self._table.selectionModel().selectedRows()})
+
     def _on_context_menu(self, pos) -> None:
         row = self._table.rowAt(pos.y())
         if not 0 <= row < len(self._entries):
             return
         entry = self._entries[row]
         menu = QMenu(self)
+        rows = self._selected_rows()
+        if len(rows) > 1 and row in rows:
+            chosen = [dict(self._entries[r]) for r in rows]
+            menu.addAction("Remove from list",
+                           lambda: _remove_recent_project_entries(chosen))
+            menu.exec(self._table.viewport().mapToGlobal(pos))
+            return
         if entry.get("kind") == "altium":
             menu.addAction("Import", lambda: self._open_row(row, clean=False))
             menu.addAction("Clean import", lambda: self._open_row(row, clean=True))

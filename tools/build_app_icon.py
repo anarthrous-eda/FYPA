@@ -35,7 +35,9 @@ def _icon_png(size: int) -> bytes:
     p.end()
     buf = QBuffer()
     buf.open(QIODevice.OpenModeFlag.WriteOnly)
-    img.save(buf, "PNG")
+    # The stubs type format as bytes, but PySide6 rejects bytes at run time
+    # and wants a str.
+    img.save(buf, "PNG")  # ty: ignore[no-matching-overload]
     return bytes(buf.data().data())
 
 

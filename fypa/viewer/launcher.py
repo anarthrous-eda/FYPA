@@ -24,8 +24,8 @@ from fypa.viewer.assets import (
     _force_native_window_icon,
     _load_app_icon,
     _load_fypa_fangs_pixmap,
-    _load_fypa_text_pixmap,
     _set_window_aumid,
+    fypa_wordmark_pixmap,
 )
 from fypa.viewer.diagnostics import (
     _maybe_warn_needs_directives,
@@ -138,51 +138,22 @@ class LauncherWindow(_SettingsTabMixin, QMainWindow):
         centre = QWidget(self)
         layout = QVBoxLayout(centre)
         layout.setContentsMargins(40, 40, 40, 40)
-        # Use clickable <a> links (with linkActivated) so the user can
-        # launch each File-menu action from this welcome screen too.
-        link_style = (
-            f"color:{t['accent']}; text-decoration:underline; font-weight:600;"
-        )
-        # The product title sits above the mode cards; the rest of the
-        # welcome text below them.
+        # The product title sits under the wordmark, above the mode cards; as
+        # in FYTA and FYSA, an <h3> in the theme's text colour.
         title = QLabel(
-            "<div style='text-align:center;'>"
-            f"<h2 style='color:{t['fg']}; margin-top:2px; margin-bottom:0;'>{product_title_html(t)}</h2>"
-            "</div>")
+            f"<h3 style='color:{t['fg']}; text-align:center; margin-top:2px; "
+            f"margin-bottom:0;'>{product_title_html(t)}</h3>")
         title.setTextFormat(Qt.RichText)
         title.setAlignment(Qt.AlignCenter)
         label = QLabel(
-            "<div style='text-align:center;'>"
-            f"<p style='color:{t['accent']};'>No project loaded.</p>"
-            f"<p style='color:{t['fg_dim']};'>"
-            f"<a href='open-project' style='{link_style}'>Import Altium Design&hellip;</a>"
-            " (Ctrl+O) to pick a <code>.PrjPcb</code> (or a lone <code>.PcbDoc</code>),<br>"
-            f"<a href='open-project-clean' style='{link_style}'>Import Altium Design (Clean)&hellip;</a>"
-            " (Ctrl+Shift+L) to start fresh - no caches, no saved setup,<br>"
-            f"<a href='import-gerber' style='{link_style}'>Import Gerber Files&hellip;</a>"
-            " (Ctrl+G) to import Gerber (RS-274X) + Excellon drill files,<br>"
-            f"<a href='import-kicad' style='{link_style}'>Import KiCad Design&hellip;</a>"
-            "<small>&nbsp;(beta)</small>"
-            " (Ctrl+K) to pick a <code>.kicad_pro</code>,<br>"
-            "or "
-            f"<a href='open-solution' style='{link_style}'>Load Solution&hellip;</a>"
-            " (Ctrl+Shift+O) to load a saved <code>.pkl</code>."
-            "</p>"
-            f"<p style='color:{t['fg_dim']}; font-size:smaller; font-style:italic;'>"
+            f"<p style='color:{t['fg_dim']}; font-size:smaller; font-style:italic; "
+            "text-align:center;'>"
             "FYPA is a design-aid tool. Treat its results as guidance "
             "and validate against measurement."
             "</p>"
-            "</div>"
         )
         label.setTextFormat(Qt.RichText)
         label.setAlignment(Qt.AlignCenter)
-        # Handle the link clicks ourselves and dispatch to the existing
-        # menu handlers - don't bounce out to a system browser.
-        label.setOpenExternalLinks(False)
-        label.setTextInteractionFlags(
-            Qt.LinksAccessibleByMouse | Qt.LinksAccessibleByKeyboard
-        )
-        label.linkActivated.connect(self._on_welcome_link)
         layout.setSpacing(0)
         layout.addStretch(1)
         # Smaller than before: the mode cards share the screen with it.
@@ -192,7 +163,8 @@ class LauncherWindow(_SettingsTabMixin, QMainWindow):
             fangs_label.setPixmap(fangs_pm)
             fangs_label.setAlignment(Qt.AlignCenter)
             layout.addWidget(fangs_label)
-        text_pm = _load_fypa_text_pixmap(50)
+        text_pm = fypa_wordmark_pixmap(
+            50, dark=current_theme_mode() == "dark", text_colour=t["fg"])
         if text_pm is not None:
             text_label = QLabel()
             text_label.setPixmap(text_pm)
@@ -257,20 +229,6 @@ class LauncherWindow(_SettingsTabMixin, QMainWindow):
                 f"Theme set to <b>{_esc(current_theme_mode().capitalize())}</b>."
                 "</span>"
             )
-
-    def _on_welcome_link(self, href: str) -> None:
-        """Dispatch a click on one of the welcome-label hyperlinks to the
-        matching File-menu handler."""
-        if href == "open-project":
-            self._on_menu_open_project(clean=False)
-        elif href == "open-project-clean":
-            self._on_menu_open_project(clean=True)
-        elif href == "import-gerber":
-            self._on_menu_import_gerber()
-        elif href == "import-kicad":
-            self._on_menu_open_kicad(clean=False)
-        elif href == "open-solution":
-            self._on_menu_open_solution()
 
     def _build_menubar(self) -> None:
         mb = self.menuBar()

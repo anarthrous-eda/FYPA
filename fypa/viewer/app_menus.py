@@ -123,17 +123,13 @@ def _show_about_dialog(parent: QWidget) -> None:
 
 
 def product_title_html(t: dict) -> str:
-    """``Altium / Gerber / KiCad (beta) PDN Analyser`` as rich text, the
-    "(beta)" set small and dimmed so it reads as a qualifier on KiCad rather
-    than part of the name. Shared by the start window and About.
-
-    ``<small>``, not a ``font-size`` on the span: inside an ``<h2>`` Qt's rich
-    text ignores an explicit font size (pt or keyword) but honours the
-    relative ``<small>``.
+    """The product name under the wordmark, ``FEM Y-parameter Power
+    Analyser``, in the same form as FYTA's and FYSA's. Shared by the start
+    window and About. *t* (the theme) is unused now that the "(beta)"
+    qualifier is gone, but is kept so callers don't change.
     """
-    return ("Altium / Gerber / KiCad"
-            f"<small><span style='font-weight:normal; color:{t['fg_dim']};'>"
-            "&nbsp;(beta)</span></small> PDN Analyser")
+    del t
+    return "FEM Y-parameter Power Analyser"
 
 
 

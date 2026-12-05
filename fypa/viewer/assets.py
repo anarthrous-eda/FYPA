@@ -385,6 +385,68 @@ def _load_fypa_text_pixmap(height: int) -> QPixmap | None:
 
 
 
+def fypa_wordmark_pixmap(height: int, dark: bool,
+                         text_colour: str = "#e6e6e6",
+                         outline_px: float = 1.5) -> QPixmap | None:
+    """The launcher wordmark, as FYTA and FYSA draw theirs: black letters on
+    a light theme; on a dark one the letters in *text_colour* with an
+    *outline_px* black edge.
+
+    The PNG's letters are pure black on transparent, so the light-theme form
+    is the PNG itself. For the dark form the letters are recoloured
+    (SourceIn) and stamped over a black copy offset round a small circle,
+    which gives an even edge everywhere. The PNG is cropped tight to the
+    letters, so the result is padded by *outline_px* (rounded up) on every
+    side to keep the edge from being clipped; the letters stay *height* px.
+    """
+    from math import ceil, cos, pi, sin
+
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QColor, QGuiApplication, QPainter
+
+    if not dark:
+        return _load_fypa_text_pixmap(height)
+    if not _FYPA_TEXT_PATH_PNG.is_file():
+        return None
+    src = QPixmap(str(_FYPA_TEXT_PATH_PNG))
+    if src.isNull():
+        return None
+    app = QGuiApplication.instance()
+    dpr = app.devicePixelRatio() if isinstance(app, QGuiApplication) else 1.0
+    pad = ceil(outline_px)
+    letters = src.scaledToHeight(round(height * dpr), Qt.SmoothTransformation)
+
+    def _tinted(colour: str) -> QPixmap:
+        pm = QPixmap(letters.size())
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.drawPixmap(0, 0, letters)
+        p.setCompositionMode(QPainter.CompositionMode_SourceIn)
+        p.fillRect(pm.rect(), QColor(colour))
+        p.end()
+        return pm
+
+    edge = letters  # already black
+    face = _tinted(text_colour)
+    out = QPixmap(letters.width() + round(2 * pad * dpr),
+                  letters.height() + round(2 * pad * dpr))
+    out.fill(Qt.transparent)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    origin = QPointF(pad * dpr, pad * dpr)
+    rad = outline_px * dpr
+    for k in range(16):
+        a = 2.0 * pi * k / 16
+        p.drawPixmap(origin + QPointF(rad * cos(a), rad * sin(a)), edge)
+    p.drawPixmap(origin, face)
+    p.end()
+    out.setDevicePixelRatio(dpr)
+    return out
+
+
+
+
 _AUMID: str = "cutreedesigns.fypa.viewer"
 
 
