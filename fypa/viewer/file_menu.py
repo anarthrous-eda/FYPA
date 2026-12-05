@@ -295,6 +295,9 @@ class _FileMenuMixin:
         export_menu.addAction(export_paraview)
 
         file_menu.addSeparator()
+        self._add_settings_file_actions(file_menu)
+
+        file_menu.addSeparator()
         close_proj = QAction("&Close Project", self)
         close_proj.setShortcut("Ctrl+W")
         close_proj.setStatusTip(

@@ -230,6 +230,25 @@ class LauncherWindow(_SettingsTabMixin, QMainWindow):
                 "</span>"
             )
 
+    def _refresh_home_tab(self) -> None:
+        """Rebuild the Home tab, so its mode cards show the stored product
+        mode after Import Settings changed it underneath."""
+        tabs = getattr(self, "tabs", None)
+        if tabs is None:
+            return
+        for i in range(tabs.count()):
+            if tabs.tabText(i) != "Home":
+                continue
+            keep_current = tabs.currentIndex()
+            old = tabs.widget(i)
+            tabs.removeTab(i)
+            if old is not None:
+                old.setParent(None)
+                old.deleteLater()
+            tabs.insertTab(i, self._build_home_tab(), "Home")
+            tabs.setCurrentIndex(keep_current)
+            return
+
     def _build_menubar(self) -> None:
         mb = self.menuBar()
         file_menu = mb.addMenu("&File")
@@ -305,6 +324,9 @@ class LauncherWindow(_SettingsTabMixin, QMainWindow):
         )
         open_sol.triggered.connect(self._on_menu_open_solution)
         file_menu.addAction(open_sol)
+
+        file_menu.addSeparator()
+        self._add_settings_file_actions(file_menu)
 
         file_menu.addSeparator()
         quit_act = QAction("E&xit", self)

@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt
 from PySide6.QtGui import (
     QColor,
     QIcon,
@@ -448,6 +448,7 @@ def fypa_wordmark_pixmap(height: int, dark: bool,
 
 
 _AUMID: str = "cutreedesigns.fypa.viewer"
+_HICONS: dict[tuple[str, int], int] = {}
 
 
 
@@ -477,6 +478,44 @@ def _set_windows_app_user_model_id() -> None:
 
 
 def _force_native_window_icon(window) -> None:
+    """Push the native icon now, again once the window is up, and whenever
+    Qt recreates the native window.
+
+    Callers run this around ``show()`` and then set the per-window AUMID,
+    which makes the taskbar regroup the window. Now and then the taskbar
+    builds its button after our ``WM_SETICON``, finds no icon and shows a
+    generic one for the life of the window, so the push is repeated after
+    the window is up. A new HWND has neither icon nor AUMID, so both are
+    applied again when Qt recreates it.
+    """
+    _push_native_icon(window)
+    if sys.platform != "win32":
+        return
+    from PySide6.QtCore import QTimer
+    for ms in (0, 300, 1500):
+        # The window as context: a timer for a closed window is dropped.
+        QTimer.singleShot(ms, window, lambda w=window: _push_native_icon(w))
+    if not getattr(window, "_fypa_winid_filter", None):
+        window._fypa_winid_filter = _WinIdWatcher(window)
+        window.installEventFilter(window._fypa_winid_filter)
+
+
+class _WinIdWatcher(QObject):
+    """Re-applies the native icon and AUMID when the window gets a new HWND."""
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802 (Qt override)
+        if event.type() == QEvent.Type.WinIdChange:
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(0, obj, lambda w=obj: _reapply_native(w))
+        return False
+
+
+def _reapply_native(window) -> None:
+    _set_window_aumid(window)
+    _push_native_icon(window)
+
+
+def _push_native_icon(window) -> None:
     """Push the ``assets/icon.ico`` file straight into the window via
     Win32 ``WM_SETICON`` - bypasses Qt's ``setWindowIcon`` path entirely.
 
@@ -487,7 +526,8 @@ def _force_native_window_icon(window) -> None:
     Win32 way and is bulletproof.
 
     Sizing strategy: load *larger* frames than the bare system metrics
-    suggest (256×256 for ICON_BIG, 64×64 for ICON_SMALL by default).
+    suggest (256×256 for ICON_BIG). ICON_SMALL, the title bar's, is loaded
+    at exactly the size Windows draws it, so its hinted .ico frame is used.
     The taskbar in Windows 10/11 paints icons in slots that are bigger
     than the legacy ICON_SMALL metric (~16px) - pulling a 256/64 frame
     from our multi-res .ico lets Windows scale **down** (sharp) instead
@@ -528,23 +568,45 @@ def _force_native_window_icon(window) -> None:
             big_size = int(os.environ.get("FYPA_ICON_BIG", "256"))
         except ValueError:
             big_size = 256
-        try:
-            small_size = int(os.environ.get("FYPA_ICON_SMALL", "64"))
-        except ValueError:
-            small_size = 64
-
         hwnd = int(window.winId())
+        # ICON_SMALL is the title bar's icon: loaded at the size Windows
+        # draws it (SM_CXSMICON at the window's DPI, 20 px at 125 %), so it
+        # uses the .ico frame drawn for that size (bolder, its letters on the
+        # pixel grid) instead of Windows shrinking the 64 px frame, which
+        # left the A thin and lopsided.
+        try:
+            small_size = int(os.environ.get("FYPA_ICON_SMALL", "0"))
+        except ValueError:
+            small_size = 0
+        if small_size <= 0:
+            SM_CXSMICON = 49
+            try:
+                user32.GetDpiForWindow.restype = wintypes.UINT
+                user32.GetDpiForWindow.argtypes = [wintypes.HWND]
+                user32.GetSystemMetricsForDpi.restype = ctypes.c_int
+                user32.GetSystemMetricsForDpi.argtypes = [ctypes.c_int, wintypes.UINT]
+                small_size = user32.GetSystemMetricsForDpi(
+                    SM_CXSMICON, user32.GetDpiForWindow(hwnd) or 96)
+            except AttributeError:  # before Windows 10 1607
+                small_size = user32.GetSystemMetrics(SM_CXSMICON)
+            if small_size <= 0:
+                small_size = 16
         ico_big = str(_ICON_PATH_ICO)
         # ICON_SMALL drives the title bar bitmap; ICON_BIG the taskbar.
         # Both are the PA tile.
         ico_small = (str(_ICON_PATH_ICO_TITLE)
                      if _ICON_PATH_ICO_TITLE.is_file() else ico_big)
-        hicon_big = user32.LoadImageW(
-            None, ico_big, IMAGE_ICON, big_size, big_size, LR_LOADFROMFILE,
-        )
-        hicon_small = user32.LoadImageW(
-            None, ico_small, IMAGE_ICON, small_size, small_size, LR_LOADFROMFILE,
-        )
+        # Loaded once and kept: the icon is pushed to each window several
+        # times, and the window does not own (or free) the handles.
+        def load(path: str, size: int):
+            key = (path, size)
+            if not _HICONS.get(key):
+                _HICONS[key] = user32.LoadImageW(
+                    None, path, IMAGE_ICON, size, size, LR_LOADFROMFILE,
+                )
+            return _HICONS[key]
+        hicon_big = load(ico_big, big_size)
+        hicon_small = load(ico_small, small_size)
         if debug:
             sys.stderr.write(
                 f"[altium_viewer] icon: hwnd=0x{hwnd:x} "
@@ -555,7 +617,12 @@ def _force_native_window_icon(window) -> None:
             user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, hicon_big)
         if hicon_small:
             user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, hicon_small)
-            user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL2, hicon_small)
+        # ICON_SMALL2 keeps the 64 px frame: the taskbar draws it larger than
+        # the title bar (about 30 px at 125 %), so it must scale down from a
+        # big frame to stay sharp, not up from the title bar's 20 px one.
+        hicon_small2 = load(ico_small, 64)
+        if hicon_small2:
+            user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL2, hicon_small2)
     except Exception as e:
         sys.stderr.write(
             f"[altium_viewer] native WM_SETICON failed ({e}); "

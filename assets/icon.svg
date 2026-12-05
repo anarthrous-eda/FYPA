@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8" standalone="no"?>
 <!-- FYPA app icon (chosen 4 Dec 2026, style D3): a rounded tile in the
      power colour #4E9A6B, white "PA" in the wordmark's letterforms, and
-     a thin black outline (7 of 256 units). Letters 5% smaller than first
-     drawn, still centred (chosen 5 Dec 2026). tools/ renders it to assets/icon.ico.
+     a thin black outline (7 of 256 units). Letters 10% smaller than first
+     drawn, still centred (chosen 5 Dec 2026; was 5%). tools/ renders it to assets/icon.ico.
      Letters are strokes: use Inkscape Path > Stroke to Path before print use. -->
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-<rect x="11.5" y="11.5" width="233.0" height="233.0" rx="49.5" fill="#4E9A6B" stroke="#000" stroke-width="7.0"/><g transform="translate(36.52 76.70) scale(0.4465)"><path transform="translate(0 0)" d="M23,230 V23 H137 Q167,23 167,53 V110 Q167,140 137,140 H23" fill="none" stroke="#fff" stroke-width="46" /></g><g transform="translate(134.65 76.70) scale(0.4465)"><path transform="translate(0 0)" d="M23,230 V53 Q23,23 53,23 H137 Q167,23 167,53 V230 M23,140 H167" fill="none" stroke="#fff" stroke-width="46" /></g>
+<rect x="11.5" y="11.5" width="233.0" height="233.0" rx="49.5" fill="#4E9A6B" stroke="#000" stroke-width="7.0"/><g transform="translate(41.33 79.40) scale(0.4230)"><path transform="translate(0 0)" d="M23,230 V23 H137 Q167,23 167,53 V110 Q167,140 137,140 H23" fill="none" stroke="#fff" stroke-width="46" /></g><g transform="translate(134.39 79.40) scale(0.4230)"><path transform="translate(0 0)" d="M23,230 V53 Q23,23 53,23 H137 Q167,23 167,53 V230 M23,140 H167" fill="none" stroke="#fff" stroke-width="46" /></g>
 </svg>

@@ -1,6 +1,7 @@
 """The Settings tab, shared by the launcher and the viewer."""
 from __future__ import annotations
 
+import logging
 import os
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
@@ -331,6 +332,9 @@ class _SettingsTabMixin:
         intro.setStyleSheet(f"QLabel {{ color: {t['fg_label']}; }}")
         outer.addWidget(intro)
 
+        # ----- Share settings (export / import a settings file) -----
+        outer.addWidget(self._build_settings_file_box())
+
         # ----- Appearance group -----
         outer.addWidget(self._build_appearance_settings_box())
 
@@ -588,6 +592,207 @@ class _SettingsTabMixin:
         outer.addLayout(button_row)
         outer.addStretch(1)
         return self._settings_page(inner)
+
+    # --- Share settings: Export Settings / Import Settings ---------------------
+
+    def _build_settings_file_box(self) -> QGroupBox:
+        """Export Settings / Import Settings, to use the same preferences on
+        another computer or across a team (also on the File menu). What is
+        shared is :data:`fypa.viewer.settings_file.SETTINGS`."""
+        t = _T()
+        box = QGroupBox("Share settings")
+        lay = QVBoxLayout(box)
+        note = QLabel(
+            "Save these preferences to a file, or read them from one, to use "
+            "the same settings on another computer or across a team: theme "
+            "and mode, view options, notices, capacitor part number names, "
+            "table export, Topology view options and the solve choices. Not "
+            "recent projects or the settings tuned to this computer (mesh "
+            "workers, solver timeout, high-quality zoom). You see what an "
+            "import changes before it does.")
+        note.setWordWrap(True)
+        note.setStyleSheet(f"QLabel {{ color: {t['fg_label']}; }}")
+        lay.addWidget(note)
+        row = QHBoxLayout()
+        export_btn = QPushButton("Export Settings…")
+        export_btn.setToolTip(
+            "Save FYPA's settings to a file, to use them on another computer "
+            "or share them with a team.")
+        export_btn.setStyleSheet(self._secondary_button_qss())
+        export_btn.clicked.connect(self._on_export_settings)
+        row.addWidget(export_btn)
+        import_btn = QPushButton("Import Settings…")
+        import_btn.setToolTip(
+            "Read FYPA's settings from a file made by Export Settings; you "
+            "see what changes first.")
+        import_btn.setStyleSheet(self._secondary_button_qss())
+        import_btn.clicked.connect(self._on_import_settings)
+        row.addWidget(import_btn)
+        row.addStretch(1)
+        lay.addLayout(row)
+        return box
+
+    def _add_settings_file_actions(self, menu) -> None:
+        """File > Export Settings… / Import Settings… (the launcher's File
+        menu and the viewer's)."""
+        from PySide6.QtGui import QAction
+        act = QAction("Exp&ort Settings…", self)
+        act.setStatusTip(
+            "Save FYPA's settings to a file, to use them on another computer "
+            "or share them with a team.")
+        act.triggered.connect(self._on_export_settings)
+        menu.addAction(act)
+        act = QAction("I&mport Settings…", self)
+        act.setStatusTip(
+            "Read FYPA's settings from a file made by Export Settings; you "
+            "see what changes first.")
+        act.triggered.connect(self._on_import_settings)
+        menu.addAction(act)
+
+    def _settings_start_dir(self) -> str:
+        start = getattr(self, "_menu_start_dir", None)
+        return start() if callable(start) else ""
+
+    def _on_export_settings(self) -> None:
+        from fypa.viewer.settings_file_dialog import export_settings_interactive
+        path = export_settings_interactive(self, self._settings_start_dir())
+        if path is not None:
+            self._show_prefs_message(f"Settings exported to {path}.")
+            logging.getLogger(__name__).info("Settings exported to %s", path)
+
+    def _on_import_settings(self) -> None:
+        from fypa.viewer.settings_file_dialog import import_settings_interactive
+        done = import_settings_interactive(self, self._settings_start_dir())
+        if done is None:
+            return
+        self._after_settings_import(done)
+
+    def _after_settings_import(self, done: list[str]) -> None:
+        """Show the imported settings in this window and say what was done
+        (and which ones wait for the next solve or import)."""
+        from fypa.viewer.settings_file import later_note
+        theme_changed = self.apply_saved_prefs()
+        msg = f"Imported {len(done)} setting(s)."
+        later = later_note(done)
+        if later:
+            msg += " " + later
+        logging.getLogger(__name__).info(
+            "Imported %d setting(s): %s", len(done), ", ".join(done))
+        if theme_changed:
+            # The theme change rebuilds the tabs on the next tick (see
+            # _on_theme_combo_changed): write the message to the new ones.
+            QTimer.singleShot(0, lambda: self._show_prefs_message(msg))
+        else:
+            self._show_prefs_message(msg)
+
+    def _show_prefs_message(self, text: str) -> None:
+        """Put ``text`` on the Settings tab's status line, and on the
+        viewer's status toast. The launcher has no status bar, so its
+        Settings tab is brought forward instead."""
+        label = getattr(self, "_prefs_status_label", None)
+        if label is not None:
+            try:
+                label.setText(
+                    f"<span style='color:{_T()['accent']};'>{_esc(text)}</span>")
+            except RuntimeError:  # the tab was rebuilt under us
+                pass
+        if getattr(self, "_settings_launcher_mode", False):
+            tabs = getattr(self, "tabs", None)
+            if tabs is not None:
+                for i in range(tabs.count()):
+                    if tabs.tabText(i) == "Settings":
+                        tabs.setCurrentIndex(i)
+                        break
+        else:
+            self.statusBar().showMessage(text, 8000)
+
+    def apply_saved_prefs(self) -> bool:
+        """Show the saved preferences again after they changed underneath
+        (Import Settings). Each control is set through its own handler, so
+        the board view, Topology diagram and Design issues panel follow as
+        they do when the user clicks it; a control already showing the
+        saved value is left alone. Returns whether the theme changed (its
+        refresh rebuilds the tabs on the next tick)."""
+        from fypa.viewer import prefs
+        from fypa.viewer.product_mode import stored_mode
+        from fypa.viewer.theme import load_saved_theme_mode
+
+        def _check(name: str, on: bool) -> None:
+            box = getattr(self, name, None)
+            if box is not None and box.isChecked() != on:
+                box.setChecked(on)        # toggled -> its handler saves + applies
+
+        # View options.
+        self._set_markers_always_on_top(prefs.load_markers_always_on_top())
+        set_origin = getattr(self, "_set_show_board_origin", None)
+        if callable(set_origin) and getattr(self, "_gl_viewer", None) is not None:
+            set_origin(prefs.load_show_board_origin())
+        _check("relief_axis_box", prefs.load_show_relief_axis())
+        spin = getattr(self, "_settings_via_opacity_spin", None)
+        if spin is not None:
+            pct = int(round(prefs.load_via_no_current_opacity() * 100))
+            if spin.value() != pct:
+                spin.setValue(pct)        # valueChanged -> saves + applies to the 3D vias
+
+        # General options and notices.
+        _check("_settings_auto_solve_check", prefs.load_auto_solve_on_import())
+        _check("_settings_bridge_notice_check", prefs.load_show_bridge_notice())
+        _check("_settings_issues_popup_check", prefs.load_show_issues_popup())
+        _check("_settings_setup_chooser_check", prefs.load_show_setup_chooser())
+        _check("_settings_board_only_check", prefs.load_show_board_only_warning())
+
+        # Capacitor part-number names: drop the cached capacitor rows too.
+        editor = getattr(self, "_settings_pn_keys_editor", None)
+        keys = prefs.load_part_number_keys()
+        if editor is not None and editor.items() != keys:
+            editor.set_items(keys)        # quiet: no ``changed``, so no re-save
+            invalidate = getattr(self, "_invalidate_caps_cache", None)
+            if callable(invalidate):
+                invalidate(repopulate=False, heavy=True)
+                sync = getattr(self, "_sync_capmodels_page", None)
+                if callable(sync):
+                    sync()
+
+        # Topology diagram's View options (built with the Topology tab).
+        for name, on in (
+                ("_topology_cascade_act", prefs.load_topology_cascade()),
+                ("_topology_bridges_act", prefs.load_topology_show_bridges()),
+                ("_topology_add_act", prefs.load_topology_show_add_handles()),
+                ("_topology_gauges_act", prefs.load_topology_show_gauges()),
+                ("_topology_gauge_text_act", prefs.load_topology_gauge_style() == "text"),
+                ("_topology_port_v_act", prefs.load_topology_port_voltages())):
+            _check(name, on)
+
+        # Solve and performance choices (they act from the next solve).
+        _check("_adaptive_gain_check", prefs.load_adaptive_regulator_gain())
+        _check("_settings_subprocess_check", prefs.load_solve_in_subprocess())
+        combo = getattr(self, "_settings_fuse_combo", None)
+        if combo is not None:
+            idx = combo.findData(prefs.load_fuse_backend())
+            if idx >= 0 and idx != combo.currentIndex():
+                combo.setCurrentIndex(idx)
+
+        # Product mode: the viewer's menu-bar chip and tabs follow; the
+        # launcher's mode cards are redrawn with its Home tab.
+        mode = stored_mode()
+        if callable(getattr(self, "_set_product_mode", None)):
+            if mode != self._product_mode():
+                self._set_product_mode(mode)
+        else:
+            refresh_home = getattr(self, "_refresh_home_tab", None)
+            if callable(refresh_home):
+                refresh_home()
+
+        # Theme last: its refresh rebuilds the tabs, from the values above.
+        theme = load_saved_theme_mode()
+        combo = getattr(self, "_theme_combo", None)
+        if combo is None or theme == current_theme_mode():
+            return False
+        idx = combo.findData(theme)
+        if idx < 0:
+            return False
+        combo.setCurrentIndex(idx)        # -> _on_theme_combo_changed
+        return True
 
     # --- Capacitor part-number parameter names --------------------------------
 
