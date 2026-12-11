@@ -58,7 +58,27 @@ _HELP_SECTIONS: tuple[tuple[str, str], ...] = (
   <tr><td><kbd>Ctrl</kbd>+<kbd>R</kbd></td><td><i>Reload Design</i> - read the Altium or KiCad design from disk again and solve</td></tr>
   <tr><td><kbd>Ctrl</kbd>+<kbd>K</kbd></td><td><i>Import KiCad Design (beta)</i> - <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> for a clean import</td></tr>
   <tr><td><kbd>Shift</kbd>+<kbd>B</kbd></td><td>Collapse / expand the right-hand editor panel (editor mode)</td></tr>
+  <tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td><i>Find part</i> by designator or part number - see below</td></tr>
+  <tr><td><kbd>F3</kbd> / <kbd>Shift</kbd>+<kbd>F3</kbd></td><td>Next / previous Find match</td></tr>
 </table>
+<p><b>Find a part</b> (<kbd>Ctrl</kbd>+<kbd>F</kbd>, or View &gt; Find part&hellip;;
+on the Board tab, in editor mode or out of it): type a designator or a part
+number in the bar that opens above the board and press <kbd>Enter</kbd>.
+Nothing happens while you type; the bar says how many parts match. In editor
+mode the part found is selected exactly as if you had clicked it (its form
+opens and the copper on its nets lights up); a part on a side whose
+Components overlay is hidden is selected too, and a note says how to show it.
+Outside editor mode the yellow ring marks it. <kbd>Enter</kbd> again (or
+<kbd>F3</kbd>, or the down arrow) goes to the next match and
+<kbd>Shift</kbd>+<kbd>Enter</kbd> (<kbd>Shift</kbd>+<kbd>F3</kbd>, the up
+arrow) to the one before; a designator that is exactly what you typed comes
+first, so <i>R1</i> lands on R1 before R10. Letter case does not matter.
+<b>*</b> stands for any run of characters and <b>?</b> for any one, and then
+the whole designator or part number has to match (<i>U1*</i>); commas separate
+several (<i>R1, R5, C3</i>). Part numbers are read by the names set in
+Settings, as for the Capacitors tab. <i>Zoom to</i> also frames the part; it
+is remembered, and greyed in 3D, where Find selects without moving the
+camera. <kbd>Esc</kbd> closes the bar and leaves the part selected.</p>
 <p class='muted'>Shortcuts are window-scoped - they fire when the viewer
 window has focus but defer to text inputs (e.g. the Min/Max boxes)
 when one of those has focus. The editor-mode keys

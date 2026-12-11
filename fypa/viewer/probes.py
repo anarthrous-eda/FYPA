@@ -71,6 +71,14 @@ class _ProbeMixin:
                 self._on_shift_pressed()
         elif (et == QEvent.KeyPress and event.key() == Qt.Key_Escape
               and not event.isAutoRepeat() and self.isActiveWindow()
+              and getattr(self, "_find_bar", None) is not None
+              and self._find_bar.isVisible()):
+            # Escape closes the Find bar first; the part it found stays
+            # selected (a second Escape clears as below).
+            self._find_bar.close_bar()
+            return True
+        elif (et == QEvent.KeyPress and event.key() == Qt.Key_Escape
+              and not event.isAutoRepeat() and self.isActiveWindow()
               and self._editor_mode
               and self._editor_pending_marker is not None):
             # Escape disarms a pending free-marker drop (same as clicking
@@ -121,6 +129,7 @@ class _ProbeMixin:
             self._position_editor_panel()
             self._position_whatif_banner()
             self._position_view_mode_tag()
+            self._position_find_bar()
         return False
 
     def _position_scale_overlay(self) -> None:

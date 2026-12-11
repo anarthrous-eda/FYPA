@@ -437,6 +437,17 @@ class _FileMenuMixin:
         fit_act.triggered.connect(self._fit_board_to_view)
         view_menu.addAction(fit_act)
 
+        # Ctrl+F is the window hotkey's (see _install_hotkeys); the label
+        # echoes it, as the other View entries do.
+        find_act = QAction("Find part… (Ctrl+F)", self)
+        find_act.setStatusTip(
+            "Find a part on the board by its designator or part number "
+            "(Board tab). In editor mode it is selected as if clicked; "
+            "otherwise the yellow ring marks it. Zoom to frames it too."
+        )
+        find_act.triggered.connect(self._open_find_bar)
+        view_menu.addAction(find_act)
+
     def _refresh_view_menu_labels(self) -> None:
         """Update the View menu item labels to track the current display
         state. Wired to each backing checkbox's ``toggled`` signal, so it

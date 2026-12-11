@@ -926,6 +926,10 @@ class _ViewportMixin:
             # Delete the selected free marker (Ctrl+Z to restore).
             ("Delete", self._delete_selected_free_marker),
             ("Backspace", self._delete_selected_free_marker),
+            # Find a part (fypa.viewer.find_bar) - Board tab only.
+            ("Ctrl+F", self._open_find_bar),
+            ("F3", lambda: self._find_step(1)),
+            ("Shift+F3", lambda: self._find_step(-1)),
         )
         # Hold references so the shortcuts don't get garbage-collected.
         self._hotkey_shortcuts = []

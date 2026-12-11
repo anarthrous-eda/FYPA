@@ -32,6 +32,7 @@ from fypa.viewer.editor.pending import _PendingRailsMixin
 from fypa.viewer.editor.selection import _EditorSelectionMixin
 from fypa.viewer.editor.series_info import _SeriesInfoMixin
 from fypa.viewer.file_menu import _FileMenuMixin
+from fypa.viewer.find_bar import _FindPartMixin
 from fypa.viewer.design_watch import _DesignWatchMixin
 from fypa.viewer.global_focus import _GlobalFocusMixin
 from fypa.viewer.issues_panel import _DesignIssuesMixin
@@ -115,6 +116,7 @@ class PdnViewer(
     _DesignWatchMixin,
     _DesignIssuesMixin,
     _ProductModeMixin,
+    _FindPartMixin,
     QMainWindow,
 ):
     """Main window - composes the side panel and the matplotlib plot area.
@@ -511,6 +513,7 @@ class PdnViewer(
         self._measure_anchor_voltage: float | None = None
 
         self._build_ui()
+        self._init_find_bar()
         self._install_hotkeys()
         # Application-wide event filter for the Shift-drag voltage-
         # difference tool. Installing it on QApplication (rather than

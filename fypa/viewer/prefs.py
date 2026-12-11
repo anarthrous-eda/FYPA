@@ -1203,6 +1203,40 @@ def save_show_board_origin(enabled: bool) -> None:
         )
 
 
+_FIND_ZOOM_QS_KEY = "ui/find_zoom_to"
+
+
+def load_find_zoom() -> bool:
+    """Read whether Find (:mod:`fypa.viewer.find_bar`) zooms to the part
+    it finds. ``True`` (the default)."""
+    try:
+        from PySide6.QtCore import QSettings
+        qs = QSettings(_THEME_QS_ORG, _THEME_QS_APP)
+        val = qs.value(_FIND_ZOOM_QS_KEY, True)
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, str):
+            return val.strip().lower() in ("1", "true", "yes", "on")
+        return bool(int(val))
+    except Exception as e:
+        logging.getLogger(__name__).debug(
+            "Could not read find-zoom preference (%s); using default.", e,
+        )
+    return True
+
+
+def save_find_zoom(enabled: bool) -> None:
+    """Persist the find-zoom preference for next launch."""
+    try:
+        from PySide6.QtCore import QSettings
+        qs = QSettings(_THEME_QS_ORG, _THEME_QS_APP)
+        qs.setValue(_FIND_ZOOM_QS_KEY, bool(enabled))
+    except Exception as e:
+        logging.getLogger(__name__).debug(
+            "Could not persist find-zoom preference (%s); ignoring.", e,
+        )
+
+
 _SHOW_RELIEF_AXIS_QS_KEY = "ui/show_relief_axis"
 
 
