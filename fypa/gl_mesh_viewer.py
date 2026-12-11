@@ -78,6 +78,8 @@ from PySide6.QtOpenGL import (
 )
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
+from fypa.offscreen_gl import OffscreenGLWidget
+
 
 # OpenGL 3.3 core profile shaders. The vertex shader applies an
 # orthographic MVP transform; the fragment shader looks up a colour from
@@ -841,8 +843,12 @@ class CopperDraw:
     passes: list = field(default_factory=list)
 
 
-class GLMeshViewer(QOpenGLWidget):
-    """OpenGL-backed FEM mesh viewer with pan/zoom and overlays."""
+class GLMeshViewer(OffscreenGLWidget):
+    """OpenGL-backed FEM mesh viewer with pan/zoom and overlays.
+
+    Rendered off screen (:mod:`fypa.offscreen_gl`) rather than as a
+    QOpenGLWidget, which would switch the whole main window to OpenGL
+    composition and make every tab stretch and jump while it is resized."""
 
     viewChanged = Signal()
     # x_mm, y_mm, inside_widget - emitted on mouseMove (throttling is
@@ -4902,7 +4908,7 @@ class GLMeshViewer(QOpenGLWidget):
     # ------------------------------------------------------------------
 
     def _draw_overlays(self) -> None:
-        painter = QPainter(self)
+        painter = QPainter(self.paint_device())
         painter.setRenderHint(QPainter.Antialiasing, True)
         self._draw_editor_selection(painter)
         self._draw_editor_marquee(painter)

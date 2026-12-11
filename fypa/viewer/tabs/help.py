@@ -160,8 +160,8 @@ no one set of properties applies across roles.</p>
     + <code>3V3_SW</code> if a series resistor / inductor links them).
     Use the <i>All Rails</i> row to toggle every rail at once.
     Right-click a rail for <i>Global Focus on</i> it.</li>
-  <li><b>Global Focus</b> - the gold eye on the menu bar, above the Nodes
-    tab. Pick a rail and every tab shows only that rail: the Board draws
+  <li><b>Global Focus</b> - the gold eye on the menu bar, just left of
+    the DC / AC + DC button. Pick a rail and every tab shows only that rail: the Board draws
     only its copper, vias and markers, and Nodes, Vias, Bridges, Fixes,
     Capacitors, Impedance, Topology, Properties and the What-If comparison
     list only its rows. The per-tab rail pickers are hidden and the tab

@@ -3,9 +3,10 @@
 """A VS Code-style title bar: the menu bar shares one row with the window buttons.
 
 Built on PySide6-Frameless-Window (``qframelesswindow``, LGPLv3). The library
-removes the Windows frame and keeps its behaviour (edge resizing, the shadow,
-dragging to snap, a maximised window fitting the screen); this module adds
-FYPA's row: app icon, menu bar, centred title, minimise / maximise / close.
+gives the window its shadow, edge hit tests and window buttons; this module
+adds FYPA's row (app icon, menu bar, centred title, minimise / maximise /
+close) and takes only the caption away from Windows' frame, so Windows still
+resizes, snaps and maximises the window with its own (invisible) borders.
 """
 from __future__ import annotations
 
@@ -181,6 +182,14 @@ class TitledWindow(FramelessMainWindow):
         self._title_bar = AppTitleBar(self)
         self.setTitleBar(self._title_bar)
         self.setMenuWidget(self._title_bar)
+        if sys.platform == "win32":
+            # Frameless to Windows only: Windows keeps its own (invisible)
+            # resize borders on the left, right and bottom (see nativeEvent),
+            # and Qt, not told the window is frameless, measures them, so its
+            # geometry is the client area's. A window the library leaves
+            # frameless to Qt and Windows alike judders and flickers when
+            # dragged by its left or top edge.
+            self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.FramelessWindowHint)
 
     def menuBar(self) -> QMenuBar:  # noqa: N802 (Qt override)
         # Qt's own when there is no title bar: a test stub that runs only
@@ -197,7 +206,7 @@ class TitledWindow(FramelessMainWindow):
         self._showing = False
 
     def showMaximized(self) -> None:  # noqa: N802 (Qt override)
-        # Maximised from inside a showEvent (as FYPA opens), a frameless
+        # Maximised from inside a showEvent, a frameless
         # window loses its normal size: Restore then leaves it maximised, or
         # full screen in size. One event-loop pass later it keeps it.
         if getattr(self, "_showing", False):
@@ -206,9 +215,16 @@ class TitledWindow(FramelessMainWindow):
             return
         super().showMaximized()
 
+    def nativeEvent(self, event_type, message):  # noqa: N802 (Qt override)
+        if sys.platform == "win32":
+            result = _client_area(int(message))
+            if result is not None:
+                return True, result
+        return super().nativeEvent(event_type, message)
+
     def event(self, e) -> bool:
-        # The first OpenGL view makes Qt rebuild the native window, and the new
-        # one has lost the styles the library set: without WS_THICKFRAME /
+        # A rebuilt native window (Qt makes a new one when the window flags
+        # change) has lost the styles the library set: without WS_THICKFRAME /
         # WS_CAPTION Windows will not resize, snap or Win+arrow it. Put them
         # back (and the shadow) on every rebuild. Not updateFrameless(): its
         # setWindowFlags would hide a window that is on screen.
@@ -224,3 +240,49 @@ class TitledWindow(FramelessMainWindow):
         hwnd = self.winId()
         effect.addWindowAnimation(hwnd)
         effect.addShadowEffect(hwnd)
+
+
+_WM_NCCALCSIZE = 0x0083
+
+
+def _client_area(message: int) -> int | None:
+    """WM_NCCALCSIZE for :class:`TitledWindow`: Windows' own frame less its
+    caption, so the title bar row is ours and the resize borders stay
+    Windows'. Returns the message's result, or None for any other message."""
+    import ctypes
+    from ctypes import wintypes
+
+    from qframelesswindow.utils import win32_utils as wu
+    from qframelesswindow.windows.c_structures import LPNCCALCSIZE_PARAMS
+
+    msg = wintypes.MSG.from_address(message)
+    if msg.message != _WM_NCCALCSIZE:
+        return None
+    hwnd = msg.hWnd
+    rect = (ctypes.cast(msg.lParam, LPNCCALCSIZE_PARAMS).contents.rgrc[0] if msg.wParam
+            else ctypes.cast(msg.lParam, wintypes.LPRECT).contents)
+    if wu.isFullScreen(hwnd):
+        return 0                                # all of it, as the library does
+    top = rect.top
+    user32 = ctypes.windll.user32
+    user32.DefWindowProcW.argtypes = (wintypes.HWND, wintypes.UINT,
+                                      wintypes.WPARAM, wintypes.LPARAM)
+    user32.DefWindowProcW.restype = ctypes.c_ssize_t
+    user32.DefWindowProcW(hwnd, msg.message, msg.wParam, msg.lParam)
+    rect.top = top                              # no caption
+    if wu.isMaximized(hwnd):
+        # Maximised, the frame hangs off the screen: the top one too.
+        rect.top += wu.getResizeBorderThickness(hwnd, False)
+        if wu.Taskbar.isAutoHide():
+            # Leave the hidden taskbar a strip to pop up from.
+            edge = wu.Taskbar.getPosition(hwnd)
+            gap = wu.Taskbar.AUTO_HIDE_THICKNESS
+            if edge == wu.Taskbar.TOP:
+                rect.top += gap
+            elif edge == wu.Taskbar.BOTTOM:
+                rect.bottom -= gap
+            elif edge == wu.Taskbar.LEFT:
+                rect.left += gap
+            elif edge == wu.Taskbar.RIGHT:
+                rect.right -= gap
+    return 0

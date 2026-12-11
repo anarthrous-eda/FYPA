@@ -318,13 +318,8 @@ class PdnViewer(
         icon = _load_app_icon()
         if icon is not None:
             self.setWindowIcon(icon)
-        # Open maximised so the plot has the most canvas to work with. With
-        # aspect='equal', the plot's height grows proportionally with its
-        # width - so a bigger window = a bigger board view, no stretching.
+        # Open at a normal size, as FYTA does; the user can maximise.
         self.resize(1400, 900)
-        # Defer the maximise until after show() - calling showMaximized()
-        # during __init__ doesn't always stick on Windows.
-        self._pending_maximize: bool = True
 
         # Re-entrancy guard for _run_with_busy_popup so a signal fired by
         # processEvents() during the popup-paint can't stack a second
@@ -1116,18 +1111,12 @@ class PdnViewer(
         )
 
     def showEvent(self, event) -> None:
-        """Apply the deferred ``showMaximized`` once Qt has actually shown the
-        window. Doing this in ``__init__`` is unreliable on Windows - the
-        platform window doesn't exist yet so the maximise request gets lost.
-        """
+        """Fit the board and start the deferred first-show work."""
         super().showEvent(event)
-        if getattr(self, "_pending_maximize", False):
-            self._pending_maximize = False
-            self.showMaximized()
-        # Authoritative one-time board fit. The GL resize from show /
-        # maximise normally drives this via _on_gl_view_changed, but
-        # schedule it here too (deferred a tick so the maximised geometry
-        # is applied first) so designs that push no FEM mesh - gerber
+        # Authoritative one-time board fit. The GL resize from show
+        # normally drives this via _on_gl_view_changed, but schedule it
+        # here too (deferred a tick so the shown geometry is applied
+        # first) so designs that push no FEM mesh - gerber
         # imports - still frame on first show. _fit_board_to_canvas
         # self-guards on _need_initial_fit, so whichever path runs first
         # wins and the rest are cheap no-ops.

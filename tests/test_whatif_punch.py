@@ -1153,7 +1153,7 @@ def test_chip_follows_the_view_and_x_goes_back_to_base(viewer):
     assert chip.isHidden()
 
 
-def test_chip_sits_right_of_global_focus(viewer):
+def test_chip_sits_left_of_global_focus(viewer):
     from PySide6.QtWidgets import QWidget
     viewer._whatif_view = "whatif"
     viewer._sync_whatif_view_chip()
@@ -1163,7 +1163,7 @@ def test_chip_sits_right_of_global_focus(viewer):
     anchor.setGeometry(300, 2, 150, 24)
     anchor.show()
     viewer._position_whatif_view_chip(anchor)
-    assert chip.x() == 300 + 150 + 10
+    assert chip.x() == 300 - chip.width() - 10
 
 
 # --- tables that always fit -----------------------------------------------------

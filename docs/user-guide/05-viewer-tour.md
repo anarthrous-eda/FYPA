@@ -60,7 +60,7 @@ below.
 
 ### Global Focus - one rail on every tab
 
-On the menu bar, above the Nodes tab, is a gold eye reading
+On the menu bar, just left of the DC / AC + DC button, is a gold eye reading
 **GLOBAL FOCUS Off**. Click it and pick a rail (or right-click a rail
 in the Board tab's **Rails** list and choose **Global Focus on ...**),
 and every tab shows only that rail until you leave:

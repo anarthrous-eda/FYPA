@@ -28,6 +28,10 @@ from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QWidget
 
 from fypa.design_source import is_live_design_path
+from fypa.viewer.global_focus import (
+    menu_bar_chip_right_edge,
+    menu_bar_chip_y,
+)
 from fypa.viewer.theme import _T
 
 _log = logging.getLogger(__name__)
@@ -240,11 +244,15 @@ class _DesignWatchMixin:
                 lambda: self._on_reload_design_info())
             self._design_changed_chip = chip
         chip.set_files(names)
-        self._position_design_changed_chip()
+        positioner = getattr(self, "_global_focus_positioner", None)
+        if positioner is not None:
+            positioner.schedule()
+        else:
+            self._position_design_changed_chip()
 
-    def _position_design_changed_chip(self) -> None:
-        """At the right-hand end of the menu bar, clear of the Global Focus
-        and What-If chips on the left."""
+    def _position_design_changed_chip(self, anchor=None) -> None:
+        """Just left of ``anchor`` (the leftmost of the Global Focus and
+        What-If chips), or of the mode button when there is none."""
         chip = self._design_changed_chip
         if chip is None or chip.isHidden():
             return
@@ -254,8 +262,11 @@ class _DesignWatchMixin:
             h = min(chip.sizeHint().height(), max(1, mb.height() - 2))
             w = chip.sizeHint().width()
             chip.resize(w, h)
-            chip.move(max(0, mb.width() - w - 8),
-                      max(0, (mb.height() - h) // 2))
+            if anchor is not None and not anchor.isHidden():
+                x = anchor.x() - w - 10
+            else:
+                x = menu_bar_chip_right_edge(mb) - w
+            chip.move(max(0, x), menu_bar_chip_y(mb, h))
             chip.raise_()
         except RuntimeError:  # a widget went away mid-rebuild
             pass

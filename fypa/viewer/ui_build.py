@@ -774,7 +774,8 @@ class _UiBuildMixin:
         self._rebuild_tab_strip()
         # The DC / AC + DC mode switch, at the menu bar's right-hand end.
         self._build_product_mode_chip()
-        # The Global Focus control rides on the menu bar above the Nodes tab.
+        # The Global Focus control, on the menu bar just left of the mode
+        # switch (which must exist first: the chip lines up with it).
         self._build_global_focus_chip()
         self._sync_global_focus()
         # Says, on the menu bar, when the Altium files changed on disk.

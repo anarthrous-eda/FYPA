@@ -1,9 +1,9 @@
 """Global Focus: pick one rail and every tab shows only that rail.
 
-The control sits on the menu bar, above the Nodes tab (see
-:meth:`_GlobalFocusMixin._position_global_focus_chip`)::
+The control sits on the menu bar, just left of the DC / AC + DC mode
+button (see :meth:`_GlobalFocusMixin._position_global_focus_chip`)::
 
-    File  View  Reports  Help        (eye) GLOBAL FOCUS  +3V3  x
+    File  View  Reports  Help        (eye) GLOBAL FOCUS  +3V3  x  [AC + DC]
 
 Idle it reads "GLOBAL FOCUS  Off" in a dim gold and opens a rail picker;
 active it shows the rail in gold with an x that exits. Focus is a view
@@ -58,6 +58,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMenu,
+    QMenuBar,
     QToolButton,
     QWidget,
 )
@@ -343,6 +344,21 @@ class GlobalFocusChip(QWidget):
         super().mousePressEvent(event)
 
 
+def menu_bar_chip_right_edge(mb: QMenuBar) -> int:
+    """Where chips on the menu bar must end: just left of its corner widget
+    (the DC / AC + DC button), or at the bar's right edge."""
+    corner = mb.cornerWidget(Qt.TopRightCorner)
+    if corner is not None and corner.isVisible():
+        return corner.x() - 2
+    return mb.width() - 4
+
+
+def menu_bar_chip_y(mb: QMenuBar, h: int) -> int:
+    """Top of a chip ``h`` high on the menu bar: centred, then 2 px lower,
+    which centres it on the green band as drawn."""
+    return max(0, min((mb.height() - h) // 2 + 2, mb.height() - h))
+
+
 class _ChipPositioner(QObject):
     """Re-places the chip when anything it is lined up with moves."""
 
@@ -470,33 +486,18 @@ class _GlobalFocusMixin:
         self._global_focus_positioner = _ChipPositioner(
             self._position_global_focus_chip, self)
         mb.installEventFilter(self._global_focus_positioner)
-        strip = getattr(self, "_tab_strip", None)
-        if strip is not None:
-            strip.installEventFilter(self._global_focus_positioner)
-            bar = strip._scroll.horizontalScrollBar()
-            bar.valueChanged.connect(self._global_focus_positioner.schedule)
-            bar.rangeChanged.connect(self._global_focus_positioner.schedule)
+        corner = mb.cornerWidget(Qt.TopRightCorner)
+        if corner is not None:
+            corner.installEventFilter(self._global_focus_positioner)
         if hasattr(self, "rail_list"):
             self.rail_list.setContextMenuPolicy(Qt.CustomContextMenu)
             self.rail_list.customContextMenuRequested.connect(
                 self._on_rail_list_context_menu)
         self._sync_global_focus_chip()
 
-    def _watch_global_focus_anchor(self) -> None:
-        """Follow the Nodes tab button, which the strip re-creates on every
-        rebuild."""
-        positioner = getattr(self, "_global_focus_positioner", None)
-        strip = getattr(self, "_tab_strip", None)
-        if positioner is None or strip is None:
-            return
-        btn = strip.tab_button(getattr(self, "_nodes_tab_index", -1))
-        if btn is not None:
-            btn.installEventFilter(positioner)
-        positioner.schedule()
-
     def _position_global_focus_chip(self) -> None:
-        """Line the chip's left edge up with the Nodes tab, kept clear of the
-        menus on the left and inside the menu bar on the right."""
+        """Just left of the DC / AC + DC button, kept clear of the menus on
+        the left. The What-If and design-changed chips line up to its left."""
         chip = self._global_focus_chip
         if chip is None:
             return
@@ -511,27 +512,24 @@ class _GlobalFocusMixin:
                 if act.isVisible():
                     left = max(left, mb.actionGeometry(act).right() + 1)
             left += 16
-            x = left
-            strip = getattr(self, "_tab_strip", None)
-            btn = (strip.tab_button(getattr(self, "_nodes_tab_index", -1))
-                   if strip is not None else None)
-            if btn is not None and btn.isVisible():
-                x = (btn.mapTo(self, QPoint(0, 0)).x()
-                     - mb.mapTo(self, QPoint(0, 0)).x())
-            x = max(left, min(x, mb.width() - w - 4))
-            chip.move(x, max(0, (mb.height() - h) // 2))
+            x = max(left, menu_bar_chip_right_edge(mb) - w)
+            chip.move(x, menu_bar_chip_y(mb, h))
             chip.raise_()
             chip.show()
         except RuntimeError:  # a widget went away mid-rebuild
             pass
-        # The What-If chip rides just right of this one.
+        # The What-If chip rides just left of this one, and the
+        # design-changed chip left of whichever of the two is leftmost.
+        anchor = chip
         place = getattr(self, "_position_whatif_view_chip", None)
         if place is not None:
             place(chip)
-        # The design-changed chip keeps to the right-hand end.
+            whatif = getattr(self, "_whatif_view_chip", None)
+            if whatif is not None and not whatif.isHidden():
+                anchor = whatif
         place = getattr(self, "_position_design_changed_chip", None)
         if place is not None:
-            place()
+            place(anchor)
 
     def _sync_global_focus_chip(self) -> None:
         chip = self._global_focus_chip
@@ -694,7 +692,6 @@ class _GlobalFocusMixin:
         # Only the chrome: whoever rebuilt the rails or tabs repopulates the
         # tabs next, and each one reads the focus as it fills.
         self._apply_global_focus_chrome()
-        self._watch_global_focus_anchor()
 
     def _refill_rail_combos(self) -> None:
         rails = list(getattr(self, "_rails", None) or [])

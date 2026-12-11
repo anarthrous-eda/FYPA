@@ -602,7 +602,6 @@ class _FileMenuMixin:
             elif prev_maximized:
                 new_win.showMaximized()
             else:
-                new_win._pending_maximize = False
                 new_win.show()
             _force_native_window_icon(new_win)
             _set_window_aumid(new_win)

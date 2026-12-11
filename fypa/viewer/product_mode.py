@@ -106,7 +106,9 @@ class _ProductModeMixin:
         btn.setStyleSheet(
             f"QToolButton {{ color: {colour}; font-weight: bold;"
             f" border: 1px solid {colour}; border-radius: 3px;"
-            f" padding: 1px 6px; margin: 2px 6px; }}"
+            # 1 px more margin on top than below: sits 1 px lower, level
+            # with the Global Focus chip beside it.
+            f" padding: 1px 6px; margin: 3px 6px 1px 6px; }}"
             f"QToolButton::menu-indicator {{ image: none; width: 0; }}")
         for m, act in getattr(self, "_product_mode_actions", {}).items():
             act.setChecked(m == mode)
