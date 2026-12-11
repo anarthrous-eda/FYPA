@@ -8,7 +8,11 @@
   badges the tab and holds Solve up;
 * Undo / Redo step through the tab's own changes; an edit made elsewhere
   refreshes the rows and starts a fresh history;
-* the click-to-add preset opens the tab on a new row.
+* a row carried over from the Topology add panel opens the tab on it;
+* the Topology tab's click-to-add fills one new row in a panel beside the
+  diagram: nothing reaches the project until Add (off while the row has an
+  error), Cancel / Esc leave nothing behind, and an Add is one step of the
+  tab's Undo history.
 """
 from __future__ import annotations
 
@@ -207,16 +211,94 @@ def test_an_edit_made_elsewhere_refreshes_the_rows_and_the_history(qapp):
     assert not v._ss_undo and not page.undo_btn.isEnabled()
 
 
-def test_click_to_add_opens_the_tab_on_a_new_row(qapp):
+def test_a_carried_over_row_opens_the_tab_on_it(qapp):
     v = _Viewer([_ldo_u2()])
     v._topology_parts_on_net = lambda _net: set()
-    v._open_sources_sinks(net="+1V8", role="SINK")
+    _view, _entries, d = v._ss_new_row("+1V8", "SINK")
+    v._open_sources_sinks(preset=d)
     assert v.tabs.currentIndex() == v._sources_sinks_tab_index
     page = v._ss_page
     assert page.tabs.currentWidget() is page.loads
     new = page.loads.editor.entry.directive
     assert new.role == "SINK" and new.p_net == "+1V8"
     assert v._project.editor_directives[-1].id == new.id
+
+
+# --- the Topology tab's add panel -------------------------------------------
+
+def _topology_viewer(directives=()):
+    """The test viewer with the Topology tab's add-panel host (the rest of
+    that tab isn't needed to open, fill and commit the panel)."""
+    v = _Viewer(directives)
+    v._topology_parts_on_net = lambda _net: set()
+    v._topology_add_side = v._build_topology_add_side()
+    return v
+
+
+def test_the_add_panel_holds_the_row_until_add(qapp):
+    reg = _ldo_u2()
+    v = _topology_viewer([reg])
+    before = [d.id for d in v._project.editor_directives]
+    v._topology_open_add("+3V3_SW", "SINK")
+    panel = v._topology_add_panel
+    assert panel is not None and not v._topology_add_side.isHidden()
+    assert v.tabs.currentIndex() != v._sources_sinks_tab_index   # no jump
+    d = panel.directive
+    assert (d.role, d.p_net, d.designator) == ("SINK", "+3V3_SW", "U5")
+    # Nothing is written while it is being filled in.
+    panel._on_value_typed("")
+    assert not panel.add_btn.isEnabled()
+    assert any("current" in e for e in panel.errors())
+    assert [x.id for x in v._project.editor_directives] == before
+    # Typing the value lights Add up without leaving the field.
+    panel._on_value_typed("250 mA")
+    assert panel.add_btn.isEnabled()
+    panel.add_btn.click()
+    assert v._topology_add_panel is None and v._topology_add_side.isHidden()
+    added = v._project.editor_directives[-1]
+    assert (added.designator, added.current) == ("U5", 0.25)
+    assert v.changes == 1                      # the diagram etc. refreshed
+
+
+def test_cancel_and_esc_leave_nothing_behind(qapp):
+    v = _topology_viewer([_ldo_u2()])
+    before = [d.to_dict() for d in v._project.editor_directives]
+    v._topology_open_add("+3V3_SW", "SINK")
+    v._topology_add_panel.cancel_btn.click()
+    assert v._topology_add_panel is None
+    v._topology_open_add("+1V8", "SINK")
+    v._topology_add_panel.cancelled.emit()      # Esc / the ✕
+    assert v._topology_add_panel is None
+    assert [d.to_dict() for d in v._project.editor_directives] == before
+    assert v.changes == 0
+
+
+def test_an_add_from_topology_is_one_undo_step_on_the_tab(qapp):
+    reg = _ldo_u2()
+    v = _topology_viewer([reg])
+    v._topology_open_add("+3V3_SW", "SINK")
+    panel = v._topology_add_panel
+    panel._on_value_typed("0.1")
+    panel._on_add()
+    new_id = v._project.editor_directives[-1].id
+    page = v.open()
+    assert page.loads.entry_by_id(new_id) is not None
+    assert page.undo_btn.isEnabled()
+    v._sources_sinks_undo()
+    assert [d.id for d in v._project.editor_directives] == [reg.id]
+    v._sources_sinks_undo(redo=True)
+    assert v._project.editor_directives[-1].id == new_id
+
+
+def test_open_in_sources_and_sinks_carries_the_unsaved_row(qapp):
+    v = _topology_viewer([_ldo_u2()])
+    v._topology_open_add("+12V", "SOURCE")
+    panel = v._topology_add_panel
+    d = panel.directive
+    panel.open_table.emit()
+    assert v._topology_add_panel is None
+    assert v.tabs.currentIndex() == v._sources_sinks_tab_index
+    assert v._ss_page.supplies.editor.entry.directive.id == d.id
 
 
 def test_gerber_design_shows_the_placeholder(qapp):

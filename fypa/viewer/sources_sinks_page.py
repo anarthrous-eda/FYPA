@@ -14,6 +14,9 @@ There is no Apply: every committed change goes straight into the project
 marked in its Issues column; Solve waits until it is fixed. Warnings (a
 load on a rail nothing supplies yet) don't hold anything up. Series
 elements stay on the Bridges tab.
+
+:class:`AddEntryPanel` is the same form for one new row, beside the Topology
+diagram, with Add / Cancel instead of live edits.
 """
 from __future__ import annotations
 
@@ -21,7 +24,7 @@ import dataclasses
 from collections.abc import Callable
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -43,6 +46,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
     QStackedWidget,
     QTabBar,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -1264,8 +1268,9 @@ class SourcesSinksPage(QWidget):
         return False
 
     def add_preset(self, d: EditorDirective) -> None:
-        """Add the new row ``d`` (the Topology tab's click-to-add) and open it,
-        with focus on whatever is still to fill in: the part, else the value."""
+        """Add the new row ``d`` (one carried over from the Topology tab's add
+        panel) and open it, with focus on whatever is still to fill in: the
+        part, else the value."""
         page = self.loads if d.role == "SINK" else self.supplies
         self.tabs.setCurrentWidget(page)
         page.add_entry(M.Entry(directive=d))
@@ -1303,6 +1308,149 @@ class SourcesSinksPage(QWidget):
     def result_directives(self) -> list[EditorDirective]:
         """The FYPA-owned rows' directives (locked schematic rows aside)."""
         return [e.directive for e in self.entries if not e.locked]
+
+
+class AddEntryPanel(QWidget):
+    """One new source, regulator or sink, filled in beside the Topology
+    diagram (its click-to-add): the tab's form for a single row, with
+    **Add** / **Cancel**.
+
+    Unlike the tab nothing is live: the row reaches the project only on
+    Add, which stays off while the row has an error, so a click that is
+    walked away from leaves nothing behind. ``entries`` are the project's
+    rows (:func:`entries_from_directives`); the new one is checked against
+    them, as on the tab (duplicates, a rail nothing supplies)."""
+
+    add_requested = Signal()
+    cancelled = Signal()
+    open_table = Signal()        # carry on with the row on the tab
+
+    def __init__(self, view, entries: list[M.Entry], directive: EditorDirective,
+                 title: str, parent=None) -> None:
+        super().__init__(parent)
+        t = _T()
+        self.view = view
+        self.entry = M.Entry(directive=directive)
+        self.entries: list[M.Entry] = list(entries) + [self.entry]
+        self.issues: list[M.Issue] = []
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 8, 10, 10)
+        lay.setSpacing(8)
+        head = QHBoxLayout()
+        self.title = QLabel(f"<b>{_esc(title)}</b>")
+        self.title.setTextFormat(Qt.RichText)
+        self.title.setWordWrap(True)
+        head.addWidget(self.title, 1)
+        close = QToolButton()
+        close.setText("✕")
+        close.setToolTip("Cancel (Esc)")
+        close.setAutoRaise(True)
+        close.clicked.connect(self.cancelled.emit)
+        head.addWidget(close, 0, Qt.AlignTop)
+        lay.addLayout(head)
+        mode = "load" if directive.role == "SINK" else "supply"
+        self.editor = _Editor(mode, view)
+        self.editor.layout().setContentsMargins(0, 0, 0, 0)
+        if mode == "load":
+            self.editor.taken = self._loads_on_net
+        self.editor.used = self._used_on_net
+        self.editor.changed.connect(self.revalidate)
+        # The form takes a value when its field is left; follow the typing
+        # too, so Add lights up without having to Tab out first.
+        self.editor.value.textEdited.connect(self._on_value_typed)
+        lay.addWidget(_scrolling(self.editor), 1)
+        self.issue_label = QLabel("")
+        self.issue_label.setWordWrap(True)
+        self.issue_label.setTextFormat(Qt.RichText)
+        lay.addWidget(self.issue_label)
+        btns = QHBoxLayout()
+        self.add_btn = QPushButton("Add")
+        self.add_btn.clicked.connect(self._on_add)
+        self.cancel_btn = QPushButton("Cancel")
+        self.cancel_btn.setToolTip("Close without adding anything (Esc)")
+        self.cancel_btn.clicked.connect(self.cancelled.emit)
+        btns.addWidget(self.add_btn)
+        btns.addWidget(self.cancel_btn)
+        btns.addStretch(1)
+        lay.addLayout(btns)
+        link = QLabel(f"<a href='table' style='color:{t['accent']};'>"
+                      "Open in Sources &amp; Sinks</a>")
+        link.setTextFormat(Qt.RichText)
+        link.setToolTip("Carry on with this row on the Sources & Sinks tab, "
+                        "where Duplicate and Split across nets are")
+        link.linkActivated.connect(lambda _href: self.open_table.emit())
+        lay.addWidget(link)
+        esc = QShortcut(QKeySequence(Qt.Key_Escape), self)
+        esc.setContext(Qt.WidgetWithChildrenShortcut)
+        esc.activated.connect(self.cancelled.emit)
+        self.editor.load(self.entry)
+        self.revalidate()
+        self.focus_first()
+
+    def focus_first(self) -> None:
+        """Focus on whatever is still to fill in: the part, else the value."""
+        ed = self.editor
+        (ed.part if not self.entry.directive.designator else ed.value).setFocus()
+
+    def _others(self) -> list[EditorDirective]:
+        return [e.directive for e in self.entries if e is not self.entry]
+
+    def _loads_on_net(self, d: EditorDirective) -> set[str]:
+        """Parts already a load on ``d``'s net (as on the tab)."""
+        if not d.p_net:
+            return set()
+        return {o.designator.upper() for o in self._others()
+                if o.role == "SINK" and o.p_net == d.p_net and o.designator}
+
+    def _used_on_net(self, d: EditorDirective) -> set[str]:
+        """Parts already on ``d``'s net in any role (as on the tab)."""
+        net = d.p_net
+        if not net:
+            return set()
+        return {o.designator.upper() for o in self._others()
+                if o.designator
+                and (o.p_net == net or (o.role == "REGULATOR" and o.in_p_net == net))}
+
+    @property
+    def directive(self) -> EditorDirective:
+        return self.entry.directive
+
+    def errors(self) -> list[str]:
+        return [i.text for i in self.issues if i.level == "error"]
+
+    def revalidate(self) -> list[M.Issue]:
+        """Check the new row; Add waits until it has no error."""
+        mine = self.entry.directive.id
+        self.issues = [i for i in M.validate(self.entries, self.view)
+                       if i.entry_id == mine]
+        t = _T()
+        lines = [f"<span style='color:{t['err' if i.level == 'error' else 'warn']};'>"
+                 f"{'✖' if i.level == 'error' else '⚠'} {_esc(i.text)}</span>"
+                 for i in self.issues]
+        self.issue_label.setText("<br>".join(lines))
+        self.issue_label.setVisible(bool(lines))
+        ok = not self.errors()
+        self.add_btn.setEnabled(ok)
+        self.add_btn.setToolTip(
+            "Add it to the setup; Solve then updates the results" if ok
+            else "Fix the row first: " + "; ".join(self.errors()))
+        return self.issues
+
+    def _on_value_typed(self, text: str) -> None:
+        d = self.entry.directive
+        v = parse_value(text)
+        if self.editor.mode == "supply":
+            d.voltage = v
+        else:
+            d.current = v
+        self.revalidate()
+
+    def _on_add(self) -> None:
+        # A field still being typed in commits on focus-out, which the
+        # button click has already caused; check again before handing over.
+        self.revalidate()
+        if not self.errors():
+            self.add_requested.emit()
 
 
 def _short_issue(text: str) -> str:

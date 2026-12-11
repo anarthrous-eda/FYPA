@@ -257,9 +257,10 @@ anything up. All the problems are also listed under the table.
 
 **Undo** and **Redo** (top right, or **Ctrl+Z** / **Ctrl+Y** while the
 tab is open and no text box has focus) step through this tab's changes.
-An edit made elsewhere - on the Board, the Topology tab or by Auto setup -
-refreshes the table and starts a fresh history, since stepping back over
-it would undo that edit too.
+A row added from the Topology tab's add panel is one step of this history
+too. Any other edit made elsewhere - on the Board, in the Topology tab's
+part sidebar or by Auto setup - refreshes the table and starts a fresh
+history, since stepping back over it would undo that edit too.
 
 Series elements (sense resistors, ferrites, 0 Ω links) are set up on the
 **Bridges** tab. A Gerber import has no parts and pins to list, so the tab
@@ -407,8 +408,8 @@ right-hand end of the tab row, as on every tab.
   tab row re-solves.
 - **What-If** (under **Auto setup…**; or **W**) -
   shows the What-If panel on the right of this tab, the same panel as on
-  the Board. It shares that side with the part sidebar: whichever you
-  opened last is shown. Open / closed is remembered separately for the
+  the Board. It shares that side with the part sidebar and the add panel:
+  whichever you opened last is shown. Open / closed is remembered separately for the
   Board and Topology tabs. Opening it leaves editor mode, and clicking a
   box switches the view back to the base design, since the form edits it.
 - **⌖ icon** (bottom-right of each box) or **Show on Board** in the
@@ -422,15 +423,26 @@ Click a **dashed amber tag** (a rail nothing drives) to add a SOURCE on
 it or a REGULATOR whose output it is; click a **grey tag** (a rail with
 no sinks) to add a SINK. To add **another** sink to a rail that already
 has one, click its dashed blue **`+ SINK (n)`** handle under the last
-sink. Each opens the [Sources & Sinks tab](#53-the-sources--sinks-tab)
-on a new row for that net, with the part auto setup would pick, when it is
-confident, and its values filled in. A new sink is never preset to a part
-already on that rail. On the **Sinks** sub-tab the **Part** list shows only
-the parts the handle counted: ICs and connectors on the net not already
-set up on it. Tick **Show all parts** to pick any part with a pin on the
-net, such as a resistor; there, a part already a sink on the net is listed
-last, marked *already a sink here*. Check the value (`3.3 V`, `250 mA` - SI
-prefixes are fine); it applies as soon as you leave the field.
+sink. Each opens an **add panel** on the right of the diagram, in place of
+the part sidebar or What-If, so you stay on the Topology tab. It is the
+[Sources & Sinks tab](#53-the-sources--sinks-tab)'s form for one new row
+on that net, with the part auto setup would pick, when it is confident,
+and its values filled in. A new sink is never preset to a part already on
+that rail. For a sink the **Part** list shows only the parts the handle
+counted: ICs and connectors on the net not already set up on it. Tick
+**Show all parts** to pick any part with a pin on the net, such as a
+resistor; there, a part already a sink on the net is listed last, marked
+*already a sink here*. Check the value (`3.3 V`, `250 mA` - SI prefixes
+are fine).
+
+Nothing changes until you press **Add**, which stays greyed while the row
+has an error (listed under the form, e.g. *enter the current*). Add puts
+the row into the setup and the diagram redraws with it; **Solve** then
+updates the results. **Cancel**, **Esc** or the ✕ close the panel and
+leave nothing behind; a click on empty diagram space leaves it open.
+**Undo** on the Sources & Sinks tab takes an Add back. **Open in Sources &
+Sinks** carries the unfinished row over to that tab, for **Duplicate**
+or **Split across nets…**.
 
 ### Auto setup
 
@@ -695,7 +707,7 @@ shows its markers when clicked.
 | **F5**       | Solve: run the solver with the current setup and settings (the green button at the right-hand end of the tab row). |
 | **Ctrl+R**   | Reload the design: read the Altium or KiCad design from disk again and solve with the same setup (see [Section 1.6](01-sources-and-sinks.md#after-changing-the-design-in-altium)). |
 | **Ctrl+K**   | Import a KiCad design (beta); **Ctrl+Shift+K** for a clean import (see [Section 10](10-kicad-import.md)). |
-| **Ctrl+F**   | Find a part by designator or part number (Board tab). Enter / **F3** next match, Shift+Enter / **Shift+F3** the one before, Esc closes. In editor mode the part is selected as if clicked; otherwise the yellow ring marks it. *Zoom to* frames it as well (2D). |
+| **Ctrl+F**   | Find a part by designator or part number, or a pad as part-dash-pad (`U1-1`, or `U1.1`) (Board tab). Enter / **F3** next match, Shift+Enter / **Shift+F3** the one before, Esc closes. In editor mode a part is selected as if clicked; otherwise the yellow ring marks it. A pad is selected as if clicked, in either mode, and ringed. Only a real designator counts before the dash or dot, so a channel part `R63.4` is still found as a part. *Zoom to* frames it as well (2D). |
 
 The Help tab inside the viewer has the authoritative, always-current
 list - if a hotkey here looks wrong, that tab is the source of truth.

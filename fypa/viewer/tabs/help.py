@@ -58,13 +58,13 @@ _HELP_SECTIONS: tuple[tuple[str, str], ...] = (
   <tr><td><kbd>Ctrl</kbd>+<kbd>R</kbd></td><td><i>Reload Design</i> - read the Altium or KiCad design from disk again and solve</td></tr>
   <tr><td><kbd>Ctrl</kbd>+<kbd>K</kbd></td><td><i>Import KiCad Design (beta)</i> - <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> for a clean import</td></tr>
   <tr><td><kbd>Shift</kbd>+<kbd>B</kbd></td><td>Collapse / expand the right-hand editor panel (editor mode)</td></tr>
-  <tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td><i>Find part</i> by designator or part number - see below</td></tr>
+  <tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td><i>Find</i> a part by designator or part number, or a pad (<i>U1-1</i>) - see below</td></tr>
   <tr><td><kbd>F3</kbd> / <kbd>Shift</kbd>+<kbd>F3</kbd></td><td>Next / previous Find match</td></tr>
 </table>
-<p><b>Find a part</b> (<kbd>Ctrl</kbd>+<kbd>F</kbd>, or View &gt; Find part&hellip;;
-on the Board tab, in editor mode or out of it): type a designator or a part
-number in the bar that opens above the board and press <kbd>Enter</kbd>.
-Nothing happens while you type; the bar says how many parts match. In editor
+<p><b>Find a part or pad</b> (<kbd>Ctrl</kbd>+<kbd>F</kbd>, or View &gt; Find
+part or pad&hellip;; on the Board tab, in editor mode or out of it): type a
+designator or a part number in the bar that opens above the board and press
+<kbd>Enter</kbd>. Nothing happens while you type; the bar says how many match. In editor
 mode the part found is selected exactly as if you had clicked it (its form
 opens and the copper on its nets lights up); a part on a side whose
 Components overlay is hidden is selected too, and a note says how to show it.
@@ -76,11 +76,23 @@ first, so <i>R1</i> lands on R1 before R10. Letter case does not matter.
 <b>*</b> stands for any run of characters and <b>?</b> for any one, and then
 the whole designator or part number has to match (<i>U1*</i>); commas separate
 several (<i>R1, R5, C3</i>). Part numbers are read by the names set in
-Settings, as for the Capacitors tab. <i>Zoom to</i> also frames the part; it
-is remembered, and greyed in 3D, where Find selects without moving the
-camera. <kbd>Esc</kbd> closes the bar and leaves the part selected.</p>
+Settings, as for the Capacitors tab.</p>
+<p>A <b>pad</b> is its part, a dash and the pad name: <i>U1-1</i>, as the pad
+form shows it; <i>U1.1</i> works too. Only a real designator counts before the
+dash or dot, so on a design whose parts are named <i>R63.4</i>, typing
+<i>R63.4</i> finds that part, not pad 4 of an R63 that isn't there. A pad name
+you have begun finds every pad it starts (<i>U1-A</i>: A1, A2&hellip;),
+<i>U1-*</i> finds them all, and a plain <i>U1</i> finds only the part. The pad
+found is selected as a click on it would be (its copper form opens) and the
+yellow ring marks it; pads of one part that share a name, such as a split
+thermal pad, are one match, outlined together. If a part and a pad read the
+same (a part <i>J1-A</i> and pad A of <i>J1</i>), both are listed, the part
+first.</p>
+<p><i>Zoom to</i> also frames the part or pad; it is remembered, and greyed
+in 3D, where Find selects without moving the camera. <kbd>Esc</kbd> closes the
+bar and leaves the selection as it is.</p>
 <p class='muted'>Shortcuts are window-scoped - they fire when the viewer
-window has focus but defer to text inputs (e.g. the Min/Max boxes)
+window has focus but defer to text inputs (e.g. the Find bar)
 when one of those has focus. The editor-mode keys
 (<kbd>E</kbd>, <kbd>S</kbd>, <kbd>L</kbd>, <kbd>Delete</kbd>, undo / redo)
 are listed under <i>Editor mode</i> below.</p>
@@ -302,9 +314,11 @@ no one set of properties applies across roles.</p>
   <li><b>Arrow spacing (px)</b> - pixels between adjacent
     arrows on screen. Smaller = denser arrows.</li>
   <li><b>Colour scale</b> - the gradient strip is overlaid on the
-    viewer's bottom-left corner (with value ticks); drag its Min / Max
-    handles, type exact values in the side-panel boxes, or click the
-    <b>&#8634;</b> reset button to restore the data range.</li>
+    viewer's bottom-left corner (with value ticks); drag its end handles
+    to narrow the range, or double-click a handle to type its value: the
+    Min stays at or above the bottom of the scale and below the Max, the
+    Max above the Min and at or below the top. Drag a handle back to its
+    end to restore the full data range.</li>
 </ul>
 """),
     ("Sources & Sinks", """
@@ -320,8 +334,9 @@ error (no net, no part, no value&hellip;) stays, marked <b>&#10006;</b> in its
 Issues column and listed in the Design issues panel, and Solve waits until
 they are fixed. <b>Undo</b> / <b>Redo</b>
 (<kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd>) step through
-this tab's changes; an edit made elsewhere (Board, Topology, Auto setup)
-starts a fresh history.</p>
+this tab's changes and the rows added from the Topology tab's add panel;
+any other edit made elsewhere (Board, the Topology part sidebar, Auto
+setup) starts a fresh history.</p>
 <p>Schematic directives show locked (&#128274;); <b>Override</b> copies one
 into an editable FYPA row that replaces it on the next solve, and
 <b>Remove</b> on that row brings the schematic one back. Free markers
@@ -367,8 +382,10 @@ Each part has its own ground symbol.</p>
 or regulator uses.</p>
 <p>Click a component box to open its PDN properties in the sidebar (the
 same form as the Board's editor panel); its &#8982; icon jumps to it on
-the Board. Click an amber or grey tag to add a source, regulator or sink
-on that rail. <b>Auto setup&hellip;</b> proposes a whole setup from the
+the Board. Click an amber or grey tag, or a <b>+ SINK</b> handle, to add a
+source, regulator or sink on that rail: a panel on the right takes the
+part and value, and <b>Add</b> puts it in the setup (<b>Esc</b> cancels;
+Undo on the Sources &amp; Sinks tab takes it back). <b>Auto setup&hellip;</b> proposes a whole setup from the
 design and, optionally, a folder of datasheets, for you to review and apply.
 To add and edit them by hand as a table, use the <b>Sources &amp;
 Sinks</b> tab.

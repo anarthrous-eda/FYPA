@@ -8,9 +8,10 @@ from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPolygonF
 from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
-    QPushButton,
+    QMessageBox,
     QVBoxLayout,
     QWidget,
 )
@@ -489,11 +490,143 @@ class _GradientBar(QWidget):
     def mouseReleaseEvent(self, event) -> None:
         self._dragging = None
 
+    def mouseDoubleClickEvent(self, event) -> None:
+        """Double-clicking a handle asks for its value; elsewhere a double
+        click acts as a press (Qt's default)."""
+        which = None
+        if event.button() == Qt.LeftButton:
+            pos = event.position()
+            strip = self._strip_rect()
+            if strip.top() - 11 <= pos.y() <= strip.bottom() + 2:
+                which = self._hit_handle(pos.x())
+        if which is None:
+            self.mousePressEvent(event)
+            return
+        self._dragging = None
+        self.editHandle(which)
+
+    # --- Typed handle values ------------------------------------------------
+
+    def _gap(self) -> float:
+        return max((self._data_max - self._data_min) * 1e-6, 1e-30)
+
+    def _end_tolerance(self) -> float:
+        """Half a step of the 6th significant figure of the larger end."""
+        mag = max(abs(self._data_min), abs(self._data_max))
+        if not math.isfinite(mag) or mag <= 0.0:
+            return 0.0
+        return 0.5 * 10.0 ** (math.floor(math.log10(mag)) - 5)
+
+    def _display_unit(self) -> tuple[float, str]:
+        """``(divisor, unit)`` the tick labels use, so a typed value reads
+        on the same scale as the labels (e.g. mV when they show mV)."""
+        divisor, prefix = self._si_scale(self._data_min, self._data_max,
+                                         self._unit)
+        return divisor, f"{prefix}{self._unit}"
+
+    def handleValueError(self, which: str, value: float) -> str | None:
+        """Why ``value`` cannot be set on the ``'low'`` or ``'high'``
+        handle, or None when it can. ``value`` is in the labels' units.
+
+        The Min stays at or above the bar's bottom and below the Max; the
+        Max stays above the Min and at or below the bar's top."""
+        divisor, unit = self._display_unit()
+        unit = f" {unit}" if unit else ""
+
+        def show(v: float) -> str:
+            return f"{v / divisor:.6g}{unit}"
+
+        v = value * divisor
+        if not math.isfinite(v):
+            return "Enter a number."
+        # The ends are shown to 6 significant figures, so a value typed as
+        # shown may sit a rounding step outside them; setHandleValue clamps.
+        tol = self._end_tolerance()
+        if which == "low":
+            if v < self._data_min - tol:
+                return (f"The Min cannot be below the bottom of the scale "
+                        f"({show(self._data_min)}).")
+            if v >= self._high:
+                return (f"The Min must be below the Max "
+                        f"({show(self._high)}).")
+        else:
+            if v > self._data_max + tol:
+                return (f"The Max cannot be above the top of the scale "
+                        f"({show(self._data_max)}).")
+            if v <= self._low:
+                return (f"The Max must be above the Min "
+                        f"({show(self._low)}).")
+        return None
+
+    def setHandleValue(self, which: str, value: float) -> bool:
+        """Set the ``'low'`` or ``'high'`` handle to ``value`` (in the
+        labels' units) and emit :attr:`rangeChanged`. Returns False, and
+        changes nothing, when :meth:`handleValueError` refuses it."""
+        if self.handleValueError(which, value) is not None:
+            return False
+        v = value * self._display_unit()[0]
+        v = min(self._data_max, max(self._data_min, v))
+        if which == "low":
+            self._low = min(v, self._high - self._gap())
+        else:
+            self._high = max(v, self._low + self._gap())
+        self.update()
+        self.rangeChanged.emit(self._low, self._high)
+        return True
+
+    def editHandle(self, which: str) -> None:
+        """Prompt for the ``'low'`` or ``'high'`` handle's value and set it,
+        asking again with a reason until the value is allowed or the
+        prompt is cancelled."""
+        divisor, unit = self._display_unit()
+        name = "Min" if which == "low" else "Max"
+        current = (self._low if which == "low" else self._high) / divisor
+        lo = (self._data_min if which == "low" else self._low) / divisor
+        hi = (self._high if which == "low" else self._data_max) / divisor
+        u = f" {unit}" if unit else ""
+        if which == "low":
+            hint = f"From {lo:.6g}{u} up to, not including, the Max ({hi:.6g}{u})."
+        else:
+            hint = f"Above the Min ({lo:.6g}{u}), up to {hi:.6g}{u}."
+        text = f"{current:.6g}"
+        while True:
+            text = self._prompt_value(
+                f"Colour scale {name}",
+                f"{name}{f' [{unit}]' if unit else ''}:\n{hint}", text)
+            if text is None:
+                return
+            try:
+                value = _parse_numeric_text(text)
+            except ValueError:
+                error = f"'{text}' is not a number."
+            else:
+                error = self.handleValueError(which, value)
+                if error is None:
+                    self.setHandleValue(which, value)
+                    return
+            QMessageBox.warning(self.window(), f"Colour scale {name}", error)
+
+    def _prompt_value(self, title: str, label: str, text: str) -> str | None:
+        """Ask for a number as text; None when cancelled. Its own method so
+        tests can answer it without a modal dialog."""
+        dlg = QInputDialog(self.window())
+        dlg.setWindowTitle(title)
+        dlg.setLabelText(label)
+        dlg.setInputMode(QInputDialog.TextInput)
+        dlg.setTextValue(text)
+        edit = dlg.findChild(QLineEdit)
+        if edit is not None:
+            edit.setValidator(_numeric_validator(edit, bottom=None))
+            edit.selectAll()
+        if dlg.exec() != QInputDialog.Accepted:
+            return None
+        return dlg.textValue()
+
     def _update_from_drag(self, x_pixel: float) -> None:
         v = self._x_to_value(x_pixel)
         # Don't let the handles cross - leave at least 1e-6 of the data span
         # between them so the heatmap retains a tiny colour range.
-        gap = max((self._data_max - self._data_min) * 1e-6, 1e-30)
+        gap = self._gap()
         if self._dragging == "low":
             self._low = min(v, self._high - gap)
         elif self._dragging == "high":
@@ -505,11 +638,9 @@ class _GradientBar(QWidget):
 
 
 class ScaleController(QWidget):
-    """Compound widget: title + gradient bar + Min/Max textboxes + Reset.
-
-    Wraps :class:`_GradientBar` with editable text fields so users can
-    enter precise clamp values OR drag the handles. Mirrors the
-    "Scope Controller" panel commonly seen in CAD post-processors.
+    """Compound widget: title + scheme / scale pickers, driving the
+    :class:`_GradientBar` overlaid on the board, whose handles are dragged
+    or double-clicked for a typed Min / Max.
     """
 
     rangeChanged = Signal(float, float)
@@ -580,108 +711,30 @@ class ScaleController(QWidget):
 
         # The gradient strip itself is NOT placed in this side panel - it
         # lives as an overlay on the heatmap viewer's bottom-left corner
-        # (PdnViewer._build_ui reparents it onto the GL viewer). It is
-        # created here, parentless, so this controller can keep driving
-        # its colormap / range / title and relay its drag events; the
-        # data-extent tick labels are drawn on the strip itself. This
-        # panel keeps only the Scheme / Scale pickers + Min/Max editors.
-        _t = _T()
+        # (PdnViewer._build_ui reparents it onto the GL viewer). It is created here,
+        # parentless, so this controller can keep driving its colormap /
+        # range / title and relay its drag events. Min / Max are set on the
+        # strip itself: drag a handle, or double-click it to type a value.
         self.bar = _GradientBar()
+        self.bar.setToolTip("Drag an end handle to narrow the colour range, "
+                            "or double-click it to type a value.")
         self.bar.rangeChanged.connect(self._on_bar_range_changed)
-
-        edits_row = QHBoxLayout()
-        edits_row.setContentsMargins(0, 0, 0, 0)
-        edits_row.setSpacing(6)
-
-        min_col = QVBoxLayout()
-        min_col.setSpacing(2)
-        min_lbl = QLabel("Min")
-        min_lbl.setStyleSheet(
-            f"QLabel {{ color: {_t['fg_muted']}; font-size: 8pt; }}"
-        )
-        self.min_edit = QLineEdit()
-        self.min_edit.setValidator(_numeric_validator(self, bottom=None))
-        self.min_edit.editingFinished.connect(self._on_edits_committed)
-        min_col.addWidget(min_lbl)
-        min_col.addWidget(self.min_edit)
-        edits_row.addLayout(min_col, 1)
-
-        max_col = QVBoxLayout()
-        max_col.setSpacing(2)
-        max_lbl = QLabel("Max")
-        max_lbl.setStyleSheet(
-            f"QLabel {{ color: {_t['fg_muted']}; font-size: 8pt; }}"
-        )
-        self.max_edit = QLineEdit()
-        self.max_edit.setValidator(_numeric_validator(self, bottom=None))
-        self.max_edit.editingFinished.connect(self._on_edits_committed)
-        max_col.addWidget(max_lbl)
-        max_col.addWidget(self.max_edit)
-        edits_row.addLayout(max_col, 1)
-
-        # Reset-to-data-range button - a small square button sitting to
-        # the right of the Max box. The Min/Max columns carry a label
-        # above the edit, so AlignBottom drops the button level with the
-        # input boxes (not the taller label+edit column). The "↺" glyph
-        # is the button's *text*, so it's painted in the themed text
-        # colour and tracks light/dark mode - a QStyle standard icon
-        # would not. Min/Max stay at equal stretch (1 each) so they keep
-        # the same width; the button column is fixed-width (stretch 0).
-        self.reset_button = QPushButton("↺")
-        self.reset_button.setToolTip(
-            "Reset to data range - restore Min / Max to the auto-detected "
-            "data range for the current layer, rail, and mode."
-        )
-        _reset_font = self.reset_button.font()
-        if _reset_font.pointSize() > 0:
-            _reset_font.setPointSize(_reset_font.pointSize() + 2)
-            self.reset_button.setFont(_reset_font)
-        self.reset_button.clicked.connect(self._on_reset_clicked)
-        edits_row.addWidget(self.reset_button, 0, Qt.AlignBottom)
-
-        layout.addLayout(edits_row)
-
-        # Theme-driven styling for the inputs so they don't fight the rest
-        # of the UI. Colours come from the active theme dict so both dark
-        # and light modes look right.
-        self.setStyleSheet(
-            f"QLineEdit {{ background-color: {_t['bg_input']}; color: {_t['fg']};"
-            f"            border: 1px solid {_t['border']}; padding: 2px 4px; }}"
-            f"QPushButton {{ background-color: {_t['bg_hover']}; color: {_t['fg']};"
-            f"              border: 1px solid {_t['border']}; padding: 3px; }}"
-            f"QPushButton:hover {{ background-color: {_t['bg_hover_strong']}; }}"
-        )
-
-        # Square the reset button to the Min/Max input height. Done after
-        # the stylesheet is set so the line edit's size hint already
-        # includes the themed padding + border.
-        self.min_edit.ensurePolished()
-        _edit_h = self.min_edit.sizeHint().height()
-        self.reset_button.setFixedSize(_edit_h, _edit_h)
 
     def apply_theme(self) -> None:
         """Re-style the controller and its children to match the active
         theme. Called by :meth:`PdnViewer._refresh_inline_theme` after the
         user picks a new theme in the Settings tab."""
         t = current_theme()
-        # The "Min" / "Max" / "Scheme" / "Scale" header labels weren't
-        # captured as instance attributes; find them by their plain text
-        # so we can re-style. (The gradient strip itself is a fixed-colour
+        # The "Scheme" / "Scale" header labels; find them by their plain
+        # text so we can re-style. (The gradient strip itself is a fixed-colour
         # overlay on the GL viewer - it has no theme to follow.)
         for lbl in self.findChildren(QLabel):
             if lbl is self.title_label:
                 continue
-            if lbl.text().strip() in ("Min", "Max", "Scheme", "Scale"):
+            if lbl.text().strip() in ("Scheme", "Scale"):
                 lbl.setStyleSheet(
                     f"QLabel {{ color: {t['fg_muted']}; font-size: 8pt; }}"
                 )
-        self.setStyleSheet(
-            f"QLineEdit {{ background-color: {t['bg_input']}; color: {t['fg']};"
-            f"            border: 1px solid {t['border']}; padding: 2px 4px; }}"
-            f"QPushButton {{ background-color: {t['bg_hover']}; color: {t['fg']};"
-            f"              border: 1px solid {t['border']}; padding: 3px; }}"
-            f"QPushButton:hover {{ background-color: {t['bg_hover_strong']}; }}"
-        )
 
     def setColormap(self, cmap_name: str) -> None:
         """Set the active colour scheme (matplotlib colormap name). Syncs
@@ -749,10 +802,6 @@ class ScaleController(QWidget):
             initial_min = data_min if sel_min is None else sel_min
             initial_max = data_max if sel_max is None else sel_max
             self.bar.setSelectedRange(initial_min, initial_max, emit=False)
-        # Always refresh the text boxes so they reflect the (possibly
-        # re-clamped) selection.
-        low, high = self.bar.selectedRange()
-        self._set_edit_values(low, high)
 
     def selectedRange(self) -> tuple[float, float]:
         return self.bar.selectedRange()
@@ -760,43 +809,4 @@ class ScaleController(QWidget):
     # --- Internal slots -----------------------------------------------------
 
     def _on_bar_range_changed(self, low: float, high: float) -> None:
-        self._set_edit_values(low, high)
         self.rangeChanged.emit(low, high)
-
-    def _on_edits_committed(self) -> None:
-        try:
-            low = _parse_numeric_text(self.min_edit.text())
-            high = _parse_numeric_text(self.max_edit.text())
-        except ValueError:
-            return
-        if high <= low:
-            return
-        self.bar.setSelectedRange(low, high, emit=False)
-        self.rangeChanged.emit(low, high)
-
-    def _on_reset_clicked(self) -> None:
-        d_min, d_max = self.bar.dataRange()
-        self.bar.setSelectedRange(d_min, d_max, emit=False)
-        self._set_edit_values(d_min, d_max)
-        self.rangeChanged.emit(d_min, d_max)
-
-    def _set_edit_values(self, low: float, high: float) -> None:
-        # ``blockSignals`` is the simple way to suppress editingFinished
-        # while we update the text - otherwise typing in one box would
-        # trigger a re-render mid-edit when focus moves.
-        self.min_edit.blockSignals(True)
-        self.max_edit.blockSignals(True)
-        self.min_edit.setText(self._fmt(low))
-        self.max_edit.setText(self._fmt(high))
-        self.min_edit.blockSignals(False)
-        self.max_edit.blockSignals(False)
-
-    @staticmethod
-    def _fmt(value: float) -> str:
-        if not math.isfinite(value):
-            return "-"
-        if value == 0:
-            return "0"
-        if abs(value) < 1e-3 or abs(value) >= 1e5:
-            return f"{value:.3e}"
-        return f"{value:.4g}"

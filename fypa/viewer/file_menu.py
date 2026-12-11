@@ -439,11 +439,12 @@ class _FileMenuMixin:
 
         # Ctrl+F is the window hotkey's (see _install_hotkeys); the label
         # echoes it, as the other View entries do.
-        find_act = QAction("Find part… (Ctrl+F)", self)
+        find_act = QAction("Find part or pad… (Ctrl+F)", self)
         find_act.setStatusTip(
-            "Find a part on the board by its designator or part number "
-            "(Board tab). In editor mode it is selected as if clicked; "
-            "otherwise the yellow ring marks it. Zoom to frames it too."
+            "Find a part on the board by its designator or part number, or a "
+            "pad as U1-1 (Board tab). In editor mode a part is selected as if "
+            "clicked; otherwise the yellow ring marks it. A pad is selected "
+            "as if clicked and ringed. Zoom to frames it too."
         )
         find_act.triggered.connect(self._open_find_bar)
         view_menu.addAction(find_act)

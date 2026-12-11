@@ -664,8 +664,8 @@ class _UiBuildMixin:
 
         # Heatmap colour-scale strip - overlaid on the GL viewer's
         # bottom-left corner rather than living in the side panel. It's a
-        # live child widget (not a paintGL overlay) so the Min/Max drag
-        # handles stay interactive. The ScaleController still owns it and
+        # live child widget (not a paintGL overlay) so the Min/Max handles
+        # stay draggable (and double-click for a typed value). The ScaleController still owns it and
         # drives its colormap / range / title; only the parent + on-screen
         # position change here. _position_scale_overlay (called on every
         # GL-viewer resize via eventFilter) keeps it pinned bottom-left.

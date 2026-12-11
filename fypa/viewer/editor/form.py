@@ -1198,6 +1198,10 @@ class _EditorFormMixin:
             # A new sense part: list its pads (from All) and show the list.
             _field.editingFinished.connect(
                 lambda k=_key: self._on_sense_des_edited(k))
+        # Into the panel before any of its widgets is shown: a widget shown
+        # while it has no parent yet opens as a window of its own, which
+        # flashes on screen until the layout takes it.
+        lay.addLayout(form2)
         # Pins / DES apply to a real component's pads only.
         self._ef_pins_apply = sel["kind"] == "component"
         for _w in (self._ef_pins, self._ef_pins_label,
@@ -1209,7 +1213,6 @@ class _EditorFormMixin:
                    self._ef_nsense, self._ef_nsense_label,
                    self._ef_snpins, self._ef_snpins_label):
             _w.setVisible(self._ef_pins_apply)
-        lay.addLayout(form2)
 
         btns = QHBoxLayout()
         self._ef_apply = QPushButton("Apply")

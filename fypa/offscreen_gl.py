@@ -45,7 +45,7 @@ class _FboPaintDevice(QOpenGLPaintDevice):
     """The GL paint engine's target: rebinds the view's framebuffer when the
     engine takes the context back (after native painting)."""
 
-    def __init__(self, owner: "OffscreenGLWidget") -> None:
+    def __init__(self, owner: OffscreenGLWidget) -> None:
         super().__init__()
         self._owner = owner
 
@@ -118,6 +118,8 @@ class OffscreenGLWidget(QWidget):
     def paint_device(self) -> QOpenGLPaintDevice:
         """Where a QPainter draws during :meth:`paintGL` (QOpenGLWidget's
         ``QPainter(self)``)."""
+        if self._device is None:
+            raise RuntimeError("paint_device() is only valid inside paintGL()")
         return self._device
 
     # -- Plumbing ----------------------------------------------------------
@@ -148,20 +150,25 @@ class OffscreenGLWidget(QWidget):
         return True
 
     def _bind_target(self) -> None:
-        if QOpenGLContext.currentContext() is not self._context:
-            self._context.makeCurrent(self._surface)
+        ctx, surface = self._context, self._surface
+        if ctx is None or surface is None:
+            return
+        if QOpenGLContext.currentContext() is not ctx:
+            ctx.makeCurrent(surface)
         if self._fbo is not None:
             self._fbo.bind()
 
-    def _make_framebuffers(self, size: QSize) -> None:
+    def _make_framebuffers(self, ctx: QOpenGLContext, size: QSize
+                           ) -> tuple[QOpenGLFramebufferObject, QOpenGLFramebufferObject]:
         """A multisample framebuffer with depth and stencil, as
         QOpenGLWidget allocates, and a plain one to resolve it into."""
         self._fbo = self._resolve = None
         fmt = QOpenGLFramebufferObjectFormat()
         fmt.setAttachment(QOpenGLFramebufferObject.Attachment.CombinedDepthStencil)
-        fmt.setSamples(max(0, int(self._context.format().samples())))
-        self._fbo = QOpenGLFramebufferObject(size, fmt)
-        self._resolve = QOpenGLFramebufferObject(size, QOpenGLFramebufferObjectFormat())
+        fmt.setSamples(max(0, int(ctx.format().samples())))
+        fbo = QOpenGLFramebufferObject(size, fmt)
+        resolve = QOpenGLFramebufferObject(size, QOpenGLFramebufferObjectFormat())
+        self._fbo, self._resolve = fbo, resolve
         self._fbo_size = QSize(size)
         dev = _FboPaintDevice(self)
         dev.setSize(size)
@@ -169,16 +176,22 @@ class OffscreenGLWidget(QWidget):
         dev.setDotsPerMeterX(self.logicalDpiX() / 0.0254)
         dev.setDotsPerMeterY(self.logicalDpiY() / 0.0254)
         self._device = dev
+        return fbo, resolve
 
     def _render(self) -> None:
         """Bring the framebuffer up to date and read the frame back."""
+        ctx, surface = self._context, self._surface
+        if ctx is None or surface is None:
+            return                          # no OpenGL: paintEvent fills
         size = self._device_size()
-        resized = size != self._fbo_size or self._fbo is None
-        self._context.makeCurrent(self._surface)
-        if resized:
-            self._make_framebuffers(size)
-        f = self._context.functions()
-        self._fbo.bind()
+        ctx.makeCurrent(surface)
+        fbo, resolve = self._fbo, self._resolve
+        resized = size != self._fbo_size
+        if resized or fbo is None or resolve is None:
+            fbo, resolve = self._make_framebuffers(ctx, size)
+            resized = True
+        f = ctx.functions()
+        fbo.bind()
         f.glViewport(0, 0, size.width(), size.height())
         if not self._initialized:
             self._initialized = True
@@ -190,12 +203,11 @@ class OffscreenGLWidget(QWidget):
                 self._frame_dirty = True    # new buffer: nothing kept in it
         elif self._image is not None and not getattr(self, "_frame_dirty", True):
             return                          # the kept frame is still right
-        self._fbo.bind()
+        fbo.bind()
         f.glViewport(0, 0, size.width(), size.height())
         self.paintGL()
-        QOpenGLFramebufferObject.blitFramebuffer(
-            self._resolve, self._fbo, _GL_COLOR_BUFFER_BIT)
-        image = self._resolve.toImage(True)
+        QOpenGLFramebufferObject.blitFramebuffer(resolve, fbo, _GL_COLOR_BUFFER_BIT)
+        image = resolve.toImage(True)
         # Opaque, as QOpenGLWidget is composed: keep the colour as rendered
         # and ignore whatever alpha the scene left in the buffer.
         if image.format() in (QImage.Format.Format_RGBA8888,

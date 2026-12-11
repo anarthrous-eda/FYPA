@@ -726,8 +726,8 @@ class _TopologyTabMixin:
             "Add handles",
             "Show a dashed \"+ SINK (n)\" tap under each rail's last load when "
             "more parts on the rail (ICs, connectors) could be a load. Click one "
-            "to add a SINK there on the Sources & Sinks tab. Needs the Altium / KiCad design "
-            "loaded.",
+            "to add a SINK there, in a panel beside the diagram. Needs the "
+            "Altium / KiCad design loaded.",
             self._topology_show_add_handles,
             self._on_topology_add_handles_toggled)
         view_menu.addSeparator()
@@ -867,9 +867,15 @@ class _TopologyTabMixin:
         self._topology_split.addWidget(self._topology_view)
         self._topology_sidebar = self._build_topology_sidebar()
         self._topology_split.addWidget(self._topology_sidebar)
+        # The add panel (click-to-add) shares the right-hand side with the
+        # part sidebar and What-If: one of them at a time.
+        self._topology_add_side = self._build_topology_add_side()
+        self._topology_split.addWidget(self._topology_add_side)
         self._topology_split.setStretchFactor(0, 1)
         self._topology_split.setStretchFactor(1, 0)
+        self._topology_split.setStretchFactor(2, 0)
         self._topology_sidebar.hide()
+        self._topology_add_side.hide()
         # View controls sit over the diagram only, so the What-If panel to
         # the right runs from the top of the tab.
         diagram_col = QVBoxLayout()
@@ -1017,6 +1023,7 @@ class _TopologyTabMixin:
         sel = self._topology_node_selection(node)
         if sel is None:
             return
+        self._topology_close_add()
         # One right-hand panel at a time: the part form replaces What-If.
         # It edits the base design, so put the base back on screen.
         if getattr(self, "_whatif_open", {}).get("topology"):
@@ -1064,11 +1071,110 @@ class _TopologyTabMixin:
         self._populate_editor_form()
 
     def _topology_close_sidebar(self) -> None:
+        """Clear the right-hand side: the part sidebar and the add panel
+        (What-If has its own button)."""
+        self._topology_close_part_form()
+        self._topology_close_add()
+
+    def _topology_close_part_form(self) -> None:
         self._topology_form_release()
         self._topology_side_node = None
         sidebar = getattr(self, "_topology_sidebar", None)
         if sidebar is not None:
             sidebar.hide()
+
+    # --- Add panel: a new source, regulator or sink beside the diagram ------
+
+    def _build_topology_add_side(self) -> QWidget:
+        """Right-hand host for the add panel (one AddEntryPanel at a time,
+        built per click: its form depends on the role and the design)."""
+        from PySide6.QtWidgets import QFrame
+
+        _t = _T()
+        host = QFrame()
+        host.setObjectName("topologyAddSide")
+        host.setMinimumWidth(300)
+        host.setMaximumWidth(520)
+        host.setStyleSheet(
+            f"QFrame#topologyAddSide {{ background-color: {_t['bg']};"
+            f"  border-left: 1px solid {_t['border']}; }}")
+        lay = QVBoxLayout(host)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        self._topology_add_panel = None
+        return host
+
+    def _topology_add_is_open(self) -> bool:
+        return getattr(self, "_topology_add_panel", None) is not None
+
+    def _topology_open_add(self, net: str, role: str) -> None:
+        """Click-to-add (a "+ SINK (n)" handle, an undriven / no-load tag):
+        a new ``role`` on ``net`` in the add panel, prefilled as the
+        Sources & Sinks tab would. Nothing reaches the project until Add."""
+        host = getattr(self, "_topology_add_side", None)
+        if host is None:
+            return
+        what = {"SOURCE": f"New source on {net}",
+                "REGULATOR": f"New regulator feeding {net}",
+                "SINK": f"New sink on {net}"}.get(role, f"New {role.lower()} on {net}")
+        row = self._ss_new_row(net, role, title=what)
+        if row is None:
+            return
+        view, entries, directive = row
+        # One right-hand panel at a time; the add is to the base design, so
+        # put the base back on screen.
+        self._topology_close_sidebar()
+        if getattr(self, "_whatif_open", {}).get("topology"):
+            self._set_whatif_panel_visible(False, where="topology")
+        ensure = getattr(self, "_whatif_ensure_base", None)
+        if ensure is not None:
+            ensure()
+        from fypa.viewer.sources_sinks_page import AddEntryPanel
+
+        panel = AddEntryPanel(view, entries, directive, what, host)
+        panel.add_requested.connect(self._topology_add_commit)
+        panel.cancelled.connect(self._topology_close_add)
+        panel.open_table.connect(self._topology_add_to_table)
+        host.layout().addWidget(panel)
+        self._topology_add_panel = panel
+        host.show()
+        # Focus set before the panel was shown doesn't take: again once it is.
+        QTimer.singleShot(0, lambda: panel.focus_first()
+                          if panel is getattr(self, "_topology_add_panel", None) else None)
+
+    def _topology_close_add(self) -> None:
+        panel = getattr(self, "_topology_add_panel", None)
+        self._topology_add_panel = None
+        if panel is not None:
+            panel.hide()
+            panel.setParent(None)
+            panel.deleteLater()
+        host = getattr(self, "_topology_add_side", None)
+        if host is not None:
+            host.hide()
+
+    def _topology_add_commit(self) -> None:
+        """Add: the new row into the project (one Sources & Sinks Undo
+        step), then the diagram redraws with it."""
+        panel = getattr(self, "_topology_add_panel", None)
+        if panel is None:
+            return
+        d = panel.directive
+        self._topology_close_add()
+        self._ss_add_row(d)
+        what = {"SOURCE": "source", "REGULATOR": "regulator"}.get(d.role, "sink")
+        self.statusBar().showMessage(
+            f"Added {d.designator} as a {what} on {d.p_net} - Solve to "
+            "update the results. Undo is on the Sources & Sinks tab.", 10000)
+
+    def _topology_add_to_table(self) -> None:
+        """"Open in Sources & Sinks": carry the unsaved row to the tab."""
+        panel = getattr(self, "_topology_add_panel", None)
+        if panel is None:
+            return
+        d = panel.directive
+        self._topology_close_add()
+        self._open_sources_sinks(preset=d)
 
     def _topology_side_jump_clicked(self) -> None:
         node = self._topology_side_node
@@ -1151,6 +1257,8 @@ class _TopologyTabMixin:
         loaded = self._topology_loaded_for_setup()
         if loaded is None:
             return
+        # A half-filled add would be checked against the rows from before.
+        self._topology_close_add()
         project = self._ensure_project()
         wiz = AutoSetupWizard(
             self, loaded=loaded,
@@ -1227,11 +1335,11 @@ class _TopologyTabMixin:
         net = tag.net
         if tag.kind == "undriven":
             menu.addAction(f"Add a SOURCE on {net}…",
-                           lambda: self._open_sources_sinks(net=net, role="SOURCE"))
+                           lambda: self._topology_open_add(net, "SOURCE"))
             menu.addAction(f"Add a REGULATOR feeding {net}…",
-                           lambda: self._open_sources_sinks(net=net, role="REGULATOR"))
+                           lambda: self._topology_open_add(net, "REGULATOR"))
         menu.addAction(f"Add a SINK on {net}…",
-                       lambda: self._open_sources_sinks(net=net, role="SINK"))
+                       lambda: self._topology_open_add(net, "SINK"))
         if tag.target is not None:
             menu.addSeparator()
             menu.addAction("Jump to where it continues",
@@ -1693,10 +1801,11 @@ class _TopologyTabMixin:
         * a part's ⌖ icon → jump to it on the Board;
         * a tag that continues elsewhere → pan to the other end;
         * an undriven / no-load tag → menu to add a source, regulator or sink;
-        * a "+ SINK (n)" handle → Sources & Sinks, on a new load for that rail;
+        * a "+ SINK (n)" handle → the add panel, on a new load for that rail;
         * a row's header → collapse / expand that row;
         * a part → its PDN properties in the sidebar (the editor form);
-        * empty space → close the sidebar."""
+        * empty space → close the part sidebar (an add panel stays: it
+          closes on Add, Cancel or Esc, so a stray click loses nothing)."""
         from fypa.topology import find_component_at
         from fypa.topology.hit_test import find_jump_icon_at, find_tag_at
 
@@ -1713,8 +1822,7 @@ class _TopologyTabMixin:
         tag = find_tag_at(model, x, y)
         if tag is not None:
             if tag.kind == "add" and tag.net:
-                self._topology_close_sidebar()
-                self._open_sources_sinks(net=tag.net, role="SINK")
+                self._topology_open_add(tag.net, "SINK")
             elif tag.kind in ("undriven", "end") and tag.net:
                 self._topology_tag_menu(tag, event.globalPosition().toPoint())
             elif tag.target is not None:
@@ -1730,7 +1838,7 @@ class _TopologyTabMixin:
         if band is not None:
             self._topology_toggle_row(band.key)
             return
-        self._topology_close_sidebar()
+        self._topology_close_part_form()
 
     def _topology_toggle_row(self, key: str) -> None:
         """Collapse / expand one row, keeping the current zoom and scroll."""

@@ -13,9 +13,10 @@ kind with a form for the selected row (:mod:`fypa.viewer.sources_sinks_page`).
   issues panel, and Solve waits until they are fixed. The tab's own name
   stays plain "Sources & Sinks".
 * **Undo / Redo** (buttons, Ctrl+Z / Ctrl+Y) step back through this tab's own
-  changes. An edit made elsewhere (Board, Topology, Auto setup, opening a
-  project) starts a fresh history, since stepping back over it would undo
-  that edit too.
+  changes, and the rows added from the Topology tab's add panel
+  (:meth:`_ss_add_row`). Any other edit made elsewhere (Board, the Topology
+  part form, Auto setup, opening a project) starts a fresh history, since
+  stepping back over it would undo that edit too.
 * **In step with the rest.** Edits made elsewhere refresh the rows the next
   time the tab is shown, or straight away when it is.
 """
@@ -183,12 +184,12 @@ class _SourcesSinksTabMixin:
         elif state[2] == "load":
             self._sync_sources_sinks(fetch=True)
 
-    def _ss_base_view(self, *, fetch: bool = False):
+    def _ss_base_view(self, *, fetch: bool = False, title: str = "Sources & Sinks"):
         """``(view, result)``: the design view (the last auto-setup run's, or
         a quick one without the power-port scan) and the classifier's
         suggestions for it (built on first use). ``None`` when there are no
         parts to list; with ``fetch`` a design not in memory is loaded first,
-        telling the user if that fails."""
+        telling the user (in a box titled ``title``) if that fails."""
         self._ss_init_state()
         last = getattr(self, "_autosetup_last", None)
         if last is not None:
@@ -199,7 +200,7 @@ class _SourcesSinksTabMixin:
         if self._ss_placeholder_state() is not None:
             if not fetch:
                 return None
-            if self._topology_loaded_for_setup("Sources & Sinks") is None:
+            if self._topology_loaded_for_setup(title) is None:
                 return None
         loaded = self._design_in_memory()
         if loaded is None:
@@ -226,10 +227,10 @@ class _SourcesSinksTabMixin:
             self._ss_base = (key, view, result)
         return result
 
-    def _ss_view(self, *, fetch: bool = False):
+    def _ss_view(self, *, fetch: bool = False, title: str = "Sources & Sinks"):
         """The view the rows are checked against (:func:`tab_view`), cached
         until the design or the project's series elements change."""
-        base = self._ss_base_view(fetch=fetch)
+        base = self._ss_base_view(fetch=fetch, title=title)
         if base is None:
             return None
         from fypa.viewer.sources_sinks_page import tab_view
@@ -456,13 +457,11 @@ class _SourcesSinksTabMixin:
 
     # --- ways in ----------------------------------------------------------------
 
-    def _open_sources_sinks(self, *, net: str | None = None, role: str | None = None,
-                            select_id: str | None = None) -> None:
-        """Open the tab - the Topology / Board shortcut buttons, the setup
-        chooser, an issue, Solve's refusal. With ``net`` and ``role``
-        (SOURCE, REGULATOR or SINK - the Topology click-to-add on an undriven
-        / no-load tag) add a new row for that net, prefilled from the
-        auto-setup classifier's pick when it has one."""
+    def _open_sources_sinks(self, *, preset=None, select_id: str | None = None) -> None:
+        """Open the tab - the setup chooser, Auto setup's "Review them", an
+        issue, Solve's refusal. With ``preset`` (an unsaved new row, from the
+        Topology tab's add panel) add it as a new row, as the tab's own Add
+        would."""
         idx = getattr(self, "_sources_sinks_tab_index", -1)
         if idx < 0:
             return
@@ -470,13 +469,25 @@ class _SourcesSinksTabMixin:
             self.tabs.setCurrentIndex(idx)    # syncs without loading
         self._sync_sources_sinks(fetch=True, select_id=select_id)
         page = self._ss_page
-        if not (net and role) or not self._ss_alive(page):
-            return
+        if preset is not None and self._ss_alive(page):
+            page.add_preset(preset)
+
+    def _ss_new_row(self, net: str, role: str, *, title: str = "Sources & Sinks"):
+        """``(view, entries, directive)`` for a new ``role`` row on ``net``
+        (SOURCE, REGULATOR - its output - or SINK; the Topology tab's
+        click-to-add): the project's rows to check it against and the new
+        directive, prefilled from the auto-setup classifier's pick when it is
+        confident. ``None`` when there are no parts to list, after telling
+        the user why (in a box titled ``title``)."""
+        view = self._ss_view(fetch=True, title=title)
+        if view is None:
+            return None
         from fypa.autosetup import candidates_for_net
         from fypa.autosetup import manual as M
+        from fypa.viewer.sources_sinks_page import entries_from_directives
 
-        view, _result = self._ss_base[1], self._ss_suggestions()
-        cands = candidates_for_net(view, _result, net, role)
+        base, result = self._ss_base[1], self._ss_suggestions()
+        cands = candidates_for_net(base, result, net, role)
         drawn: set[str] = set()
         if role == "SINK":
             # A new load on a rail is a *different* part: never preset
@@ -484,7 +495,44 @@ class _SourcesSinksTabMixin:
             drawn = self._topology_parts_on_net(net)
             cands = [c for c in cands if c.designator.upper() not in drawn]
         pick = cands[0] if cands and cands[0].confidence >= 0.5 else None
-        page.add_preset(M.preset(view, net, role, pick, taken=drawn))
+        project = self._ensure_project()
+        entries = entries_from_directives(project.editor_directives, self.metadata, view)
+        return view, entries, M.preset(base, net, role, pick, taken=drawn)
+
+    def _ss_add_row(self, directive) -> None:
+        """Add one new row made outside the tab (the Topology add panel) to
+        the project, as one step of the tab's Undo history."""
+        self._ss_init_state()
+        project = self._ensure_project()
+        before = _dicts(project.editor_directives)
+        if self._ss_synced is not None and before != self._ss_synced:
+            # Changed elsewhere since the tab last showed it: stepping back
+            # over that would undo it too.
+            self._ss_undo.clear()
+            self._ss_redo.clear()
+        project.upsert_directive(directive)
+        after = _dicts(project.editor_directives)
+        self._ss_undo.append(before)
+        del self._ss_undo[:-_UNDO_DEPTH]
+        self._ss_redo.clear()
+        self._ss_synced = after
+        self._ss_project_changed()
+        view = self._ss_view()
+        if view is None:
+            return
+        from fypa.autosetup import manual as M
+        from fypa.viewer.sources_sinks_page import entries_from_directives
+
+        entries = entries_from_directives(project.editor_directives, self.metadata, view)
+        page = self._ss_page
+        if self._ss_alive(page):
+            page.set_view(view)
+            page.set_entries(entries)
+            self._ss_after_validate(page.last_issues)
+        else:
+            # The full check for Solve and the issues panel, as the tab
+            # would make it, so the other rows' errors stay listed.
+            self._ss_after_validate(M.validate(entries, view))
 
     def _ss_show_marker_on_board(self, directive_id: str) -> None:
         """The form's "Show on Board": the Board in editor mode, zoomed to the

@@ -246,7 +246,7 @@ def test_add_sink_handle_counts_parts_not_already_on_the_rail() -> None:
     # Clickable and highlights its rail.
     assert find_tag_at(model, add.x + add.width / 2, add.y) is add
     assert topology_net_at(model, add.x + add.width / 2, add.y) == "+VDD"
-    assert "Sources & Sinks" in topology_tooltip_at(model, add.x + 4, add.y)
+    assert "Click to add a SINK" in topology_tooltip_at(model, add.x + 4, add.y)
     assert 'stroke-dasharray="3 2"' in render_topology_svg(model)
 
 
