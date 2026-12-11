@@ -17,6 +17,7 @@ from fypa.editor_multiselect import (
     merge_values,
     normalise_rect,
     points_enclosed,
+    points_touched,
 )
 from fypa.project_file import EditorDirective
 
@@ -64,6 +65,37 @@ def test_marquee_select_keeps_only_fully_enclosed_candidates_in_order():
     hits = marquee_select([inside, straddling, outside, also_inside],
                           normalise_rect(0, 0, 10, 10))
     assert [c.key[1] for c in hits] == ["a", "d"]
+
+
+# --- touching (a box dragged downward) ----------------------------------
+
+def test_points_touched_needs_only_one_point_inside():
+    rect = (0.0, 0.0, 10.0, 10.0)
+    assert points_touched([(1, 1), (99, 99)], rect)
+    assert not points_touched([(50, 50), (99, 99)], rect)
+    assert not points_touched([], rect)
+
+
+def test_points_touched_counts_a_glyph_the_box_edge_clips():
+    rect = (0.0, 0.0, 10.0, 10.0)
+    # Point 0.5 mm right of the box: its 1 mm glyph reaches in, a bare
+    # point does not.
+    assert not points_touched([(10.5, 5)], rect)
+    assert points_touched([(10.5, 5)], rect, reach=1.0)
+    # Diagonally off a corner the reach is a disc, not a square.
+    assert not points_touched([(10.8, 10.8)], rect, reach=1.0)
+    assert points_touched([(10.6, 10.6)], rect, reach=1.0)
+
+
+def test_marquee_select_touching_keeps_every_candidate_it_meets_in_order():
+    inside = _cand("a", (2, 2))
+    straddling = _cand("b", (2, 2), (99, 99))
+    outside = _cand("c", (50, 50))
+    clipped = _cand("d", (10.5, 5))
+    hits = marquee_select([inside, straddling, outside, clipped],
+                          normalise_rect(0, 0, 10, 10),
+                          touching=True, reach=1.0)
+    assert [c.key[1] for c in hits] == ["a", "b", "d"]
 
 
 # --- value merging ------------------------------------------------------

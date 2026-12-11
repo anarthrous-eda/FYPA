@@ -176,6 +176,29 @@ def test_a_partly_enclosed_multi_pad_sink_is_not_selected(viewer):
     assert "U4" in _labels(viewer)
 
 
+def test_a_downward_drag_selects_every_sink_it_touches(viewer):
+    """Dragged downward (press above release, so y0 > y1) the box takes any
+    sink it touches: clipping one of U4's two pads is enough."""
+    viewer._project.upsert_directive(_sink("U1"))
+    viewer._project.upsert_directive(_sink("U2"))
+    viewer._project.upsert_directive(_sink("U4"))
+    _sweep(viewer, 0, 20, 45, 0)     # same box as above, dragged downward
+    assert sorted(_labels(viewer)) == ["U1", "U2", "U4"]
+
+
+def test_a_downward_drag_takes_a_glyph_its_edge_only_clips(viewer):
+    """The box need only reach the drawn glyph, not its centre: U2's pad is
+    1.2 mm past the box edge, inside its 1.4 mm glyph (14 px at
+    0.1 mm/px). Dragged upward the same box misses it."""
+    viewer._project.upsert_directive(_sink("U1"))
+    viewer._project.upsert_directive(_sink("U2"))
+    _sweep(viewer, 18.8, 20, 0, 0)    # downward: U1 at 10 is enclosed,
+    assert sorted(_labels(viewer)) == ["U1", "U2"]   # U2 at 20 clipped
+    _sweep(viewer, 18.8, 0, 0, 20)    # upward: U2 not wholly inside
+    assert viewer._editor_multi == []
+    assert viewer._editor_selection["designator"] == "U1"
+
+
 def test_one_enclosed_sink_collapses_to_the_ordinary_single_selection(viewer):
     viewer._project.upsert_directive(_sink("U1"))
     _sweep(viewer, 0, 0, 15, 20)

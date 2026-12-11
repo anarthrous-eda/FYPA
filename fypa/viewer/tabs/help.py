@@ -103,7 +103,7 @@ are listed under <i>Editor mode</i> below.</p>
       press <kbd>L</kbd> again or <kbd>Esc</kbd> to cancel.</td></tr>
   <tr><td>Left click</td><td>Select the component, marker or copper under the cursor</td></tr>
   <tr><td>Left drag on a marker</td><td>Move that free marker (constrained to copper)</td></tr>
-  <tr><td>Left drag on empty board</td><td>Rubber-band select every PDN marker <i>fully</i> inside the box. Copper and roleless parts are never selected.</td></tr>
+  <tr><td>Left drag on empty board</td><td>Rubber-band select. Drag <b>upward</b> (start below where you finish) to take every PDN marker <i>fully</i> inside the box; drag <b>downward</b> (start above where you finish) to take every marker the box touches. Copper and roleless parts are never selected.</td></tr>
   <tr><td><kbd>Shift</kbd> + drag / click</td><td>Add to the selection</td></tr>
   <tr><td><kbd>Ctrl</kbd> + drag / click</td><td>Remove from the selection</td></tr>
   <tr><td><kbd>Delete</kbd> / <kbd>Backspace</kbd></td><td>Remove the selected marker(s)</td></tr>

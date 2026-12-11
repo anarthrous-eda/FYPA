@@ -27,6 +27,7 @@ __all__ = [
     "merge_values",
     "normalise_rect",
     "points_enclosed",
+    "points_touched",
 ]
 
 
@@ -118,10 +119,35 @@ def points_enclosed(points: Sequence[tuple[float, float]],
     return all(x0 <= px <= x1 and y0 <= py <= y1 for px, py in points)
 
 
+def points_touched(points: Sequence[tuple[float, float]],
+                   rect: tuple[float, float, float, float],
+                   reach: float = 0.0) -> bool:
+    """Whether *any* point's glyph meets ``rect`` (a normalised bbox).
+
+    The crossing-box test: a glyph is drawn as a disc of radius ``reach``
+    (world mm) round its point, so the box need only reach that disc's
+    edge, not the point itself. An empty point list is never touched.
+    """
+    x0, y0, x1, y1 = rect
+    r2 = max(float(reach), 0.0) ** 2
+    for px, py in points:
+        dx = max(x0 - px, 0.0, px - x1)
+        dy = max(y0 - py, 0.0, py - y1)
+        if dx * dx + dy * dy <= r2:
+            return True
+    return False
+
+
 def marquee_select(candidates: Iterable[MarqueeCandidate],
                    rect: tuple[float, float, float, float],
+                   touching: bool = False,
+                   reach: float = 0.0,
                    ) -> list[MarqueeCandidate]:
-    """The candidates fully enclosed by ``rect``, in input order."""
+    """The candidates fully enclosed by ``rect``, in input order. With
+    ``touching``, every candidate any of whose glyphs (radius ``reach``)
+    the box meets instead - see :func:`points_touched`."""
+    if touching:
+        return [c for c in candidates if points_touched(c.points, rect, reach)]
     return [c for c in candidates if points_enclosed(c.points, rect)]
 
 

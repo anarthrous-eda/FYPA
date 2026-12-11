@@ -333,10 +333,16 @@ convention so you can do the whole group in one Apply.
 Press the left button on bare board (not on a marker) and drag. A dashed
 yellow rubber band follows the cursor. Release to select.
 
-A marker joins the selection only when **every one of its pins is inside
-the box**. That matters for parts that glyph at several pads - a big
-connector clipped at one corner is not selected, so you never edit
-something you only half-caught.
+Which markers the box takes depends on the direction you drag it:
+
+- **Drag upward** (start below where you finish): a marker joins the
+  selection only when **every one of its pins is inside the box**. That
+  matters for parts that glyph at several pads - a big connector clipped
+  at one corner is not selected, so you never edit something you only
+  half-caught.
+- **Drag downward** (start above where you finish): every marker the box
+  **touches** joins the selection - one pin glyph inside, or just clipped
+  by the box's edge, is enough.
 
 The box picks up **PDN markers only** - sources, sinks and series
 elements. Copper and components with no PDN role are ignored on purpose:
@@ -351,8 +357,8 @@ make every drag a mixed bag.
 | Gesture              | Effect                                  |
 |----------------------|-----------------------------------------|
 | Drag                 | Replace the selection                   |
-| **Shift**+drag       | Add the enclosed markers                |
-| **Ctrl**+drag        | Remove the enclosed markers             |
+| **Shift**+drag       | Add the markers the box takes           |
+| **Ctrl**+drag        | Remove the markers the box takes        |
 | **Shift**+click      | Add one marker                          |
 | **Ctrl**+click       | Toggle one marker out                   |
 | Plain click          | Back to a single selection              |

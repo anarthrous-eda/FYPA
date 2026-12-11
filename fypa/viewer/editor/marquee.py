@@ -25,8 +25,9 @@ class _MarqueeMixin:
     # --- Editor mode: marquee (rubber-band) multi-selection ---------------
     #
     # A left drag on empty 2D viewport sweeps a box (drawn by the GL widget)
-    # and fires ``editorMarqueeSelected``. Every PDN marker *fully* enclosed
-    # joins the selection; Shift extends, Ctrl toggles. A selection of two or
+    # and fires ``editorMarqueeSelected``. Dragged upward, every PDN marker
+    # *fully* enclosed joins the selection; dragged downward, every marker
+    # the box touches. Shift extends, Ctrl toggles. A selection of two or
     # more markers that are all SINKs gets the ordinary sink form with ``*``
     # in every row the sinks disagree on, and one Apply writes the touched
     # rows to all of them. Any other mix just reports a count.
@@ -176,13 +177,30 @@ class _MarqueeMixin:
     def _on_editor_marquee(self, x0: float, y0: float, x1: float, y1: float,
                            additive: bool, toggle: bool) -> None:
         """Commit a rubber-band sweep. Plain drag replaces the selection,
-        Shift+drag adds the enclosed markers, Ctrl+drag removes them."""
+        Shift+drag adds the caught markers, Ctrl+drag removes them.
+
+        The drag's direction picks the test: dragged upward, only markers
+        with every glyph inside the box; dragged downward, every marker
+        with any glyph the box touches. (x0, y0) is the press corner and
+        world y points up the screen, so a downward drag has y0 > y1."""
         if not self._editor_mode:
             return
         from fypa.editor_multiselect import marquee_select, normalise_rect
 
         rect = normalise_rect(x0, y0, x1, y1)
-        hits = marquee_select(self._marquee_candidates(), rect)
+        touching = y0 > y1
+        reach = 0.0
+        if touching:
+            # A glyph is drawn round its pad, so a box reaching the drawn
+            # marker (not just its centre) touches it - the same radius a
+            # click uses (:meth:`_marquee_candidate_at`).
+            try:
+                _cx, _cy, mm_per_px = self._gl_viewer.view_center_scale()
+            except Exception:
+                mm_per_px = 0.1
+            reach = float(mm_per_px) * _EDITOR_MARKER_HIT_PX
+        hits = marquee_select(self._marquee_candidates(), rect,
+                              touching=touching, reach=reach)
         entries = [self._multi_entry_for(c) for c in hits]
         if additive or toggle:
             base = self._editor_multi or self._selection_as_multi_entries()
@@ -198,8 +216,10 @@ class _MarqueeMixin:
             entries = list(merged.values())
         elif not entries:
             self.statusBar().showMessage(
+                "The selection box touched no marker." if touching else
                 "Nothing fully inside the selection box - a marker counts "
-                "only when every one of its pins is enclosed.", 3000)
+                "only when every one of its pins is enclosed (drag the box "
+                "downward to take every marker it touches).", 3000)
         self._set_editor_multi(entries)
 
     def _selection_as_multi_entries(self) -> list[dict]:

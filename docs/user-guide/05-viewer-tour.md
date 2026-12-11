@@ -672,7 +672,7 @@ shows its markers when clicked.
 | Clamp the colour scale          | Drag the two handles on the colour strip, or type values into the **Min** / **Max** boxes in the side panel. |
 | Click a piece of copper         | Selects it - the bottom bar reports the net, the area, and (where applicable) the layer-local current. |
 | Click a marker                  | Reports the directive value (source voltage, sink current, etc.) in the bottom bar. |
-| Left-drag on empty board (editor mode, 2D) | Rubber-band selects every PDN marker fully inside the box, for editing several sinks at once (see [Section 2.6](02-sources-and-sinks-editor.md#26-editing-several-sinks-at-once)). |
+| Left-drag on empty board (editor mode, 2D) | Rubber-band selects PDN markers: dragged upward, every marker fully inside the box; dragged downward, every marker the box touches. For editing several sinks at once (see [Section 2.6](02-sources-and-sinks-editor.md#26-editing-several-sinks-at-once)). |
 | Solve after editor edits        | Click the green **Solve** button at the right-hand end of the tab row, or press `F5` (see [Section 2.7](02-sources-and-sinks-editor.md#27-re-solving-and-saving)). |
 
 ## 5.12 Hotkeys worth remembering
