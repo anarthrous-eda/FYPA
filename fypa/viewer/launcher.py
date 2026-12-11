@@ -11,7 +11,6 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QLabel,
-    QMainWindow,
     QMessageBox,
     QProgressDialog,
     QTabWidget,
@@ -19,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fypa.viewer.title_bar import TitledWindow
 from fypa.viewer.app_menus import _build_help_menu, product_title_html
 from fypa.viewer.assets import (
     _force_native_window_icon,
@@ -71,7 +71,7 @@ if TYPE_CHECKING:
     from fypa.viewer.solve_worker import _SolveWorker
 
 
-class LauncherWindow(_SettingsTabMixin, QMainWindow):
+class LauncherWindow(_SettingsTabMixin, TitledWindow):
     """Minimal launcher window shown when FYPA is invoked with no project.
 
     Has just a File menu (Import Altium Design / Open Project File /

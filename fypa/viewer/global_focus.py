@@ -329,7 +329,7 @@ class GlobalFocusChip(QWidget):
         border = gold if active else "transparent"
         self.setStyleSheet(
             f"QWidget#fypaGlobalFocus {{ border: 1px solid {border};"
-            f" border-radius: 3px; background: transparent; }}"
+            f" border-radius: 3px; background: {t['bg']}; }}"
             f"QWidget#fypaGlobalFocus:hover {{ background: {t['bg_hover']}; }}"
             f"QToolButton {{ border: none; padding: 0; margin: 0;"
             f" min-width: 0; min-height: 0; background: transparent; }}")

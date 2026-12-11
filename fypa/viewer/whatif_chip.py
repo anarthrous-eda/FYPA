@@ -126,7 +126,7 @@ class WhatIfViewChip(QWidget):
         self._close.setFixedSize(w + 4, line_h)
         self.setStyleSheet(
             f"QWidget#fypaWhatIfChip {{ border: 1px solid {orange};"
-            f" border-radius: 3px; background: transparent; }}"
+            f" border-radius: 3px; background: {t['bg']}; }}"
             f"QWidget#fypaWhatIfChip:hover {{ background: {t['bg_hover']}; }}"
             f"QToolButton {{ border: none; padding: 0; margin: 0;"
             f" min-width: 0; min-height: 0; background: transparent; }}")

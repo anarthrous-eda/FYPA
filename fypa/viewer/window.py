@@ -6,9 +6,10 @@ import re
 import time
 from pathlib import Path
 import numpy as np
+from fypa.viewer.title_bar import TitledWindow
 from fypa.gl_mesh_viewer import _install_default_surface_format, GLMeshViewer
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from fypa.viewer.assets import _load_app_icon
 from fypa.viewer.copper_pick import _CopperPickMixin
@@ -117,7 +118,7 @@ class PdnViewer(
     _DesignIssuesMixin,
     _ProductModeMixin,
     _FindPartMixin,
-    QMainWindow,
+    TitledWindow,
 ):
     """Main window - composes the side panel and the matplotlib plot area.
 

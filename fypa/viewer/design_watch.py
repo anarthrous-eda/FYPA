@@ -117,7 +117,7 @@ class DesignChangedChip(QWidget):
         self._action.setStyleSheet(f"QLabel {{ color: {warn}; }}")
         self.setStyleSheet(
             f"QWidget#fypaDesignChangedChip {{ border: 1px solid {warn};"
-            f" border-radius: 3px; background: transparent; }}"
+            f" border-radius: 3px; background: {t['bg']}; }}"
             f"QWidget#fypaDesignChangedChip:hover {{"
             f" background: {t['bg_hover']}; }}")
         self.adjustSize()
