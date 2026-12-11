@@ -309,3 +309,55 @@ def test_gerber_design_shows_the_placeholder(qapp):
     assert v._ss_stack.currentIndex() == 1
     assert "Gerber" in v._ss_placeholder_label.text()
     assert v._ss_placeholder_btn.text() == "Go to the Board"
+
+
+# --- Show on Sources & Sinks (the Topology sidebar) -------------------------
+
+def _sidebar_on(v, role, designator, sel):
+    from types import SimpleNamespace
+
+    v._topology_side_node = SimpleNamespace(role=role, designator=designator,
+                                            label=designator)
+    v._editor_selection = sel
+
+
+def test_show_on_sources_and_sinks_selects_the_parts_row(qapp):
+    reg, sink = _ldo_u2(), _sink_u3()
+    v = _topology_viewer([reg, sink])
+    _sidebar_on(v, "SINK", "U3", {"kind": "component", "designator": "U3"})
+    v._topology_side_ss_clicked()
+    assert v.tabs.currentIndex() == v._sources_sinks_tab_index
+    page = v._ss_page
+    assert page.tabs.currentWidget() is page.loads
+    assert page.current_id() == sink.id
+
+
+def test_show_on_sources_and_sinks_takes_the_picked_directive(qapp):
+    # U3 is a sink on +1V8 and another on +3V3_MCU; the picker chose the second.
+    first, second = _sink_u3(), _sink_u3()
+    second.p_net = "+3V3_MCU"
+    v = _topology_viewer([first, second])
+    _sidebar_on(v, "SINK", "U3", {"kind": "component", "designator": "U3",
+                                  "directive_id": second.id})
+    v._topology_side_ss_clicked()
+    assert v._ss_page.current_id() == second.id
+
+
+def test_show_on_sources_and_sinks_falls_back_to_the_part(qapp):
+    # The picked directive has no row there (a series one): the part's row.
+    reg, series = _ldo_u2(), _series_r9()
+    series.designator = "U2"
+    v = _topology_viewer([reg, series])
+    _sidebar_on(v, "REGULATOR", "U2", {"kind": "component", "designator": "U2",
+                                       "directive_id": series.id})
+    v._topology_side_ss_clicked()
+    page = v._ss_page
+    assert page.tabs.currentWidget() is page.supplies
+    assert page.current_id() == reg.id
+
+
+def test_show_on_sources_and_sinks_does_nothing_for_a_series_part(qapp):
+    v = _topology_viewer([_series_r9()])
+    _sidebar_on(v, "SERIES", "R9", {"kind": "component", "designator": "R9"})
+    v._topology_side_ss_clicked()
+    assert v.tabs.currentIndex() != v._sources_sinks_tab_index

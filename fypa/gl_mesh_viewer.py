@@ -1765,6 +1765,7 @@ class GLMeshViewer(OffscreenGLWidget):
             matrix, scene_center, scene_radius,
         )
         cx, cy = parse_camera_center_2d(adjusted)
+        cx, cy = self._clamp_view_center(cx, cy, self._mm_per_pixel)
         self._view_center_x = cx
         self._view_center_y = cy
         self.viewChanged.emit()
@@ -1888,8 +1889,9 @@ class GLMeshViewer(OffscreenGLWidget):
         dt = max(dt, 1e-3)
         if self._view_mode == "2d":
             scale = self._SPACEMOUSE_PAN_SPEED_2D * self._mm_per_pixel * dt
-            self._view_center_x -= tx * scale
-            self._view_center_y += ty * scale
+            self._view_center_x, self._view_center_y = self._clamp_view_center(
+                self._view_center_x - tx * scale,
+                self._view_center_y + ty * scale, self._mm_per_pixel)
             if tz:
                 factor = math.exp(-tz * self._SPACEMOUSE_ZOOM_SPEED * dt)
                 hx, hy = self._last_hover_pixel
@@ -2457,14 +2459,41 @@ class GLMeshViewer(OffscreenGLWidget):
 
     def set_view_center_scale(self, cx: float, cy: float,
                               mm_per_pixel: float) -> None:
-        """Explicit view: centre + scale. Emits :attr:`viewChanged`."""
+        """Explicit view: centre + scale, the centre held to the pan limit
+        (:meth:`_clamp_view_center`). Emits :attr:`viewChanged`."""
         if mm_per_pixel <= 0 or not math.isfinite(mm_per_pixel):
             return
-        self._view_center_x = float(cx)
-        self._view_center_y = float(cy)
+        cx, cy = self._clamp_view_center(float(cx), float(cy),
+                                         float(mm_per_pixel))
+        self._view_center_x = cx
+        self._view_center_y = cy
         self._mm_per_pixel = float(mm_per_pixel)
         self.viewChanged.emit()
         self.update()
+
+    # Pan limit (2D): along each axis the board keeps at least this fraction
+    # of the smaller of the view and the board on screen - zoomed in, it
+    # covers a quarter of the view; zoomed out, a quarter of it stays in
+    # view. The same limit as the Topology canvas.
+    _PAN_KEEP_FRACTION: float = 0.25
+
+    def _clamp_view_center(self, cx: float, cy: float,
+                           mpp: float) -> tuple[float, float]:
+        """``(cx, cy)`` moved just enough that the board (outline box, else
+        the mesh extent) stays in view at ``mpp``. Unchanged with no board."""
+        bounds = self._frame_bounds()
+        if bounds is None:
+            return cx, cy
+        x_min, x_max, y_min, y_max = bounds
+
+        def clamp(c: float, lo: float, hi: float, span: float) -> float:
+            if not hi >= lo:
+                return c
+            keep = self._PAN_KEEP_FRACTION * min(span, hi - lo)
+            return min(max(c, lo + keep - span * 0.5), hi - keep + span * 0.5)
+
+        return (clamp(cx, x_min, x_max, max(1, self.width()) * mpp),
+                clamp(cy, y_min, y_max, max(1, self.height()) * mpp))
 
     def view_center_scale(self) -> tuple[float, float, float]:
         return self._view_center_x, self._view_center_y, self._mm_per_pixel

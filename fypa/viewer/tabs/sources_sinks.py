@@ -457,11 +457,13 @@ class _SourcesSinksTabMixin:
 
     # --- ways in ----------------------------------------------------------------
 
-    def _open_sources_sinks(self, *, preset=None, select_id: str | None = None) -> None:
+    def _open_sources_sinks(self, *, preset=None, select_id: str | None = None,
+                            part: str | None = None, role: str | None = None) -> None:
         """Open the tab - the setup chooser, Auto setup's "Review them", an
-        issue, Solve's refusal. With ``preset`` (an unsaved new row, from the
-        Topology tab's add panel) add it as a new row, as the tab's own Add
-        would."""
+        issue, Solve's refusal, the Topology sidebar's "Show on Sources &
+        Sinks". With ``preset`` (an unsaved new row, from the Topology tab's
+        add panel) add it as a new row, as the tab's own Add would; with
+        ``part`` show that part's row (its ``role`` one first)."""
         idx = getattr(self, "_sources_sinks_tab_index", -1)
         if idx < 0:
             return
@@ -469,8 +471,14 @@ class _SourcesSinksTabMixin:
             self.tabs.setCurrentIndex(idx)    # syncs without loading
         self._sync_sources_sinks(fetch=True, select_id=select_id)
         page = self._ss_page
-        if preset is not None and self._ss_alive(page):
+        if not self._ss_alive(page):
+            return
+        if preset is not None:
             page.add_preset(preset)
+        elif part and not (select_id and page.current_id() == select_id):
+            # No row for that directive (one of the part's series ones):
+            # the part's row in ``role``.
+            page.select_part(part, role)
 
     def _ss_new_row(self, net: str, role: str, *, title: str = "Sources & Sinks"):
         """``(view, entries, directive)`` for a new ``role`` row on ``net``

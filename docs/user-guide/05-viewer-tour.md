@@ -415,6 +415,10 @@ right-hand end of the tab row, as on every tab.
 - **⌖ icon** (bottom-right of each box) or **Show on Board** in the
   sidebar - jumps to that component's pad on the Board (same as **Go ▶**
   on the Nodes tab).
+- **Show on Sources & Sinks** in the sidebar - switches to the
+  [Sources & Sinks tab](#53-the-sources--sinks-tab) with that part's row
+  selected (the directive picked above the form, for a part with
+  several). Greyed for a series part, which is on the Bridges tab.
 - **Hover a box or port** - tooltip with the configured value.
 
 ### Adding sources, regulators and sinks from the diagram
@@ -487,20 +491,16 @@ panned and zoomed independently of the Board viewport:
 
 | Action | How |
 |--------|-----|
-| **Scroll vertically** | Mouse wheel (no modifier). |
-| **Scroll horizontally** | **Shift** + mouse wheel. |
-| **Zoom** | **Ctrl** + mouse wheel (around the cursor), or the **+** / **−** toolbar buttons. |
-| **Fit diagram** | **Fit** toolbar button, or **Ctrl+0** while the Topology tab is focused. A tall power tree fits its width and starts at the top; scroll for the rest. |
-| **Pan** | Middle-button drag, or hold **Space** and drag with the left button. |
+| **Pan** | Right-button drag, at any zoom. The view stops before the diagram leaves it: at least a quarter of the diagram (zoomed out) or of the view (zoomed in) stays covered. |
+| **Zoom** | Mouse wheel (around the cursor), middle-button drag (up zooms in, down zooms out), or the **+** / **−** toolbar buttons. |
+| **Fit diagram** | **Fit** toolbar button, or **Ctrl+0** while the Topology tab is focused. A tall power tree fits its width and starts at the top; pan down for the rest. |
 | **Pan (keyboard)** | Arrow keys; hold **Shift** or **Ctrl** for larger steps. |
 
 Keyboard zoom shortcuts (**Ctrl++**, **Ctrl+=**, **Ctrl+-**) work while
 the Topology tab (or one of its controls) has focus.
 
-> **Note:** Board-tab gestures differ - there the mouse wheel zooms the
-> board view directly (see [Section 5.11](#511-interaction-reference)).
-> On the Topology tab, plain wheel scrolls and **Ctrl**+wheel zooms,
-> matching browser and document-viewer conventions.
+The mouse gestures are the same as on the Board tab (see
+[Section 5.11](#511-interaction-reference)).
 
 ## 5.5 The display modes
 
@@ -678,8 +678,8 @@ shows its markers when clicked.
 
 | Action                          | How                                                                  |
 |---------------------------------|----------------------------------------------------------------------|
-| Pan                             | Left-click and drag in the viewport.                                 |
-| Zoom                            | Mouse wheel.                                                         |
+| Pan                             | Right-button drag in the viewport. In 2D the view stops before the board leaves it: at least a quarter of the board (zoomed out) or of the view (zoomed in) stays covered. |
+| Zoom                            | Mouse wheel (around the cursor), or middle-button drag - up zooms in, down zooms out. |
 | Hover-probe a value             | Move the mouse over copper - the value (in the current mode's units) appears in the status bar, along with the net and layer. |
 | Clamp the colour scale          | Drag the two handles on the colour strip, or type values into the **Min** / **Max** boxes in the side panel. |
 | Click a piece of copper         | Selects it - the bottom bar reports the net, the area, and (where applicable) the layer-local current. |

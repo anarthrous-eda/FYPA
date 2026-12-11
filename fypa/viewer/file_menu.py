@@ -294,6 +294,15 @@ class _FileMenuMixin:
         export_paraview.triggered.connect(self._on_menu_export_paraview)
         export_menu.addAction(export_paraview)
 
+        export_topology = QAction("&Topology Debug Files…", self)
+        export_topology.setStatusTip(
+            "Write topology.pkl, wiring.json and topology.svg (the Topology "
+            "tab's diagram and wiring) into a folder of your choice, for "
+            "offline debugging."
+        )
+        export_topology.triggered.connect(self._topology_dump_debug)
+        export_menu.addAction(export_topology)
+
         file_menu.addSeparator()
         self._add_settings_file_actions(file_menu)
 

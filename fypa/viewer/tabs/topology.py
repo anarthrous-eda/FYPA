@@ -42,6 +42,21 @@ _TOPOLOGY_MAX_SCALE = 32.0
 _TOPOLOGY_PAN_STEP = 48
 
 
+# Middle-button drag zoom: pixels of vertical drag that double / halve the
+# zoom - the same rate as the Board view (GLMeshViewer).
+_TOPOLOGY_MIDDLE_ZOOM_PX_PER_DOUBLING = 150.0
+
+
+# Pan limit: along each axis the diagram keeps at least this fraction of
+# the smaller of the view and the diagram on screen - zoomed in, it covers a
+# quarter of the view; zoomed out, a quarter of it stays in view.
+_TOPOLOGY_PAN_KEEP = 0.25
+
+
+# Roles with a row on the Sources & Sinks tab (series parts are on Bridges).
+_SS_ROLES = ("SOURCE", "SINK", "REGULATOR")
+
+
 
 
 class _TopologyView(QGraphicsView):
@@ -83,20 +98,23 @@ class _TopologyView(QGraphicsView):
         self.setRenderHint(QPainter.Antialiasing)
         self.setRenderHint(QPainter.TextAntialiasing)
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
-        # Scroll bars always shown: if they appeared mid-zoom, the viewport
-        # would shrink under the cursor-anchored zoom and the resize would
-        # re-anchor the view, so the point under the cursor would drift.
+        # A canvas, like the Board: no scroll bars (they still place the
+        # view internally - see _show_centered). Never shown, so they can't
+        # appear mid-zoom, shrink the viewport and make the cursor drift.
         self.setResizeAnchor(QGraphicsView.AnchorViewCenter)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setDragMode(QGraphicsView.NoDrag)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
 
-        self._space_pan = False
+        # Mouse gestures match the Board view: right-drag pans, the wheel
+        # zooms about the cursor, middle-drag up / down zooms in / out.
         self._panning = False
         self._pan_anchor: QPointF | None = None
-        self._pan_scroll = (0, 0)
+        self._pan_center = QPointF()
+        # (press position, zoom at the press) while a middle-drag zoom runs.
+        self._zoom_drag: tuple[QPointF, float] | None = None
         self._click_anchor: QPointF | None = None
 
     def set_background(self, color: str) -> None:
@@ -199,8 +217,7 @@ class _TopologyView(QGraphicsView):
 
         kept = None
         if keep_view and self._diagram_loaded:
-            kept = (self.transform(), self.horizontalScrollBar().value(),
-                    self.verticalScrollBar().value())
+            kept = (self.transform(), self._view_center())
         self.resetTransform()
         self._clear_net_highlight()
         self._svg_renderer = QSvgRenderer(svg_data)
@@ -217,8 +234,7 @@ class _TopologyView(QGraphicsView):
         self._scene.setSceneRect(bounds)
         if kept is not None:
             self.setTransform(kept[0])
-            self.horizontalScrollBar().setValue(kept[1])
-            self.verticalScrollBar().setValue(kept[2])
+            self._show_centered(kept[1])
             return
         QTimer.singleShot(0, self._deferred_fit_in_view)
 
@@ -254,7 +270,7 @@ class _TopologyView(QGraphicsView):
             return
         if anchor is None:
             anchor = QPointF(self.viewport().rect().center())
-        # Zoom about ``anchor`` (the cursor for Ctrl+wheel): the diagram
+        # Zoom about ``anchor`` (the cursor for the wheel): the diagram
         # point under it stays under it. A scrollable QGraphicsView positions
         # the scene with its scroll bars (translate() is ignored), and centres
         # a diagram smaller than the view, so neither can hold an arbitrary
@@ -274,9 +290,35 @@ class _TopologyView(QGraphicsView):
             vp.width() / s,
             vp.height() / s,
         )
-        self._scene.setSceneRect(self._diagram_bounds().united(visible))
-        self.centerOn(visible.center())
+        self._show_centered(visible.center())
         self.setTransformationAnchor(prev_anchor)
+
+    def _view_center(self) -> QPointF:
+        """The scene point at the middle of the viewport."""
+        return self.mapToScene(self.viewport().rect()).boundingRect().center()
+
+    def _show_centered(self, center: QPointF) -> None:
+        """Centre the view on ``center`` at the current zoom - past the
+        diagram's edge too, up to the pan limit (_TOPOLOGY_PAN_KEEP).
+
+        The view is placed by its (hidden) scroll bars, which have no range
+        once the diagram fits inside the window (and centreOn() can't take a
+        point near the edge to the middle). So stretch the scene over the
+        area the view is to show; fit_in_view() shrinks it back."""
+        s = self._current_scale()
+        vp = self.viewport().rect()
+        w, h = vp.width() / s, vp.height() / s
+        d = self._diagram_bounds()
+
+        def clamp(c: float, lo: float, hi: float, span: float) -> float:
+            keep = _TOPOLOGY_PAN_KEEP * min(span, hi - lo)
+            return min(max(c, lo + keep - span / 2), hi - keep + span / 2)
+
+        center = QPointF(clamp(center.x(), d.left(), d.right(), w),
+                         clamp(center.y(), d.top(), d.bottom(), h))
+        visible = QRectF(center.x() - w / 2, center.y() - h / 2, w, h)
+        self._scene.setSceneRect(self._diagram_bounds().united(visible))
+        self.centerOn(center)
 
     def _diagram_bounds(self) -> QRectF:
         if self._svg_renderer is not None:
@@ -297,7 +339,7 @@ class _TopologyView(QGraphicsView):
             return
         if self._current_scale() < 0.7:
             self._zoom_by(0.9 / self._current_scale())
-        self.centerOn(QPointF(point[0], point[1]))
+        self._show_centered(QPointF(point[0], point[1]))
         if net:
             self._highlighted_net = None
             self._set_highlighted_net(net)
@@ -312,7 +354,7 @@ class _TopologyView(QGraphicsView):
         if getattr(model, "layout", "") == "rows":
             # A rows diagram is tall and narrow: fitting it whole can shrink
             # it past legibility. Fit the width instead (never above 1.5×)
-            # and start at the top; scroll down for the rest.
+            # and start at the top; pan down for the rest.
             rect = self._svg_item.boundingRect()
             vp = self.viewport().rect()
             if rect.width() > 0 and rect.height() > 0 and vp.width() > 0:
@@ -330,10 +372,11 @@ class _TopologyView(QGraphicsView):
             self._zoom_by(_TOPOLOGY_MIN_SCALE / self._current_scale())
 
     def pan_by(self, dx: int, dy: int) -> None:
-        h = self.horizontalScrollBar()
-        v = self.verticalScrollBar()
-        h.setValue(h.value() - dx)
-        v.setValue(v.value() - dy)
+        """Move the diagram ``dx``, ``dy`` viewport pixels - at any zoom."""
+        if not self._diagram_loaded:
+            return
+        s = self._current_scale()
+        self._show_centered(self._view_center() - QPointF(dx / s, dy / s))
 
     def diagram_pos(self, view_pos: QPointF) -> tuple[float, float]:
         scene_pos = self._map_view_to_scene(view_pos)
@@ -396,44 +439,19 @@ class _TopologyView(QGraphicsView):
         self._fade_highlight_to(1.0)
 
     def wheelEvent(self, event) -> None:
+        # As on the Board: the wheel zooms about the cursor, 1.2x a notch,
+        # whatever modifier is held. Never passed on, so it never scrolls.
         self._hide_tip()
-        delta_y = event.angleDelta().y()
-        delta_x = event.angleDelta().x()
-        mods = event.modifiers()
-
-        if mods & Qt.ControlModifier:
-            delta = delta_y if delta_y else delta_x
-            if delta == 0:
-                return
-            factor = pow(_TOPOLOGY_ZOOM_STEP, delta / 120.0)
-            self._zoom_by(factor, anchor=event.position())
-            event.accept()
+        event.accept()
+        delta = event.angleDelta().y()
+        if delta == 0 or not self._diagram_loaded:
             return
-
-        if mods & Qt.ShiftModifier:
-            delta = delta_y if delta_y else delta_x
-            if delta == 0:
-                return
-            self.pan_by(int(-delta / 120.0 * _TOPOLOGY_PAN_STEP), 0)
-            event.accept()
-            return
-
-        if delta_y != 0:
-            super().wheelEvent(event)
-            return
-        if delta_x != 0:
-            self.pan_by(int(-delta_x / 120.0 * _TOPOLOGY_PAN_STEP), 0)
-            event.accept()
+        self._zoom_by(pow(_TOPOLOGY_ZOOM_STEP, delta / 120.0),
+                      anchor=event.position())
 
     def keyPressEvent(self, event) -> None:
         self._hide_tip()
         key = event.key()
-        if key == Qt.Key_Space and not event.isAutoRepeat():
-            self._space_pan = True
-            self.setDragMode(QGraphicsView.ScrollHandDrag)
-            self.setCursor(Qt.OpenHandCursor)
-            event.accept()
-            return
         step = _TOPOLOGY_PAN_STEP
         mods = event.modifiers()
         if mods & Qt.ControlModifier:
@@ -470,26 +488,21 @@ class _TopologyView(QGraphicsView):
             return
         super().keyPressEvent(event)
 
-    def keyReleaseEvent(self, event) -> None:
-        if event.key() == Qt.Key_Space and not event.isAutoRepeat():
-            self._space_pan = False
-            self.setDragMode(QGraphicsView.NoDrag)
-            self.unsetCursor()
+    def mouseMoveEvent(self, event) -> None:
+        if self._zoom_drag is not None and event.buttons() & Qt.MiddleButton:
+            # Relative to the zoom at the press, so dragging back to the
+            # start restores it; pivots on the press point (as the Board).
+            origin, start_scale = self._zoom_drag
+            dy = event.position().y() - origin.y()
+            target = start_scale * pow(
+                2.0, -dy / _TOPOLOGY_MIDDLE_ZOOM_PX_PER_DOUBLING)
+            self._zoom_by(target / self._current_scale(), anchor=origin)
             event.accept()
             return
-        super().keyReleaseEvent(event)
-
-    def mouseMoveEvent(self, event) -> None:
-        if self._panning and (
-            event.buttons() & (Qt.MiddleButton | Qt.RightButton)
-            or (event.buttons() & Qt.LeftButton and self._space_pan)
-        ):
-            if self._pan_anchor is not None:
+        if self._panning and event.buttons() & Qt.RightButton:
+            if self._pan_anchor is not None and self._diagram_loaded:
                 delta = event.position() - self._pan_anchor
-                h = self.horizontalScrollBar()
-                v = self.verticalScrollBar()
-                h.setValue(int(self._pan_scroll[0] - delta.x()))
-                v.setValue(int(self._pan_scroll[1] - delta.y()))
+                self._show_centered(self._pan_center - delta / self._current_scale())
             event.accept()
             return
         from fypa.topology import topology_tooltip_at
@@ -509,25 +522,24 @@ class _TopologyView(QGraphicsView):
                 self._show_tip(tip)
             else:
                 self._hide_tip()
-            if not self._space_pan:
-                from fypa.topology.hit_test import (
-                    find_component_at,
-                    find_jump_icon_at,
-                    find_tag_at,
-                )
+            from fypa.topology.hit_test import (
+                find_component_at,
+                find_jump_icon_at,
+                find_tag_at,
+            )
 
-                tag = find_tag_at(model, x, y)
-                clickable = (
-                    (tag is not None and (tag.target is not None
-                                          or tag.kind in ("undriven", "end", "add")))
-                    or find_jump_icon_at(model, x, y) is not None
-                    or find_component_at(model, x, y) is not None
-                    or band is not None
-                )
-                if clickable:
-                    self.setCursor(Qt.PointingHandCursor)
-                else:
-                    self.unsetCursor()
+            tag = find_tag_at(model, x, y)
+            clickable = (
+                (tag is not None and (tag.target is not None
+                                      or tag.kind in ("undriven", "end", "add")))
+                or find_jump_icon_at(model, x, y) is not None
+                or find_component_at(model, x, y) is not None
+                or band is not None
+            )
+            if clickable:
+                self.setCursor(Qt.PointingHandCursor)
+            else:
+                self.unsetCursor()
             self._set_highlighted_net(topology_net_at(model, x, y))
         else:
             self._clear_net_highlight()
@@ -592,15 +604,15 @@ class _TopologyView(QGraphicsView):
 
     def mousePressEvent(self, event) -> None:
         self._hide_tip()
-        if event.button() in (Qt.MiddleButton, Qt.RightButton) or (
-            event.button() == Qt.LeftButton and self._space_pan
-        ):
+        if event.button() == Qt.MiddleButton:
+            if self._diagram_loaded:
+                self._zoom_drag = (QPointF(event.position()), self._current_scale())
+            event.accept()
+            return
+        if event.button() == Qt.RightButton:
             self._panning = True
             self._pan_anchor = event.position()
-            self._pan_scroll = (
-                self.horizontalScrollBar().value(),
-                self.verticalScrollBar().value(),
-            )
+            self._pan_center = self._view_center()
             self.setCursor(Qt.ClosedHandCursor)
             event.accept()
             return
@@ -609,17 +621,17 @@ class _TopologyView(QGraphicsView):
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
-        if event.button() in (Qt.MiddleButton, Qt.RightButton, Qt.LeftButton):
+        if event.button() == Qt.MiddleButton:
+            self._zoom_drag = None
+            event.accept()
+            return
+        if event.button() == Qt.RightButton:
             self._panning = False
-            if self._space_pan:
-                self.setCursor(Qt.OpenHandCursor)
-            else:
-                self.unsetCursor()
-        if (
-            event.button() == Qt.LeftButton
-            and not self._space_pan
-            and self._click_anchor is not None
-        ):
+            self._pan_anchor = None
+            self.unsetCursor()
+            event.accept()
+            return
+        if event.button() == Qt.LeftButton and self._click_anchor is not None:
             moved = (event.position() - self._click_anchor).manhattanLength()
             if moved < 6.0:
                 self._viewer._on_topology_view_clicked(event)
@@ -655,7 +667,6 @@ class _TopologyTabMixin:
             ("+", "Zoom in (Ctrl++, +)", self._topology_zoom_in),
             ("−", "Zoom out (Ctrl+-, −)", self._topology_zoom_out),
             ("Fit", "Fit diagram (Ctrl+0)", self._topology_fit),
-            ("Dump", "Write topology.pkl, wiring.json, topology.svg", self._topology_dump_debug),
         ):
             btn = QToolButton()
             btn.setText(label)
@@ -944,6 +955,9 @@ class _TopologyTabMixin:
         self._topology_side_jump.setToolTip("Switch to the Board and zoom to this part")
         self._topology_side_jump.clicked.connect(self._topology_side_jump_clicked)
         lay.addWidget(self._topology_side_jump)
+        self._topology_side_ss = QPushButton("Show on Sources && Sinks")
+        self._topology_side_ss.clicked.connect(self._topology_side_ss_clicked)
+        lay.addWidget(self._topology_side_ss)
         self._topology_side_hint = QLabel("")
         self._topology_side_hint.setWordWrap(True)
         self._topology_side_hint.setStyleSheet(f"color: {_t['fg_muted']};")
@@ -1037,6 +1051,13 @@ class _TopologyTabMixin:
             f"<b>{_esc(node.label)}</b> &nbsp;<span style='color:{_T()['fg_muted']};'>"
             f"{_esc(role.replace('_', ' ').title())}</span>")
         self._topology_side_jump.setEnabled(bool(node.jump_row))
+        on_table = node.role in _SS_ROLES
+        self._topology_side_ss.setEnabled(on_table)
+        self._topology_side_ss.setToolTip(
+            "Switch to the Sources & Sinks tab with this part's row selected"
+            if on_table else
+            "Series parts aren't listed on Sources & Sinks: they are on the "
+            "Bridges tab")
         self._topology_form_activate()
         self._editor_multi = []
         eds = [d for d in (self._project.editor_directives if self._project else [])
@@ -1181,6 +1202,21 @@ class _TopologyTabMixin:
         if node is not None and node.jump_row:
             self._topology_close_sidebar()
             self._jump_to_node(node.jump_row)
+
+    def _topology_side_ss_clicked(self) -> None:
+        """"Show on Sources & Sinks": the tab, on the sidebar part's row -
+        the directive picked above the form when the part has several."""
+        node = self._topology_side_node
+        if node is None or node.role not in _SS_ROLES:
+            return
+        sel = getattr(self, "_editor_selection", None) or {}
+        select_id = sel.get("directive_id")
+        if sel.get("kind") == "free":
+            select_id = sel.get("id")
+        part = (sel.get("designator") or node.designator or "").split("#")[0]
+        self._topology_close_sidebar()
+        self._open_sources_sinks(select_id=select_id, part=part or None,
+                                 role=node.role)
 
     def _on_tabs_changed_for_topology(self, index: int) -> None:
         place = getattr(self, "_whatif_place_panel", None)
@@ -1731,7 +1767,8 @@ class _TopologyTabMixin:
         self._populate_topology(reuse_metadata=reuse_metadata)
 
     def _topology_dump_debug(self) -> None:
-        """Write topology.pkl, wiring.json, and topology.svg for offline debug."""
+        """File > Export > Topology Debug Files…: write topology.pkl,
+        wiring.json, and topology.svg for offline debug."""
         preview_md = self._topology_preview_metadata()
         if preview_md is None:
             QMessageBox.information(
@@ -1761,6 +1798,11 @@ class _TopologyTabMixin:
             dump_topology_debug,
         )
 
+        # The menu runs from any tab, and the Topology tab rebuilds lazily:
+        # bring its model up to date so the dump matches what it would show.
+        if not getattr(self, "_topology_populated", False):
+            self._refresh_topology_live()
+
         try:
             model = getattr(self, "_topology_model", None)
             paths = dump_topology_debug(
@@ -1781,9 +1823,6 @@ class _TopologyTabMixin:
         names = ", ".join((TOPOLOGY_PKL, WIRING_JSON, TOPOLOGY_SVG))
         self.statusBar().showMessage(
             f"Wrote {names} to {out_dir_str}", 8000,
-        )
-        self._topology_hint.setText(
-            f"Dumped {names} → {_esc(out_dir_str)}"
         )
         QMessageBox.information(
             self, "Topology dump",

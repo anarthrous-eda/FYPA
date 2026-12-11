@@ -100,7 +100,7 @@ are listed under <i>Editor mode</i> below.</p>
 <h3>Mouse controls</h3>
 <table>
   <tr><th>Gesture</th><th>Action</th></tr>
-  <tr><td>Right-button drag</td><td>Pan the view</td></tr>
+  <tr><td>Right-button drag</td><td>Pan the view (in 2D it stops before the board leaves it)</td></tr>
   <tr><td>Mouse wheel</td><td>Zoom in / out (around cursor in 2D, dolly camera in 3D)</td></tr>
   <tr><td>Middle-button drag &uarr;/&darr;</td><td>Exponential zoom - drag up = zoom in, down = zoom out</td></tr>
   <tr><td>Left click</td><td>Clear the yellow jump highlight (from a Vias/Nodes-tab Go)</td></tr>
@@ -382,7 +382,8 @@ Each part has its own ground symbol.</p>
 or regulator uses.</p>
 <p>Click a component box to open its PDN properties in the sidebar (the
 same form as the Board's editor panel); its &#8982; icon jumps to it on
-the Board. Click an amber or grey tag, or a <b>+ SINK</b> handle, to add a
+the Board, and <b>Show on Sources &amp; Sinks</b> in the sidebar opens its
+row in that tab's table. Click an amber or grey tag, or a <b>+ SINK</b> handle, to add a
 source, regulator or sink on that rail: a panel on the right takes the
 part and value, and <b>Add</b> puts it in the setup (<b>Esc</b> cancels;
 Undo on the Sources &amp; Sinks tab takes it back). <b>Auto setup&hellip;</b> proposes a whole setup from the
@@ -406,12 +407,10 @@ runs the solver again with your changes.</p>
 <h3>Mouse controls</h3>
 <table>
   <tr><th>Gesture</th><th>Action</th></tr>
-  <tr><td>Mouse wheel</td><td>Scroll vertically</td></tr>
-  <tr><td><kbd>Shift</kbd> + mouse wheel</td><td>Scroll horizontally</td></tr>
-  <tr><td><kbd>Ctrl</kbd> + mouse wheel</td><td>Zoom in / out around the cursor</td></tr>
+  <tr><td>Right-button drag</td><td>Pan the view (stops before the diagram leaves it)</td></tr>
+  <tr><td>Mouse wheel</td><td>Zoom in / out around the cursor</td></tr>
+  <tr><td>Middle-button drag &uarr;/&darr;</td><td>Exponential zoom - drag up = zoom in, down = zoom out</td></tr>
   <tr><td><b>+</b> / <b>&minus;</b> / <b>Fit</b> toolbar buttons</td><td>Zoom in, zoom out, fit</td></tr>
-  <tr><td>Middle-button drag</td><td>Pan</td></tr>
-  <tr><td><kbd>Space</kbd> + left-button drag</td><td>Pan</td></tr>
   <tr><td>Hover</td><td>Tooltip with port / component values</td></tr>
   <tr><td>Left click on a box</td><td>Open its PDN properties in the sidebar</td></tr>
   <tr><td>Left click on a box's &#8982; icon</td><td>Jump to that component on the Board</td></tr>

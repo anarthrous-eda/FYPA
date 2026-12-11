@@ -1267,6 +1267,15 @@ class SourcesSinksPage(QWidget):
                 return True
         return False
 
+    def select_part(self, designator: str, role: str | None = None) -> bool:
+        """Show the row of part ``designator`` (``role`` first, when it has
+        rows in several roles), FYPA or schematic alike."""
+        want = designator.upper()
+        hits = [e for e in self.entries
+                if (e.directive.designator or "").upper() == want]
+        hits.sort(key=lambda e: e.directive.role != role)
+        return bool(hits) and self.select(hits[0].directive.id)
+
     def add_preset(self, d: EditorDirective) -> None:
         """Add the new row ``d`` (one carried over from the Topology tab's add
         panel) and open it, with focus on whatever is still to fill in: the

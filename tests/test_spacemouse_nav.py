@@ -69,6 +69,8 @@ class TestNavlibCamera2D:
         viewer.navlib_scene_center_radius.return_value = (
             (100.0, 50.0, 0.0), 50.0,
         )
+        # Inside the pan limit - its clamp is tested in test_board_pan_limit.
+        viewer._clamp_view_center.side_effect = lambda cx, cy, _mpp: (cx, cy)
 
         panned = camera_matrix_2d(120.0, 70.0, 0.1, self.WIDTH, self.HEIGHT)
         GLMeshViewer.apply_navlib_camera_matrix(viewer, panned)
