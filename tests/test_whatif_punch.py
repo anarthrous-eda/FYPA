@@ -696,7 +696,7 @@ def test_difference_view_hover_reports_an_added_vias_whatif_current(viewer):
                          "current": 0.42, "v_top": 0.987}])
     d2, text = viewer._whatif_added_via_hover(2.1, 2.0)
     assert d2 == pytest.approx(0.01)
-    assert text == "   Added via (what-if): I = 0.42 A   V = 0.987 V"
+    assert text == "added via (what-if) 0.42 A, 0.987 V"
     assert viewer._whatif_added_via_hover(5.0, 5.0) is None
 
 
@@ -706,11 +706,10 @@ def test_hover_picks_the_added_via_when_no_base_via_is_closer(viewer):
                          "current": 0.42}])
     base_row = {"x_mm": 2.3, "y_mm": 2.0, "current": 1.5}
     viewer._pick_hovered_via = lambda x, y: base_row
-    assert "Added via" in V.PdnViewer._via_hover_info(viewer, 2.05, 2.0)
-    assert V.PdnViewer._via_hover_info(viewer, 2.28, 2.0) == (
-        "   Via: I = 1.5 A")
+    assert "added via" in V.PdnViewer._via_hover_info(viewer, 2.05, 2.0)
+    assert V.PdnViewer._via_hover_info(viewer, 2.28, 2.0) == "via 1.5 A"
     viewer._pick_hovered_via = lambda x, y: None
-    assert "I = 0.42 A" in V.PdnViewer._via_hover_info(viewer, 2.0, 2.0)
+    assert "0.42 A" in V.PdnViewer._via_hover_info(viewer, 2.0, 2.0)
 
 
 def test_the_real_hover_handler_goes_through_the_via_hover_part():
@@ -795,7 +794,7 @@ def test_base_view_hover_names_an_added_vias_properties(viewer):
     viewer._whatif_punch_click(2.0, 2.0)
     viewer._pick_hovered_via = lambda x, y: None
     assert V.PdnViewer._via_hover_info(viewer, 2.05, 2.0) == (
-        "   Added via: GND, 0.25 / 0.5 mm, Top → Bottom (through)")
+        "added via GND, 0.25 / 0.5 mm, Top → Bottom (through)")
 
 
 # --- a vias-only what-if ----------------------------------------------------

@@ -106,15 +106,15 @@ are listed under <i>Editor mode</i> below.</p>
   <tr><td>Left click</td><td>Clear the yellow jump highlight (from a Vias/Nodes-tab Go)</td></tr>
 </table>
 
-<h3>Voltage / Voltage Drop mode only <span class='muted'>(2D only)</span></h3>
+<h3>Shift measure <span class='muted'>(2D only, outside editor mode)</span></h3>
 <table>
   <tr><th>Gesture</th><th>Action</th></tr>
-  <tr><td>Hold <kbd>Shift</kbd></td><td>Anchor a voltage probe at the cursor and draw a thin white
-    line from there to the live mouse position. The probe bar gains a
-    <code>Difference = X V</code> readout - the live cursor's voltage
-    minus the anchor's. Press only takes effect when the cursor is
-    over copper that has a voltage value; release <kbd>Shift</kbd> to
-    clear the line.</td></tr>
+  <tr><td>Hold <kbd>Shift</kbd></td><td>Anchor a thin white line at the cursor, drawn to the live
+    mouse position. While Shift is held the probe bar adds the cursor's
+    offset from there (<code>dx</code>, <code>dy</code>) and, in Voltage or
+    Voltage Drop mode, the difference (<code>Δ</code>) of the cursor's
+    voltage from the voltage there. Release <kbd>Shift</kbd> to clear
+    it.</td></tr>
 </table>
 
 <h3>3D mode only</h3>

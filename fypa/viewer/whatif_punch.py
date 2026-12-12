@@ -971,7 +971,7 @@ class _WhatIfPunchMixin:
             v = s.added_vias[idx]
             board = self._whatif_punch_board()
             d2 = (v.x_mm - x) ** 2 + (v.y_mm - y) ** 2
-            return d2, (f"   Added via: {v.net}, "
+            return d2, (f"added via {v.net}, "
                         + WV.via_props_text(v, board["enabled"],
                                             board["names"]))
         diff = getattr(self, "_whatif_diff", None)
@@ -992,7 +992,7 @@ class _WhatIfPunchMixin:
         text = self._format_via_hover_text(best[1])
         if not text:
             return None
-        text = text.replace("Via:", "Added via (what-if):", 1)
+        text = "added via (what-if) " + text.removeprefix("via ")
         md = diff.get("metadata") or {}
         r = best[1]
         if md.get("vias"):
@@ -1010,7 +1010,7 @@ class _WhatIfPunchMixin:
                     float(src["diameter_mm"]), float(src["hole_diameter_mm"]),
                     int(src.get("ipc4761_via_type") or 0),
                     str(src.get("fill_material") or ""))
-                text += "   (" + WV.via_props_text(
+                text += " (" + WV.via_props_text(
                     via, [int(i) for i in md.get(
                         "enabled_copper_layer_ids") or []], names) + ")"
         return best[0], text

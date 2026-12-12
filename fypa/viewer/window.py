@@ -499,14 +499,11 @@ class PdnViewer(
         self._merged_all_copper_cache: dict[
             tuple[str, frozenset], np.ndarray] = {}
 
-        # Voltage-difference measurement tool. Set when the user presses
-        # Shift while hovering copper that has a voltage value in either
-        # Voltage or Voltage Drop mode. ``_measure_anchor_xy`` is the
-        # world-mm point at shift-press time and ``_measure_anchor_voltage``
-        # is the probed voltage there; the live readout subtracts the
-        # current cursor's voltage from this anchor.
+        # Shift measure (fypa/viewer/probes.py): the world-mm point Shift
+        # was pressed over, while it is held. The probe bar reads the
+        # cursor's dx / dy from it and, in Voltage / Voltage Drop mode, the
+        # voltage difference (Δ).
         self._measure_anchor_xy: tuple[float, float] | None = None
-        self._measure_anchor_voltage: float | None = None
 
         self._build_ui()
         self._init_find_bar()
