@@ -451,9 +451,10 @@ class _CopperLayersMixin:
             # equally depth-reject the rail mesh underneath a partially-
             # transparent layer - turning it into a tinted hole instead of
             # letting the heatmap show through - so a layer at alpha < 1.0
-            # draws AFTER the mesh instead, free to blend with whatever is
-            # below. 3D always draws after - per-layer z + depth handle
-            # ordering there.
+            # draws AFTER the mesh instead, blending with whatever is below;
+            # depth-tested there (writing none), so it stays hidden under a
+            # layer above it, the selected one included. 3D always draws
+            # after - per-layer z + depth handle ordering there.
             under = in_2d and layer_alpha >= 1.0
             qc = QColor(self._layer_color_for(name))
             lrgb = (qc.redF(), qc.greenF(), qc.blueF())

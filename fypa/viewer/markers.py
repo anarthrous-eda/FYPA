@@ -112,8 +112,10 @@ class _MarkerOverlayMixin:
         ``layer_probes`` because there's no FEM solution for them, so we
         walk ``metadata['stubs']`` separately.
 
-        Each segment is promoted to 3D with z = the layer's stackup z, so
-        the outline sits flush with the copper's top face. In 3D mode a
+        Each segment is promoted to 3D with z = the layer's render z (its
+        stackup z; in 2D the selected layer's is lifted above the stack, as
+        its copper is), so the outline sits flush with the copper's top face
+        and is hidden only by copper drawn above it. In 3D mode a
         second copy is emitted at the BOTTOM of the extruded copper prism
         (``z - copper_thickness``) so the polygon is traced on both faces
         of the plate. Empty result clears the overlay.
@@ -170,7 +172,7 @@ class _MarkerOverlayMixin:
                 segs = lp.get("outline_segments")
                 if segs is None or segs.size == 0:
                     continue
-                _emit(segs, self._layer_z_for(phys), rgb)
+                _emit(segs, self._layer_render_z(phys), rgb)
 
             # Stub copper has no FEM solution and is absent from
             # layer_probes, but the user still expects to see the same
@@ -206,7 +208,7 @@ class _MarkerOverlayMixin:
                         # plane, or the common base in the ignoring-layers
                         # relief (matching _build_stub_geometry).
                         _emit(segs, self._gl_viewer.relief_flat_z(
-                            self._layer_z_for(phys)), rgb)
+                            self._layer_render_z(phys)), rgb)
 
         if pos_chunks:
             self._gl_viewer.set_outlines(

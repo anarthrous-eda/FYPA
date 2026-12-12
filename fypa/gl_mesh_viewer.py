@@ -131,14 +131,16 @@ in float v_alpha;
 in float v_neutral;
 uniform sampler1D u_cmap;
 // 0: every fragment (the normal scene pass). 1: opaque copper only (the
-// marker layer's occluder depth). 2: see-through copper only, premultiplied
-// (laid over the markers it sits above - see _render_marker_layer).
+// marker layer's occluder depth; in 2D the scene's first mesh pass). 2:
+// see-through copper only, premultiplied (laid over the markers it sits
+// above - see _render_marker_layer). 3: see-through copper only (in 2D the
+// scene's second mesh pass, writing no depth - see _draw_mesh).
 uniform int u_alpha_pass;
 out vec4 frag_color;
 const vec3 NO_CURRENT_GREY = vec3(0.376, 0.376, 0.376);
 void main() {
     if (u_alpha_pass == 1 && v_alpha < 0.999) discard;
-    if (u_alpha_pass == 2 && v_alpha >= 0.999) discard;
+    if ((u_alpha_pass == 2 || u_alpha_pass == 3) && v_alpha >= 0.999) discard;
     vec4 c = texture(u_cmap, v_norm);
     vec3 rgb = mix(c.rgb, NO_CURRENT_GREY, clamp(v_neutral, 0.0, 1.0));
     frag_color = vec4(rgb, c.a * v_alpha);
@@ -4239,13 +4241,22 @@ class GLMeshViewer(OffscreenGLWidget):
         ovl_over_first = self._n_ovl_under_vertices
         ovl_over_count = self._n_ovl_vertices - ovl_over_first
         # After-mesh per-layer copper (transparent layers in 2D; every layer
-        # in 3D). In 2D nothing here is depth-tested, so it must come before
-        # the overlay batch for the board features and markers to paint over
-        # it. In 3D depth sorts the opaque geometry and the copper blends, so
-        # it comes after - otherwise a see-through layer would depth-reject
-        # the features behind it.
+        # in 3D). In 2D it is depth-tested against the opaque copper and
+        # heatmap already drawn but writes no depth: a see-through layer is
+        # hidden where a layer above it (the selected one included) is
+        # opaque, and hides nothing itself. The overlay batch is not
+        # depth-tested, so this comes before it for the board features and
+        # markers to paint over it. In 3D depth sorts the opaque geometry
+        # and the copper blends, so it comes after - otherwise a see-through
+        # layer would depth-reject the features behind it.
         if self._copper_draws and in_2d:
+            GL.glEnable(GL.GL_DEPTH_TEST)
+            GL.glDepthFunc(GL.GL_LEQUAL)
+            GL.glDepthMask(GL.GL_FALSE)
             self._draw_copper(under=False)
+            GL.glDepthMask(GL.GL_TRUE)
+            GL.glDisable(GL.GL_DEPTH_TEST)
+            GL.glDepthFunc(GL.GL_LESS)
         if (ovl_over_count > 0
                 and self._line_program is not None):
             self._draw_overlay_fills(ovl_over_first, ovl_over_count)
@@ -4548,7 +4559,20 @@ class GLMeshViewer(OffscreenGLWidget):
             GL.glDisableVertexAttribArray(3)
             GL.glVertexAttrib1f(3, 0.0)
         self._ibo.bind()
-        self._draw_mesh_elements()
+        if (use_alpha and alpha_pass == 0 and self._view_mode != "3d"
+                and self._u_alpha_pass_loc >= 0):
+            # 2D: the opaque copper first, writing its depth, then the
+            # see-through copper, depth-tested but writing none, so it hides
+            # nothing behind it - the copper and outlines drawn later show
+            # through it, as the lower layers' heatmap does.
+            GL.glUniform1i(self._u_alpha_pass_loc, 1)
+            self._draw_mesh_elements()
+            GL.glUniform1i(self._u_alpha_pass_loc, 3)
+            GL.glDepthMask(GL.GL_FALSE)
+            self._draw_mesh_elements()
+            GL.glDepthMask(GL.GL_TRUE)
+        else:
+            self._draw_mesh_elements()
         self._ibo.release()
         GL.glDisableVertexAttribArray(0)
         GL.glDisableVertexAttribArray(1)
