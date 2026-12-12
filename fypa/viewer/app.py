@@ -15,6 +15,7 @@ from fypa.viewer.launcher import LauncherWindow
 from fypa.viewer.prefs import _apply_performance_prefs
 from fypa.viewer.project_open import _schedule_cli_altium_import
 from fypa.viewer.theme import apply_app_theme, load_saved_theme_mode
+from fypa.viewer.wheel_guard import install_wheel_guard
 from fypa.viewer.window import PdnViewer
 
 
@@ -49,6 +50,8 @@ def main(solution, warnings_list=None, metadata=None,
     owns_app = app is None
     if owns_app:
         app = QApplication(sys.argv)
+    # The wheel scrolls the page, not a hovered spin box or combo box.
+    install_wheel_guard(app)
     # Theme - load the persisted choice (default: dark) and apply the
     # matching palette + base stylesheet to the QApplication BEFORE any
     # window is constructed, so the side panel, menubar and dialogs
