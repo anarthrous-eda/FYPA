@@ -235,9 +235,9 @@ class _FixesTabMixin:
             return state
         if not self._roi_available():
             from fypa.viewer.empty_state import ACTION_SOLVE
-            return ("Solve again to rank fixes",
+            return ("Run again to rank fixes",
                     "This solution was saved before FYPA could rank copper "
-                    f"fixes, or has no sinks. Solve again to show {shows}.",
+                    f"fixes, or has no sinks. Run again to show {shows}.",
                     ACTION_SOLVE)
         return None
 

@@ -64,7 +64,7 @@ On Linux or macOS, or to work on the code, see
 2. **Say where power comes in and goes out.** Switch to editor mode on the
    Board tab, click a part, and make it a source (a voltage) or a sink (a
    current). Nothing in your schematic changes.
-3. **Press Solve** (`F5`). Read the heatmap, then the Nodes tab for each
+3. **Press Run** (`F5`). Read the heatmap, then the Nodes tab for each
    load's voltage and margin.
 
 For AC, switch to **AC + DC** mode, press **Run capacitor check** on the
@@ -117,7 +117,7 @@ the board:
 - A component that already carries schematic `PDN_*` directives can be
   *unlocked* and overridden, for quick "what-if" values without editing
   Altium.
-- Hit **Solve** (top right, or `F5`) to re-run the solver with your edits applied - it reuses
+- Hit **Run** (top right, or `F5`) to re-run the solver with your edits applied - it reuses
   the cached design extraction, so it's far quicker than a cold load.
 
 Editor edits are stored in a small `.fypa` project file beside the board, so

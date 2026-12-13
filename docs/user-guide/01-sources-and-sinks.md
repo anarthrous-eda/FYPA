@@ -756,7 +756,7 @@ open it.
 
 ### After changing the design in Altium
 
-FYPA keeps working from the design as it read it: **Solve** does not look
+FYPA keeps working from the design as it read it: **Run** does not look
 at the Altium files again. When you save a change in Altium (a new
 `PDN_*` parameter, a moved via, a wider pour) and come back to FYPA, a
 **DESIGN CHANGED  Reload** chip appears at the right-hand end of the menu

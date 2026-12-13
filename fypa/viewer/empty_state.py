@@ -5,7 +5,7 @@ a sentence on what the tab will show, and the action that gets it there:
 
 * ``"setup"`` - nothing is set up: **Set up sources and sinks…** opens the
   setup chooser, and a line of links goes straight to a route.
-* ``"solve"`` - set up but not solved: **Solve**.
+* ``"solve"`` - set up but not solved: **Run**.
 * ``None`` - nothing the user can press here (a Gerber import missing the
   data the tab needs, a failed mesh): just the explanation.
 
@@ -132,7 +132,7 @@ class EmptyStatePanel(QWidget):
                 "The ways to define where power enters the board and where it "
                 "is drawn, and when each one fits.")
         elif action == ACTION_SOLVE:
-            self.button.setText("Solve")
+            self.button.setText("Run")
             self.button.setToolTip("Run the solver with the current setup.")
         self.button.setVisible(action in (ACTION_SETUP, ACTION_SOLVE))
 

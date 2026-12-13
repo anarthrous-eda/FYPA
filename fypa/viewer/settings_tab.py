@@ -381,7 +381,7 @@ class _SettingsTabMixin:
         self._settings_auto_solve_check.setToolTip(
             "When checked, Import Altium / KiCad Design runs the FEM solver immediately "
             "(reusing the solve cache when possible). When unchecked, only "
-            "design info is loaded - press Solve in the viewer. Persists "
+            "design info is loaded - press Run in the viewer. Persists "
             "across launches."
         )
         self._settings_auto_solve_check.toggled.connect(
@@ -421,7 +421,7 @@ class _SettingsTabMixin:
         self._settings_setup_chooser_check.setChecked(load_show_setup_chooser())
         self._settings_setup_chooser_check.setToolTip(
             "When checked, loading a design with no PDN setup opens the "
-            "chooser of ways to add sources and sinks. Help > Set up sources "
+            "chooser of ways to add sources and sinks. Design > Set up sources "
             "and sinks… opens it either way. Persists across launches."
         )
         self._settings_setup_chooser_check.toggled.connect(
@@ -920,7 +920,7 @@ class _SettingsTabMixin:
         Design / Reset.
 
         Editing a field does NOT immediately re-solve; the field is outlined
-        as out of date and the Solve button appears. Widget attribute
+        as out of date and the Run button appears. Widget attribute
         names are unchanged from when these lived on the Settings tab, so
         the shared reset / dirty / gather code finds them as before."""
         t = _T()
@@ -937,7 +937,7 @@ class _SettingsTabMixin:
         intro = QLabel(
             "What the real board is - the base result is solved with these. "
             "Set them to match your fabrication and operating conditions, "
-            "then press <b>Re-run Solver</b> (or Solve). To try "
+            "then press <b>Re-run Solver</b> (or Run). To try "
             "alternatives without changing the base, use the "
             "<b>What-If</b> button on the heatmap."
         )

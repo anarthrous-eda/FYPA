@@ -125,7 +125,7 @@ class _FileMenuMixin:
         """File menu so the viewer can be used standalone - pick a .PrjPcb
         to solve and view, save the current solution, or open a
         previously-pickled solution."""
-        from fypa.viewer.app_menus import _build_help_menu
+        from fypa.viewer.app_menus import _build_design_menu, _build_help_menu
         from fypa.viewer.project_open import (
             KICAD_IMPORT_CLEAN_LABEL,
             KICAD_IMPORT_CLEAN_SHORTCUT,
@@ -198,7 +198,7 @@ class _FileMenuMixin:
         file_menu.addAction(reload_design)
         self._act_reload_design = reload_design
 
-        solve = QAction("Sol&ve", self)
+        solve = QAction("R&un", self)
         solve.setShortcut("F5")
         solve.setStatusTip(
             "Run the solver with the current setup and settings - the Solve "
@@ -321,8 +321,9 @@ class _FileMenuMixin:
         quit_act.triggered.connect(self.close)
         file_menu.addAction(quit_act)
 
-        # Menu bar order: File, View, Reports, Help.
+        # Menu bar order: File, View, Design, Reports, Help.
         self._build_view_menu()
+        _build_design_menu(self)
         self._build_reports_menu()
         _build_help_menu(self)
 
@@ -1430,7 +1431,7 @@ class _FileMenuMixin:
             load_only=load_only,
             adaptive_regulator_gain=adaptive_regulator_gain,
             # Bridges-tab opt-outs. Read from the live project rather than
-            # passed in: every solve path (Solve button, Re-run, import) must
+            # passed in: every solve path (Run button, Re-run, import) must
             # honour them, and they live with the editor directives.
             no_auto_bridge={
                 d.strip().upper()

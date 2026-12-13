@@ -130,7 +130,7 @@ def banner_html(var: dict | None, request, theme: dict) -> str:
     if var is None:
         return (f"<span style='color:{theme['fg_muted']};'>Assembly variant: "
                 "none - this design has no assembly variants (or was loaded "
-                "before FYPA read them; Solve to refresh).</span>")
+                "before FYPA read them; Run to refresh).</span>")
     name = var.get("name", "")
     nf = len(var.get("not_fitted") or [])
     parts = [f"<b>Assembly variant:</b> "
@@ -164,7 +164,7 @@ def picker_status_html(var: dict | None, request, theme: dict) -> str:
     if var is None:
         return (f"<span style='color:{theme['fg_muted']};'>This design has no "
                 "assembly variants (Altium, or KiCad 10), or was loaded before FYPA read "
-                "them - Solve to refresh.</span>")
+                "them - Run to refresh.</span>")
     lines = [f"<span style='color:{theme['fg_dim']};'>Loaded:</span> "
              f"{_esc(loaded_summary(var))}"]
     if var.get("note"):
@@ -175,7 +175,7 @@ def picker_status_html(var: dict | None, request, theme: dict) -> str:
     if is_pending(request, var):
         lines.append(f"<span style='color:{theme['warn']}; font-weight:600;'>"
                      f"Will load {_esc(_label(resolved_name(request, var)))} - "
-                     "press Solve to apply.</span>")
+                     "press Run to apply.</span>")
     if not var.get("available"):
         lines.append(f"<span style='color:{theme['fg_muted']};'>The project "
                      "defines no assembly variants.</span>")

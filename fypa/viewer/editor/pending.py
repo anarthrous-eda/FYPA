@@ -125,7 +125,7 @@ class _PendingRailsMixin:
             has_subnets = len(members) > 1
             eye = EyeButton(visible=False)
             eye.setEnabled(False)
-            eye.setToolTip("Unsolved rail - press Solve to compute it.")
+            eye.setToolTip("Unsolved rail - press Run to compute it.")
             expand_btn = None
             expanded = bool(self._pending_rail_expanded.get(name, False))
             if has_subnets:
@@ -220,7 +220,7 @@ class _PendingRailsMixin:
             self._mark_project_dirty()
         return out
 
-    def _on_resolve_clicked(self) -> None:
+    def _on_resolve_clicked(self, force: bool = False) -> None:
         """Re-run the solver with the current editor directives + Settings-tab
         edits applied, reusing the in-memory design info (no cache read, no
         Altium re-extraction). Falls back to the design-info cache only when
@@ -229,8 +229,14 @@ class _PendingRailsMixin:
 
         Solve is also reachable when only the Settings tab is dirty (no
         editor directives) - in that case the editor-directive list is
-        simply empty and the solve runs with the new parameters."""
-        if not self._resolve_button_enabled():
+        simply empty and the solve runs with the new parameters.
+
+        *force*: a Ctrl+click on the Run button while the result is up to
+        date - solve again anyway, so long as there is a rail to solve and
+        no setup row has an error."""
+        forced = (force and self._has_solveable_directives()
+                  and not getattr(self, "_sources_sinks_errors", list)())
+        if not forced and not self._resolve_button_enabled():
             refuse = getattr(self, "_sources_sinks_solve_refusal", None)
             if refuse is not None and refuse():
                 return
@@ -239,7 +245,7 @@ class _PendingRailsMixin:
                     self, "Nothing to solve",
                     "The design has no closed PDN rail to solve: it needs a "
                     "<b>SOURCE</b> and a <b>SINK</b> on the same rail.\n\n"
-                    "Switch on Edit to place them, then press Solve.",
+                    "Switch on Edit to place them, then press Run.",
                 )
                 return
             QMessageBox.information(
@@ -277,7 +283,8 @@ class _PendingRailsMixin:
             return
         new_settings.apply_to_modules()
         try_solve_cache_first = (
-            self._awaiting_first_solve
+            not forced
+            and self._awaiting_first_solve
             and not self._project_dirty
             and not self._settings_dirty
         )
@@ -292,6 +299,10 @@ class _PendingRailsMixin:
         else:
             dialog_title = "Solving with editor changes"
             dialog_text = RESOLVE_DIALOG_TEXT
+            if forced and not self._resolve_button_enabled():
+                dialog_title = "Solving again"
+                dialog_text = ("Solving again with the current setup…\n"
+                               "Reusing the cached design info (no re-extraction).")
             # ~3.20x Qt's auto-sized width: the standard solve dialog's 1.44x,
             # widened for the longer editor-changes message and then another
             # 15% on top of that (1.44 * 1.93 * 1.15 ≈ 3.199).
@@ -366,14 +377,14 @@ class _PendingRailsMixin:
                     "To fix this:\n"
                     "  • Click the copper in editor mode and use the "
                     "<b>Unnamed copper</b> form on the right to give it a "
-                    "name here, then click Apply and Solve again."
+                    "name here, then click Apply and Run again."
                 )
             else:
                 fix_text = (
                     "Fix this one of two ways:\n"
                     "  • Click the copper in editor mode and use the "
                     "<b>Unnamed copper</b> form on the right to give it a "
-                    "name here, then click Apply and Solve again.\n"
+                    "name here, then click Apply and Run again.\n"
                     "  • Or name the net in Altium and re-import the design "
                     "before solving."
                 )

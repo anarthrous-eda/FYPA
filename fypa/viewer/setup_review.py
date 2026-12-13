@@ -155,7 +155,7 @@ class SetupReviewDialog(QDialog):
         later.setToolTip(
             "Import none of these (the matched entries above are already in)."
             if importing else
-            "Keep every entry held; Help > Review saved setup… opens this "
+            "Keep every entry held; Design > Review saved setup… opens this "
             "again.")
         later.clicked.connect(self.reject)
         apply_btn = QPushButton("Import" if importing else "Apply")

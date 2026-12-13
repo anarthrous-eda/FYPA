@@ -428,7 +428,7 @@ class _LayerPanelMixin:
         else:
             self._update_rail_list_height()
 
-    _UNSOLVED_RAIL_TIP = "Not solved yet - press Solve to show this rail."
+    _UNSOLVED_RAIL_TIP = "Not solved yet - press Run to show this rail."
 
     def _rails_unsolved(self) -> bool:
         """No solve to show yet (an unsolved stub): the rails can't be shown."""
@@ -541,7 +541,7 @@ class _LayerPanelMixin:
                 subnet_row.setStyleSheet(muted_qss)
             if pending:
                 tip = (
-                    f"Unsolved subnet of rail {rail} - press Solve to "
+                    f"Unsolved subnet of rail {rail} - press Run to "
                     f"compute it."
                 )
             elif self._is_merged_section(net):

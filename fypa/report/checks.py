@@ -256,7 +256,7 @@ def design_findings(metadata: dict, solution, solve_stale: bool
             "matched to a part, so the solve ran without "
             f"{'it' if n == 1 else 'them'}: " + "; ".join(held) + ". A load "
             "left out makes the results look better than they are - review "
-            "them with Help > Review saved setup… and re-solve.",
+            "them with Design > Review saved setup… and re-solve.",
             None, "saved setup not fully applied", "setup-held"))
     for mf in metadata.get("mesh_failures") or []:
         net = mf.get("net", "?") if isinstance(mf, dict) else "?"

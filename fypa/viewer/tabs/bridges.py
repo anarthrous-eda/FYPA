@@ -244,7 +244,7 @@ class _BridgesTabMixin:
         self.bridges_apply_btn = QPushButton("Model as SERIES")
         self.bridges_apply_btn.setToolTip(
             "Add an editor SERIES directive for the selected part with this "
-            "resistance. Saved to the .fypa; press Solve to apply it.")
+            "resistance. Saved to the .fypa; press Run to apply it.")
         self.bridges_apply_btn.clicked.connect(self._on_bridge_apply)
         edit_row.addWidget(self.bridges_apply_btn)
 
@@ -723,14 +723,14 @@ class _BridgesTabMixin:
                     msg += (
                         f" You have already changed {', '.join(pending)} in "
                         f"this tab, which breaks that chain, but it only takes "
-                        f"effect when the design is rebuilt: press Solve, "
+                        f"effect when the design is rebuilt: press Run, "
                         f"then set up {des}.")
                 elif len(links) > 1:
                     later = p["merge_path"][0]["net"]
                     msg += (
                         f" Break any link in that chain: give it its real "
                         f"resistance in this tab, or disable its auto-bridge, "
-                        f"then Solve. Either way {des} can then be set up. "
+                        f"then press Run. Either way {des} can then be set up. "
                         f"{links[0]} is the one that keeps {orig} on its own; "
                         f"breaking a later link leaves {orig} joined to "
                         f"{later}.")
@@ -1029,7 +1029,7 @@ class _BridgesTabMixin:
             refresh()
         self.bridges_hint_label.setText(
             f"<span style='color:{_T()['fg_muted']};'>{_esc(message)} "
-            f"Press Solve to apply.</span>")
+            f"Press Run to apply.</span>")
 
 
     def _build_vias_tab(self) -> QWidget:

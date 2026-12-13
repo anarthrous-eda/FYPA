@@ -30,7 +30,7 @@ def _maybe_warn_needs_directives(parent_win, solution) -> None:
         open_setup_chooser(parent_win, on_load=True)
     else:
         parent_win.statusBar().showMessage(
-            "No sources or sinks defined yet - Help > Set up sources and "
+            "No sources or sinks defined yet - Design > Set up sources and "
             "sinks… shows the ways to add them.", 20000)
 
 

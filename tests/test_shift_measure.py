@@ -98,7 +98,7 @@ def test_marker_and_via_items_read_without_equals_signs():
     src = {"role": "SOURCE", "label": "U1", "current_a": 2.0,
            "directive_current_a": 2.0, "terminal_pin_count": 1, "pending": True}
     assert P._format_marker_hover_text(None, src) == (
-        "SOURCE U1 ≈ 2 A (rail load) [pending - Solve]")
+        "SOURCE U1 ≈ 2 A (rail load) [pending - Run]")
     assert P._format_via_hover_text(None, {"current": 1.5, "v_top": 0.987}) == (
         "via 1.5 A, 0.987 V")
     assert P._format_via_hover_text(None, {}) == ""

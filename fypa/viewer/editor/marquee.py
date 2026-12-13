@@ -830,7 +830,7 @@ class _MarqueeMixin:
         self._populate_editor_form()
         rows = ", ".join(sorted(edits))
         self._multi_status(
-            f"Applied {_esc(rows)} to {len(targets)} {noun}s - press Solve "
+            f"Applied {_esc(rows)} to {len(targets)} {noun}s - press Run "
             "to update the results.", "ok")
 
     def _on_editor_multi_remove(self) -> None:

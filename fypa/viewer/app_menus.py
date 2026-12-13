@@ -1,4 +1,4 @@
-"""About dialog, log-file access, and the Help menu."""
+"""About dialog, log-file access, and the Design and Help menus."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -134,41 +134,45 @@ def product_title_html(t: dict) -> str:
 
 
 
+def _build_design_menu(window) -> None:
+    """Add the viewer's Design menu (Set up sources and sinks / Review
+    saved setup) to *window*'s menu bar. Viewer only: the routes it
+    offers act on an open design."""
+    design_menu = window.menuBar().addMenu("&Design")
+
+    setup = QAction("&Set up sources and sinks…", window)
+    setup.setStatusTip(
+        "The ways to define where power enters the board and where it "
+        "is drawn: in Altium, on the board, Auto setup or the Sources & "
+        "Sinks tab.")
+
+    def _open_setup() -> None:
+        from fypa.viewer.setup_chooser import open_setup_chooser
+        open_setup_chooser(window)
+
+    setup.triggered.connect(_open_setup)
+    design_menu.addAction(setup)
+
+    review = QAction("&Review saved setup…", window)
+    review.setStatusTip(
+        "Decide what to do with saved setup entries this version of the "
+        "design no longer matched: move each to a part, keep it for the "
+        "next import, or remove it.")
+
+    def _open_review() -> None:
+        from fypa.viewer.setup_restore import open_setup_review
+        open_setup_review(window)
+
+    review.triggered.connect(_open_review)
+    design_menu.addAction(review)
+
+
 def _build_help_menu(window) -> None:
     """Add a Help menu (Open Log / About) to *window*'s menu bar.
 
     Shared by :class:`LauncherWindow` and :class:`PdnViewer` so both show
     the same Help entries immediately after their File menu."""
     help_menu = window.menuBar().addMenu("&Help")
-
-    # Viewer only: the routes it offers act on an open design.
-    if hasattr(window, "_topology_run_autosetup"):
-        setup = QAction("&Set up sources and sinks…", window)
-        setup.setStatusTip(
-            "The ways to define where power enters the board and where it "
-            "is drawn: in Altium, on the board, Auto setup or the Sources & "
-            "Sinks tab.")
-
-        def _open_setup() -> None:
-            from fypa.viewer.setup_chooser import open_setup_chooser
-            open_setup_chooser(window)
-
-        setup.triggered.connect(_open_setup)
-        help_menu.addAction(setup)
-
-        review = QAction("&Review saved setup…", window)
-        review.setStatusTip(
-            "Decide what to do with saved setup entries this version of the "
-            "design no longer matched: move each to a part, keep it for the "
-            "next import, or remove it.")
-
-        def _open_review() -> None:
-            from fypa.viewer.setup_restore import open_setup_review
-            open_setup_review(window)
-
-        review.triggered.connect(_open_review)
-        help_menu.addAction(review)
-        help_menu.addSeparator()
 
     open_log = QAction("Open &Log", window)
     open_log.setStatusTip(

@@ -1185,7 +1185,7 @@ class _TopologyTabMixin:
         self._ss_add_row(d)
         what = {"SOURCE": "source", "REGULATOR": "regulator"}.get(d.role, "sink")
         self.statusBar().showMessage(
-            f"Added {d.designator} as a {what} on {d.p_net} - Solve to "
+            f"Added {d.designator} as a {what} on {d.p_net} - Run to "
             "update the results. Undo is on the Sources & Sinks tab.", 10000)
 
     def _topology_add_to_table(self) -> None:
@@ -1316,10 +1316,10 @@ class _TopologyTabMixin:
         if added and notify is not None:
             # Offer the result as a table to review.
             link = "Review them on Sources & Sinks"
-            notify(f"{msg}. {link}, or press Solve.", 15000, link=link,
+            notify(f"{msg}. {link}, or press Run.", 15000, link=link,
                    on_link=lambda: self._open_sources_sinks())
         else:
-            bar.showMessage(msg + " - press Solve.", 10000)
+            bar.showMessage(msg + " - press Run.", 10000)
 
     def _topology_apply_suggestions(self, suggestions) -> tuple[int, int]:
         """Turn accepted suggestions into editor directives (no duplicates)."""

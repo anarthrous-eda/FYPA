@@ -88,7 +88,7 @@ _ISSUES_POPUP_QS_KEY = "ui/show_design_issues_popup"
 
 
 # Whether the "Set up sources and sinks" chooser opens by itself when a
-# design loads with no PDN setup. On by default; Help > Set up sources and
+# design loads with no PDN setup. On by default; Design > Set up sources and
 # sinks… opens it either way.
 _SETUP_CHOOSER_QS_KEY = "ui/show_setup_chooser"
 

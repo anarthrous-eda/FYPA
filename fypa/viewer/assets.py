@@ -206,35 +206,46 @@ def _question_badge_pixmap(badge: str, mark: str) -> QPixmap:
     return pm
 
 
-def _play_badge_pixmap(badge: str, mark: str) -> QPixmap:
-    """A filled circle with a play triangle knocked out of it - the Solve
-    icon, drawn in the same style as the What-If question badge. 20 x 20
-    logical px at 2x."""
-    scale = 2
-    pm = QPixmap(20 * scale, 20 * scale)
-    pm.setDevicePixelRatio(scale)
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing, True)
-    p.setPen(Qt.NoPen)
-    p.setBrush(QColor(badge))
-    p.drawEllipse(QRectF(1.5, 1.5, 17.0, 17.0))
-    # Pointing right, set a touch right of centre: a triangle centred on
-    # its bounding box looks pushed to the left.
-    p.setBrush(QColor(mark))
-    p.drawPolygon(QPolygonF([QPointF(7.5, 5.7), QPointF(14.6, 10.0),
-                             QPointF(7.5, 14.3)]))
-    p.end()
-    return pm
+# --- the Run button's icon ---------------------------------------------------
+# Copied from FYSA (github.com/anarthrous-eda/FYSA) fysa/viewer/prelayout/window.py at
+# commit 4999f4b (_shape_icon, run_icon), as FYTA's Run button uses it.
+# AGPL-3.0-or-later; see NOTICE.
+
+#: The Run button's colour: a green play.
+SOLVE_GREEN = "#2fb344"
 
 
-def _solve_icon(green: str, bg: str, dim: str) -> QIcon:
-    """Icon for the Solve button: a green play badge, grey when the button
-    is disabled."""
+def _shape_icon(colour: str, draw) -> QIcon:
+    """A small icon of one shape, drawn at 16, 24 and 32 px: shaded from a
+    lighter top to *colour*, with a thin near-black outline."""
+    from PySide6.QtGui import QBrush, QLinearGradient
+
     icon = QIcon()
-    icon.addPixmap(_play_badge_pixmap(green, bg), QIcon.Normal)
-    icon.addPixmap(_play_badge_pixmap(dim, bg), QIcon.Disabled)
+    base = QColor(colour)
+    for size in (16, 24, 32):
+        pm = QPixmap(size, size)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        grad = QLinearGradient(QPointF(0, size * 0.2), QPointF(0, size * 0.8))
+        grad.setColorAt(0.0, base.lighter(135))
+        grad.setColorAt(1.0, base.darker(110))
+        p.setBrush(QBrush(grad))
+        pen = QPen(QColor("#111111"), max(1.0, size / 22))
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        draw(p, size)
+        p.end()
+        icon.addPixmap(pm)
     return icon
+
+
+def _solve_icon() -> QIcon:
+    """Run: a green play triangle (FYTA's Run icon)."""
+    def draw(p, n):
+        p.drawPolygon(QPolygonF([QPointF(n * 0.28, n * 0.21), QPointF(n * 0.80, n * 0.5),
+                                 QPointF(n * 0.28, n * 0.79)]))
+    return _shape_icon(SOLVE_GREEN, draw)
 
 
 def _sparkle_badge_pixmap(badge: str, mark: str) -> QPixmap:

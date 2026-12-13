@@ -1465,7 +1465,7 @@ class _RenderMixin:
             elif is_stub:
                 self.summary_label.setText(
                     "(import complete - add Source / Sink directives "
-                    "and press Solve to compute voltage distribution)"
+                    "and press Run to compute voltage distribution)"
                 )
             else:
                 self.summary_label.setText("(no rails selected)")
@@ -1512,7 +1512,7 @@ class _RenderMixin:
             self._refresh_board_outline()
             if is_stub:
                 self.summary_label.setText(
-                    "(import complete - press Solve to compute "
+                    "(import complete - press Run to compute "
                     "voltage distribution for the placed directives)"
                 )
             else:

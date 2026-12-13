@@ -1366,7 +1366,7 @@ class _WhatIfMixin:
             QMessageBox.information(
                 self, "Unsolved changes",
                 "The design has editor changes that aren't solved yet. "
-                "Press Solve first, so the what-if and the base are "
+                "Press Run first, so the what-if and the base are "
                 "solved from the same design.")
             return
         self._whatif_ensure_base()

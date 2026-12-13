@@ -232,7 +232,7 @@ def collect_design_issues(metadata: dict | None, *,
             "applied, because the design changed and "
             f"{'it' if n == 1 else 'they'} could not be matched to a part: "
             + "; ".join(held) + ". A load left out makes the results look "
-            "better than they are. Review with Help > Review saved setup.")
+            "better than they are. Review with Design > Review saved setup.")
 
     bridge_sev = WARNING if bridges_as_warnings else NOTE
     for msg in metadata.get("unannotated_bridges") or []:

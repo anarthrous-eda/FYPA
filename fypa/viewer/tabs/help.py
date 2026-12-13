@@ -54,7 +54,7 @@ _HELP_SECTIONS: tuple[tuple[str, str], ...] = (
   <tr><td><kbd>H</kbd></td><td>Cycle <i>colour scheme</i> forward (Viridis &rarr; Blue&nbsp;&rarr;&nbsp;Red &rarr; &hellip;)</td></tr>
   <tr><td><kbd>Shift</kbd>+<kbd>H</kbd></td><td>Cycle <i>colour scheme</i> backward</td></tr>
   <tr><td><kbd>B</kbd></td><td>Collapse / expand the side panel</td></tr>
-  <tr><td><kbd>F5</kbd></td><td><i>Solve</i> - the green button at the right-hand end of the tab row, on every tab</td></tr>
+  <tr><td><kbd>F5</kbd></td><td><i>Run</i> - the green button at the right-hand end of the tab row, on every tab</td></tr>
   <tr><td><kbd>Ctrl</kbd>+<kbd>R</kbd></td><td><i>Reload Design</i> - read the Altium or KiCad design from disk again and solve</td></tr>
   <tr><td><kbd>Ctrl</kbd>+<kbd>K</kbd></td><td><i>Import KiCad Design (beta)</i> - <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> for a clean import</td></tr>
   <tr><td><kbd>Shift</kbd>+<kbd>B</kbd></td><td>Collapse / expand the right-hand editor panel (editor mode)</td></tr>
@@ -331,7 +331,7 @@ the design. Click a column header to sort, or its funnel to filter;
 click a row's Voltage / Current cell to type the value straight in.</p>
 <p><b>Changes apply as you make them</b> - there is no Apply. A row with an
 error (no net, no part, no value&hellip;) stays, marked <b>&#10006;</b> in its
-Issues column and listed in the Design issues panel, and Solve waits until
+Issues column and listed in the Design issues panel, and Run waits until
 they are fixed. <b>Undo</b> / <b>Redo</b>
 (<kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd>) step through
 this tab's changes and the rows added from the Topology tab's add panel;
@@ -354,7 +354,7 @@ properties:</b> what the real board is - physics (temperature, copper
 resistivity, via plating, electro-thermal), conductive via fill and
 per-layer copper thickness and resistivity, with mesh accuracy and the
 capacitor loop-inductance knobs under a collapsed <b>Advanced</b> section.
-Edited fields are outlined; <b>Re-run Solver</b> (or Solve) replaces the
+Edited fields are outlined; <b>Re-run Solver</b> (or Run) replaces the
 base result with one solved from the new values. To try alternatives
 without changing the base, use What-Ifs. <b>Right:</b> a read-only
 report of what the solver was given: extracted records, stackup, physics
@@ -392,7 +392,7 @@ To add and edit them by hand as a table, use the <b>Sources &amp;
 Sinks</b> tab.
 <b>What-If</b> (or <b>W</b>) shows the What-If panel on the right, in place of
 the part sidebar - open / closed is kept separately from the Board's.
-<b>Solve</b>, at the right-hand end of the tab row (or <kbd>F5</kbd>),
+<b>Run</b>, at the right-hand end of the tab row (or <kbd>F5</kbd>),
 runs the solver again with your changes.</p>
 
 <h3>Keyboard shortcuts</h3>

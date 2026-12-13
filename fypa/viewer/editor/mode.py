@@ -35,7 +35,7 @@ class _EditorModeMixin:
     # Editor mode lets the user place PDN sources / sinks directly on the
     # board (on a real component, or as a free marker on copper) without
     # editing the Altium schematic. Edits accumulate in the .fypa project
-    # file; the Solve button re-runs the FEM with them applied.
+    # file; the Run button re-runs the FEM with them applied.
 
     # Shared QSS for the square icon buttons pinned on the viewport.
     _EDITOR_OVERLAY_BTN_QSS = (
@@ -50,7 +50,7 @@ class _EditorModeMixin:
         """Create the editor-mode toggle, the source / sink free-marker
         buttons, the setup pair and the What-If toggle as overlay children
         of the GL viewer, pinned top-left by
-        :meth:`_position_editor_overlays`. (Solve is on the tab row, on
+        :meth:`_position_editor_overlays`. (Run is on the tab row, on
         every tab: :meth:`_build_solve_button`.) The
         source / sink buttons are shown only while editor mode is active.
         Per-widget colours come from :meth:`_restyle_editor_overlay_buttons`
@@ -212,7 +212,6 @@ class _EditorModeMixin:
                 .format(c=color, bg=t["bg"], hover=t["bg_hover"],
                         dim=t["fg_dim"])
             )
-        self._restyle_solve_button()
         wbtn = getattr(self, "_whatif_btn", None)
         if wbtn is not None:
             # Fixed pastel orange (not a theme token), like Solve's fixed
@@ -363,7 +362,7 @@ class _EditorModeMixin:
 
     _NOTHING_TO_SOLVE_TIP = (
         "Nothing to solve yet - the design needs a SOURCE and a SINK on the "
-        "same rail. Switch on Edit to place them, then Solve."
+        "same rail. Switch on Edit to place them, then press Run."
     )
 
     def _has_solveable_directives(self) -> bool:

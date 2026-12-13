@@ -1944,7 +1944,7 @@ class _EditorFormMixin:
         self._update_pending_rails()
         self._render()
         self._ef_status.setText(
-            f"<span style='color:{_T()['ok']};'>Applied - press Solve "
+            f"<span style='color:{_T()['ok']};'>Applied - press Run "
             "to update the results.</span>"
         )
 

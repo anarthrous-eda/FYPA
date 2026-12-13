@@ -157,7 +157,7 @@ The Properties tab holds everything that defines **this design's solve**.
   (per-layer copper thickness and resistivity). A collapsed *Advanced*
   section holds *Mesh* (accuracy and speed, not physics) and the
   *Capacitor loop inductance* knobs. A changed field is outlined;
-  **Re-run Solver** (or **Solve**) replaces the base result with one
+  **Re-run Solver** (or **Run**) replaces the base result with one
   solved from the new values. To try an alternative *without* changing
   the base, make a What-If instead ([Section 9](09-what-if-scenarios.md)).
 - **Right - design report** (read-only): what the solver was actually
@@ -250,7 +250,7 @@ a sense part or pin that isn't on the supply's net, input = output, an
 ideal-return sink on a rail supplied through copper - is kept, marked ✖
 in its **Issues** column and listed in the
 [Design issues](#design-issues---the-strip-along-the-bottom) panel
-(double-click it there to come back to the row), and **Solve** waits
+(double-click it there to come back to the row), and **Run** waits
 until they are fixed.
 Warnings (⚠), such as a sink on a rail nothing supplies yet, don't hold
 anything up. All the problems are also listed under the table.
@@ -276,7 +276,7 @@ This is **not** the PCB layout; for spatial placement use the Board tab.
 
 The icon-only squares at the diagram's top-left are **Auto setup** and
 **What-If**; rest the mouse on one
-for a moment and it widens to show its name. **Solve** is at the
+for a moment and it widens to show its name. **Run** is at the
 right-hand end of the tab row, as on every tab.
 
 - **Rows** - each SOURCE starts a row, and each REGULATOR gets its own
@@ -367,8 +367,8 @@ right-hand end of the tab row, as on every tab.
   load" as the design report, so ground rise counts against the margin.
   Hover a gauge for the numbers: the range at the pins, the limits, the
   margin, and the drop with its return-path share. Readings come from the
-  last solve; with edits pending, the gauges are faded until you
-  **Solve**. Before the first solve a gauge shows its limits and *not
+  last solve; with edits pending, the gauges are faded until you press
+  **Run**. Before the first solve a gauge shows its limits and *not
   solved yet*.
 - **Port voltages** (under **View options**, on by default) - the solved
   voltage on the wire beside each SOURCE, REGULATOR and SINK supply port:
@@ -404,7 +404,7 @@ right-hand end of the tab row, as on every tab.
   right: the same form as the Board's PDN editor panel. A part set up in
   the schematic shows its values read-only with **🔓 Unlock to edit**; a
   part with several FYPA directives (one per rail) gets a picker above the
-  form. **Apply** updates the diagram straight away; **Solve** on the
+  form. **Apply** updates the diagram straight away; **Run** on the
   tab row re-solves.
 - **What-If** (under **Auto setup…**; or **W**) -
   shows the What-If panel on the right of this tab, the same panel as on
@@ -441,7 +441,7 @@ are fine).
 
 Nothing changes until you press **Add**, which stays greyed while the row
 has an error (listed under the form, e.g. *enter the current*). Add puts
-the row into the setup and the diagram redraws with it; **Solve** then
+the row into the setup and the diagram redraws with it; **Run** then
 updates the results. **Cancel**, **Esc** or the ✕ close the panel and
 leave nothing behind; a click on empty diagram space leaves it open.
 **Undo** on the Sources & Sinks tab takes an Add back. **Open in Sources &
@@ -481,7 +481,7 @@ review it before anything changes:
    like any other.
 
 Auto setup only reads the design and proposes values; nothing is solved
-until you press **Solve**. Datasheet values are typical figures pulled
+until you press **Run**. Datasheet values are typical figures pulled
 from the text, so treat every suggestion as a starting point to check.
 
 ### Navigation and zoom
@@ -685,7 +685,7 @@ shows its markers when clicked.
 | Click a piece of copper         | Selects it - the bottom bar reports the net, the area, and (where applicable) the layer-local current. |
 | Click a marker                  | Reports the directive value (source voltage, sink current, etc.) in the bottom bar. |
 | Left-drag on empty board (editor mode, 2D) | Rubber-band selects PDN markers: dragged upward, every marker fully inside the box; dragged downward, every marker the box touches. For editing several sinks at once (see [Section 2.6](02-sources-and-sinks-editor.md#26-editing-several-sinks-at-once)). |
-| Solve after editor edits        | Click the green **Solve** button at the right-hand end of the tab row, or press `F5` (see [Section 2.7](02-sources-and-sinks-editor.md#27-re-solving-and-saving)). |
+| Solve after editor edits        | Click the green **Run** button at the right-hand end of the tab row, or press `F5` (see [Section 2.7](02-sources-and-sinks-editor.md#27-re-solving-and-saving)). |
 
 ## 5.12 Hotkeys worth remembering
 
@@ -704,7 +704,7 @@ shows its markers when clicked.
 | **E**        | Toggle editor mode (see [Section 2.2](02-sources-and-sinks-editor.md#22-entering-editor-mode)). |
 | **S** / **L** | In editor mode, arm a free **S**OURCE / sink (**L**oad) drop - the keyboard equivalent of the red / blue triangle buttons. |
 | **Ctrl+S**   | Save the project (the dialog offers project-only or project+solution). |
-| **F5**       | Solve: run the solver with the current setup and settings (the green button at the right-hand end of the tab row). |
+| **F5**       | Run: run the solver with the current setup and settings (the green button at the right-hand end of the tab row). |
 | **Ctrl+R**   | Reload the design: read the Altium or KiCad design from disk again and solve with the same setup (see [Section 1.6](01-sources-and-sinks.md#after-changing-the-design-in-altium)). |
 | **Ctrl+K**   | Import a KiCad design (beta); **Ctrl+Shift+K** for a clean import (see [Section 10](10-kicad-import.md)). |
 | **Ctrl+F**   | Find a part by designator or part number, or a pad as part-dash-pad (`U1-1`, or `U1.1`) (Board tab). Enter / **F3** next match, Shift+Enter / **Shift+F3** the one before, Esc closes. In editor mode a part is selected as if clicked; otherwise the yellow ring marks it. A pad is selected as if clicked, in either mode, and ringed. Only a real designator counts before the dash or dot, so a channel part `R63.4` is still found as a part. *Zoom to* frames it as well (2D). |

@@ -260,7 +260,7 @@ def test_picker_lists_variants_and_changes_the_project(viewer) -> None:
     combo.setCurrentIndex(3)
     viewer._on_variant_chosen(3)
     assert viewer._project.variant == "Production" and viewer._dirty_calls
-    assert "press Solve" in viewer.variant_status_label.text()
+    assert "press Run" in viewer.variant_status_label.text()
     assert "Changes to Production on the next Solve" in \
         viewer.bridges_variant_banner.text()
     viewer._on_variant_chosen(1)                         # [No Variations]

@@ -465,7 +465,7 @@ class _SolveWorker(QThread):
         # (normal load / Re-run / clean), which load design info as before.
         self._loaded_project = loaded_project
         # True = extract / reuse design info only, emit a stub solution,
-        # and let the user press Solve in the viewer (Import Altium Design).
+        # and let the user press Run in the viewer (Import Altium Design).
         self._load_only = bool(load_only)
         self._adaptive_regulator_gain = bool(adaptive_regulator_gain)
         # Opt-in (FYPA_SOLVE_SUBPROCESS): run the heavy mesh+solve+package step
@@ -1218,7 +1218,7 @@ class _SolveWorker(QThread):
                 # REGULATOR directive (see LoadedProject.is_solveable). Rather
                 # than refuse to load, open the viewer in editor mode with a
                 # stub solution - exactly how a Gerber import opens - so the
-                # user can place a SOURCE marker by hand and then Solve.
+                # user can place a SOURCE marker by hand and then press Run.
                 # Restricted to a plain initial load: overrides / editor
                 # directives mean the user explicitly asked for a re-solve, so
                 # a missing source there is still a hard failure. A load-only

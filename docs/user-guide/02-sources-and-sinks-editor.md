@@ -213,7 +213,7 @@ Free markers always sense locally.
 **Step 7 - Click Apply.**
 
 The status line at the bottom of the form turns green: *Applied - press
-Solve to update the results.* A marker appears on the viewport showing the new
+Run to update the results.* A marker appears on the viewport showing the new
 directive, the connected copper is highlighted, and the project is
 marked dirty.
 
@@ -287,7 +287,7 @@ on a side whose copper is hidden.
 Clicking **Unlock** swaps the read-only view for the editable form,
 pre-populated from the schematic values. From here it behaves like a
 fresh editor directive - change whatever you need, click **Apply**,
-then **Solve**.
+then **Run**.
 
 A status line in the form turns orange while unlocked: *Unlocked -
 Apply replaces the schematic directive on the next solve.* After
@@ -312,7 +312,7 @@ fields:
   share of the rail's set voltage), and loss. For a chip resistor the
   loss is compared with the typical rating for its size (e.g. 63 mW for
   an 0402). Values go italic and are marked out of date after an edit,
-  until you Solve.
+  until you press Run.
 - **A merged link** has no current or drop of its own, because its two
   nets were joined into one. The block says so.
 
@@ -441,18 +441,21 @@ click a single object to edit it.
 ## 2.7 Re-solving and saving
 
 Editor edits do not run the solver themselves - they queue up changes
-that the **Solve** button then applies.
+that the **Run** button then applies.
 
-**Solve.** The green **Solve** button sits at the right-hand end of
+**Run.** The green **Run** button sits at the right-hand end of
 the tab row, in the same place on every tab. It lights up whenever there
 are unsolved edits and is greyed out while the result is up to date (its
-tooltip says why). Click it, press `F5`, or choose **File > Solve** to
-re-run the solver with the current editor directives applied. The solve reuses
+tooltip says why). Click it, press `F5`, or choose **File > Run** to
+re-run the solver with the current editor directives applied. While the
+result is up to date a plain click does nothing and **File > Run** and
+`F5` are off, but **Ctrl+click** on the button solves again anyway, in
+case a change went unnoticed. The solve reuses
 the cached design extraction (geometry, net lookup, mesh) so it is
 significantly faster than a cold load - typically a few seconds rather
 than the tens of seconds of the first launch.
 
-![Solve button visible after an edit](screenshots/02-resolve-button.png)
+![Run button visible after an edit](screenshots/02-resolve-button.png)
 
 **Save.** Editor edits and the new solution are not written to
 disk until you save. Press **`Ctrl+S`** to bring up the save dialog:
@@ -553,11 +556,11 @@ For each row choose **Move to** a suggested part, **Choose another
 part…** (FYPA checks it has the pins and nets the entry needs), **Keep
 held**, or **Remove from the setup**. ⌖ shows the part on the Board.
 Nothing changes until **Apply**; **Decide later** keeps every entry held,
-and *Help > Review saved setup…* opens the dialog again. A held entry
+and *Design > Review saved setup…* opens the dialog again. A held entry
 stays in the file and is tried again on every import, so it comes back
 by itself if the part does.
 
-Pressing **Solve** while entries are still held asks first: review
+Pressing **Run** while entries are still held asks first: review
 them, or solve without them. A solve that ran without them says so in
 the design report - a load left out makes the results look better than
 they are.
@@ -578,7 +581,7 @@ rest opens the review dialog, where the choice is a part or **Don't
 import** - nothing from the other board is kept for later. Entries
 placed on copper rather than on a part, and parts already set up the
 same way here, are left out and listed. Imported entries are ordinary
-setup edits: press **Solve** to include them.
+setup edits: press **Run** to include them.
 
 If the board's folder can't be written (a read-only checkout, a network
 share), the file is kept in FYPA's per-user cache folder for that project
@@ -590,7 +593,7 @@ keep their setup.
 
 | Message or symptom                                                           | Likely cause                                                                 | Fix                                                                          |
 |------------------------------------------------------------------------------|------------------------------------------------------------------------------|------------------------------------------------------------------------------|
-| Solve button never appears                                                    | No editor edits are pending, or none have been Applied yet.                  | Edits must be **Applied** (not just typed into the form) to mark the project dirty. |
+| Run button never appears                                                    | No editor edits are pending, or none have been Applied yet.                  | Edits must be **Applied** (not just typed into the form) to mark the project dirty. |
 | `Editor rail '+5V': single-net SINK(s) with no SOURCE - no current can flow` | A single-net sink was placed on a rail with no single-net source.            | Add a single-net SOURCE on the same rail, or switch the sink to two-net mode. |
 | `A sink marker on rail '+5V' has an ideal return, but the rail is supplied through copper …` | A single-net sink on a rail whose supplies all return through copper (e.g. a saved setup from before this was checked). The sink is left out of the solve. | Switch the sink to two-net mode with the rail's return net (e.g. GND) as its N net, or give the rail a single-net SOURCE. |
 | `P net '+5V' not found on the board; skipped`                                | The chosen net name does not exist in the current PCB extraction.            | Re-check the net name against the dropdown options - only nets present on the PCB are listed. |

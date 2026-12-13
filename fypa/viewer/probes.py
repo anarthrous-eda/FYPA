@@ -1571,7 +1571,7 @@ class _ProbeMixin:
         if per_pin is None or not np.isfinite(per_pin):
             lines.append("I: (n/a)")
             if pending:
-                lines.append("(pending - press Solve)")
+                lines.append("(pending - press Run)")
             return lines
         prefix = "I ≈" if role == "SOURCE" else "I ="
         lines.append(f"{prefix} {per_pin:.4g} A")
@@ -1581,7 +1581,7 @@ class _ProbeMixin:
         if role == "SOURCE":
             lines.append("(rail load)")
         if pending:
-            lines.append("(pending - press Solve)")
+            lines.append("(pending - press Run)")
         return lines
 
     def _format_marker_hover_text(self, row: dict) -> str:
@@ -1591,7 +1591,7 @@ class _ProbeMixin:
         so a multi-pin sink doesn't misleadingly report the whole load on
         each marker. SOURCE values are tagged ``≈ … (rail load)`` to flag
         they're derived from KCL rather than prescribed by the user.
-        Editor edits not yet resolved get a trailing ``[pending - Solve]``
+        Editor edits not yet resolved get a trailing ``[pending - Run]``
         so the user knows the figure is their unsolved input, not a solved
         value."""
         role = row.get("role", "")
@@ -1599,7 +1599,7 @@ class _ProbeMixin:
         per_pin = row.get("current_a")
         total = row.get("directive_current_a")
         n_pins = int(row.get("terminal_pin_count") or 1)
-        pend = " [pending - Solve]" if row.get("pending") else ""
+        pend = " [pending - Run]" if row.get("pending") else ""
         if per_pin is None or not np.isfinite(per_pin):
             return f"{role} {label} current n/a{pend}"
         prefix = "≈ " if role == "SOURCE" else ""
@@ -1826,7 +1826,7 @@ class _ProbeMixin:
             _restyle_eye_list(self.overlay_list)
 
         # Editor overlay buttons (edit toggle, free SOURCE/SINK and their
-        # click-absorbing backdrop) and the tab row's Solve button pin
+        # click-absorbing backdrop) and the tab row's Run button pin
         # their colours inline at build
         # time, so re-apply the active theme to them here.
         self._restyle_editor_overlay_buttons()

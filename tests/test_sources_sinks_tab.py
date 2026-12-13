@@ -178,7 +178,7 @@ def test_a_row_with_an_error_is_kept_and_holds_solve_up(qapp):
     assert v.tabs.tabText(v._sources_sinks_tab_index) == "Sources && Sinks"
     issues = v._sources_sinks_design_issues()
     assert [(i.kind, i.ref) for i in issues] == [(SETUP_ROW_ERROR, new.id)]
-    enabled, tip = v._solve_button_state()
+    enabled, _up_to_date, tip = v._solve_button_state()
     assert not enabled and "Sources & Sinks" in tip
     # Fixed: the badge and the hold go.
     ed = page.loads.editor

@@ -123,7 +123,7 @@ Gerber-imported board are:
   a SERIES directive bridging the two layers or a second source / sink
   on each layer.
 
-Press **Solve**. The first solve replaces the
+Press **Run**. The first solve replaces the
 blank stub solution with a real heatmap.
 
 ## 7.5 Saving the project

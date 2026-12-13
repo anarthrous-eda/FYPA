@@ -61,7 +61,7 @@ def _altium_import_auto_solve_status_tip(auto_solve: bool) -> str:
             "unchanged, otherwise extract + solve."
         )
     return (
-        f"{_ALTIUM_PICK}; load the design info, then press Solve "
+        f"{_ALTIUM_PICK}; load the design info, then press Run "
         "in the viewer to run the simulation."
     )
 
@@ -95,7 +95,7 @@ def _altium_import_worker_options(
             "dialog_title": "Loading project (clean)",
             "dialog_text": (
                 f"Loading design info for {prjpcb_name} (ignoring cache)…\n"
-                "Press Solve in the viewer when you're ready to run the "
+                "Press Run in the viewer when you're ready to run the "
                 "simulation."
             ),
         }
@@ -118,7 +118,7 @@ def _altium_import_worker_options(
         "dialog_title": "Loading project",
         "dialog_text": (
             f"Loading design info for {prjpcb_name}…\n"
-            "Press Solve in the viewer when you're ready to run the "
+            "Press Run in the viewer when you're ready to run the "
             "simulation."
         ),
     }
@@ -142,7 +142,7 @@ def _kicad_import_status_tip(auto_solve: bool, *, clean: bool = False) -> str:
         then = ("reuse the cached solution if the design is unchanged, "
                 "otherwise read + solve")
     else:
-        then = "load the design info, then press Solve to run the simulation"
+        then = "load the design info, then press Run to run the simulation"
     return f"{pick}; {then}. Fill all zones in KiCad and save first."
 
 
@@ -187,7 +187,7 @@ def _altium_import_clean_status_tip(auto_solve: bool) -> str:
     return (
         f"{_ALTIUM_PICK}; ignore any cached design info or solution and "
         "the setup saved beside the board (kept as a .bak), and "
-        "re-extract from scratch (press Solve when ready)."
+        "re-extract from scratch (press Run when ready)."
     )
 
 

@@ -1,10 +1,12 @@
-"""The window's one Solve button, on the tab row.
+"""The window's one Run button (it solves), on the tab row.
 
 * it is pinned at the right-hand end of the tab strip, outside the part
   that scrolls, and survives the strip being rebuilt;
-* it is always there and always called Solve: enabled when there is
-  something to solve, greyed with a tooltip that says why when there is not;
-* the button, File > Solve and F5 all go through one handler.
+* it is always there and always called Run, as FYTA's: on when there
+  is something to solve; grey while the result is up to date, when a
+  Ctrl+click still solves again (and File > Run / F5 are off); off, with
+  a tooltip that says why, when there is nothing it can solve;
+* the button, File > Run and F5 all go through one handler.
 """
 from __future__ import annotations
 
@@ -17,7 +19,9 @@ pytest.importorskip("PySide6")
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtGui import QIcon  # noqa: E402
+from PySide6.QtCore import QPoint, Qt  # noqa: E402
+from PySide6.QtGui import QAction  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
     QLabel,
@@ -109,19 +113,17 @@ def viewer(qapp):
     v._has_design_to_solve = lambda: v.state.design
     v._resolve_button_enabled = lambda: v.state.enabled
     v._has_solveable_directives = lambda: v.state.solveable
+    v._act_solve = QAction("Solve", v)
     v._build_solve_button()
     return v
 
 
 def test_it_is_a_labelled_button_with_the_play_icon(viewer):
-    from fypa.viewer.assets import _solve_icon
+    from fypa.viewer.solve_button import SolveButton
     btn = viewer._solve_btn
-    assert btn.text() == "Solve" and not btn.icon().isNull()
-    icon = _solve_icon("#2ca92c", "#202020", "#909090")
-    size = icon.availableSizes()[0]
-    on = icon.pixmap(size, QIcon.Normal).toImage()
-    off = icon.pixmap(size, QIcon.Disabled).toImage()
-    assert on != off                             # greyed when disabled
+    assert isinstance(btn, SolveButton)
+    assert btn.text() == "Run" and not btn.icon().isNull()
+    assert btn.styleSheet() == ""                # the app's own button look
 
 
 def test_it_is_half_as_wide_again_as_its_label_needs(viewer):
@@ -136,7 +138,7 @@ def test_it_is_half_as_wide_again_as_its_label_needs(viewer):
 def test_with_changes_to_solve_it_is_on_and_names_the_shortcut(viewer):
     viewer._refresh_solve_button()
     btn = viewer._solve_btn
-    assert btn.isEnabled() and btn.text() == "Solve"
+    assert btn.isEnabled() and btn.text() == "Run"
     assert btn.toolTip() == ("Run the solver again with the current setup "
                              "and settings (F5)")
 
@@ -153,15 +155,53 @@ def test_up_to_date_it_is_greyed_and_says_why(viewer):
     viewer.state.enabled = False
     viewer._refresh_solve_button()
     btn = viewer._solve_btn
-    assert not btn.isEnabled() and btn.text() == "Solve"   # same name
-    assert btn.toolTip().startswith("The result is up to date.")
-    assert "F5" not in btn.toolTip()
+    # Grey, but on, so a Ctrl+click reaches it; File > Solve and F5 are off.
+    assert btn.isEnabled() and btn.up_to_date and btn.text() == "Run"
+    assert btn.toolTip().startswith("The result is up to date:")
+    assert "Ctrl+click" in btn.toolTip() and "F5" not in btn.toolTip()
+    assert not viewer._act_solve.isEnabled()
+    viewer.state.enabled = True                  # a change: green again
+    viewer._refresh_solve_button()
+    assert not btn.up_to_date and viewer._act_solve.isEnabled()
+
+
+def _wire(viewer):
+    calls = []
+    viewer.tabs = SimpleNamespace(currentIndex=lambda: 0)
+    viewer._on_resolve_clicked = lambda force=False: calls.append(force)
+    viewer._solve_btn.resize(viewer._solve_btn.sizeHint())
+    return calls
+
+
+def test_up_to_date_a_plain_click_does_nothing(viewer):
+    calls = _wire(viewer)
+    viewer.state.enabled = False
+    viewer._refresh_solve_button()
+    btn = viewer._solve_btn
+    QTest.mouseClick(btn, Qt.LeftButton, Qt.NoModifier, QPoint(5, 5))
+    assert calls == []
+
+
+def test_up_to_date_a_ctrl_click_solves_again_anyway(viewer):
+    calls = _wire(viewer)
+    viewer.state.enabled = False
+    viewer._refresh_solve_button()
+    btn = viewer._solve_btn
+    QTest.mouseClick(btn, Qt.LeftButton, Qt.ControlModifier, QPoint(5, 5))
+    assert calls == [True]
+
+
+def test_with_changes_a_plain_click_solves(viewer):
+    calls = _wire(viewer)
+    viewer._refresh_solve_button()
+    QTest.mouseClick(viewer._solve_btn, Qt.LeftButton, Qt.NoModifier, QPoint(5, 5))
+    assert calls == [False]
 
 
 def test_with_no_closed_rail_it_says_what_is_missing(viewer):
     viewer.state.enabled = viewer.state.solveable = False
     viewer._refresh_solve_button()
-    assert not viewer._solve_btn.isEnabled()
+    assert not viewer._solve_btn.isEnabled() and not viewer._solve_btn.up_to_date
     assert viewer._solve_btn.toolTip() == av.PdnViewer._NOTHING_TO_SOLVE_TIP
 
 

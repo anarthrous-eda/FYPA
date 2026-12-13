@@ -995,7 +995,7 @@ class _UiBuildMixin:
                 strip.set_tab_state(
                     index, "stale",
                     "Results shown are from the last solve. The setup has "
-                    "changed since - press Solve to bring them up to date.")
+                    "changed since - press Run to bring them up to date.")
             else:
                 strip.set_tab_state(index, "")
 
@@ -1037,7 +1037,7 @@ class _UiBuildMixin:
                 strip.set_tab_state(
                     index, "stale",
                     "From the last solve. The setup has changed since - "
-                    "press Solve to bring this up to date.")
+                    "press Run to bring this up to date.")
             else:
                 strip.set_tab_state(index, "")
 

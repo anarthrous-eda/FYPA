@@ -172,7 +172,7 @@ class PdnViewer(
         # _display_dirty: cosmetic edits not yet written to the .fypa that do
         #                 NOT invalidate the solve (overlay colours). Kept
         #                 separate so a display-only colour pick can't light
-        #                 up the Solve button (see _on_overlay_color).
+        #                 up the Run button (see _on_overlay_color).
         # _settings_dirty: Settings-tab fields differ from the values
         #                  the current solve was run against.
         # _initial_solve_stale: viewer loaded with edits not yet
@@ -187,7 +187,7 @@ class PdnViewer(
         self._initial_solve_stale: bool = False
         self._solve_stale: bool = False
         # True while the viewer holds a stub and the user has not run the
-        # FEM yet - drives the Solve button's tooltip and the stale flag.
+        # FEM yet - drives the Run button's tooltip and the stale flag.
         self._awaiting_first_solve: bool = False
         self._has_adaptive_smps: bool = _viewer_has_adaptive_smps(
             getattr(self, "metadata", None),
@@ -846,7 +846,7 @@ class PdnViewer(
 
             # A returned stub (load-only import, or a project still missing
             # SOURCE/REGULATOR directives) hasn't been through the FEM yet -
-            # keep the Solve button lit rather than clearing it. Derive the
+            # keep the Run button lit rather than clearing it. Derive the
             # state from the solution so every caller stays consistent instead
             # of each one having to remember _mark_awaiting_first_solve().
             was_awaiting = self._awaiting_first_solve

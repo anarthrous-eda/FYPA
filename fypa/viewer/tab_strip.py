@@ -15,7 +15,7 @@ out as a pipeline, left to right::
 * a results tab is dimmed while it has nothing to show and italic while its
   numbers pre-date a setup change; one whose analysis runs on demand carries
   a pending icon (a ring with three dots) until it has run;
-* the window's Solve button is pinned at the right-hand end, on every tab.
+* the window's Run button is pinned at the right-hand end, on every tab.
 
 The pages still live in a ``QTabWidget`` (:class:`GroupedTabWidget`, whose own
 bar is hidden), so every ``tabs.setCurrentIndex`` / ``tabs.setTabText`` call
@@ -246,7 +246,7 @@ class TabStrip(QWidget):
         outer.addWidget(self._scroll, 1)
         outer.addWidget(self._right, 0, Qt.AlignBottom)
         # A widget pinned at the right-hand end, outside the scrolling tabs
-        # (the window's Solve button): see set_corner_widget.
+        # (the window's Run button): see set_corner_widget.
         self._corner: QWidget | None = None
         self._corner_box = QHBoxLayout()
         self._corner_box.setContentsMargins(0, 0, 0, 0)

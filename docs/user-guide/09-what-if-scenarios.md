@@ -229,7 +229,7 @@ return (N) pin.
 A What-If run against an older base is marked **out of date**. That happens
 when the design, the directives or the base properties have changed
 since it ran. Press **Run again** to compare it against the current base.
-If the design has editor changes that aren't solved yet, Solve first so
+If the design has editor changes that aren't solved yet, press Run first so
 that the base and the What-If come from the same design.
 
 ## 9.7 Saving

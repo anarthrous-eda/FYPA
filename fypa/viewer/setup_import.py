@@ -100,7 +100,7 @@ def import_setup_from_design(window, path: str | Path | None = None) -> None:
             f"{'entry' if len(accepted) == 1 else 'entries'} from "
             f"<b>{name}</b>. These were left out:",
             [f"{describe(h.directive)} - {h.reason}" for h in left_out],
-            "Press Solve to include the imported entries.")
+            "Press Run to include the imported entries.")
 
 
 __all__ = ["import_setup_from_design"]

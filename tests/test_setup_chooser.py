@@ -193,7 +193,7 @@ def test_panel_solve_state_and_no_action(qapp):
     got = []
     p = EmptyStatePanel(got.append)
     p.set_state("Not solved yet", "Run a solve.", "solve")
-    assert p.button.text() == "Solve" and p._links.isHidden()
+    assert p.button.text() == "Run" and p._links.isHidden()
     p.button.click()
     assert got == ["solve"]
     p.set_state("", "Needs component data.", None)
@@ -232,8 +232,9 @@ def test_topology_panel_covers_the_view_greys_solve_keeps_whatif(qapp):
             self._topology_view.set_empty_panel(EmptyStatePanel())
             self._topology_whatif_btn = QPushButton("What-If")
             self._topology_whatif_btn.setToolTip("what-if tip")
-            # The window's one Solve button (on the tab row).
-            self._solve_btn = QPushButton("Solve")
+            # The window's one Run button (on the tab row).
+            from fypa.viewer.solve_button import SolveButton
+            self._solve_btn = SolveButton()
             self.solveable = False
 
         def _resolve_button_enabled(self):
