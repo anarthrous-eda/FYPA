@@ -1116,19 +1116,25 @@ def _drop_seeds_on_vertices(
     seeds: np.ndarray,
     ring_vertices: np.ndarray,
 ) -> np.ndarray:
-    """Remove seed points that sit exactly on a ring vertex or repeat an
-    earlier seed. Triangle discards such an input vertex as a duplicate
-    anyway (see :func:`_weld_shared_ring_vertices`), and the mesh still has
-    a node at that location, so dropping it here changes no mesh. Seeds
-    merely *near* a vertex are kept: they are distinct Triangle inputs and
-    the mesh around them is unchanged by this guard."""
+    """Remove seed points that sit on a ring vertex or repeat an earlier
+    seed, to within ``_MESH_VERTEX_SIMPLIFY_TOL_MM`` (the tolerance the ring
+    vertices are welded at). The mesh still has a node at that location, so
+    dropping the copy changes no mesh. Seeds further apart than the
+    tolerance are kept: they are distinct Triangle inputs.
+
+    The tolerance matters: the same pad or via centre computed two ways
+    (e.g. a pad rotated about its footprint) can land ~1e-14 mm from itself.
+    Triangle keeps such a pair as two vertices, and its quality refinement
+    then chases the sub-picometre edge until it runs out of memory - a hard
+    abort of the mesh worker, seen on a KiCad import."""
     if seeds.shape[0] == 0:
         return seeds
+    tol = _MESH_VERTEX_SIMPLIFY_TOL_MM
     keep = np.ones(seeds.shape[0], dtype=bool)
     if ring_vertices.shape[0] > 0:
         d, _ = scipy.spatial.cKDTree(ring_vertices).query(seeds)
-        keep &= d > 0.0
-    for a, b in scipy.spatial.cKDTree(seeds).query_pairs(0.0):
+        keep &= d > tol
+    for a, b in scipy.spatial.cKDTree(seeds).query_pairs(tol):
         keep[max(a, b)] = False
     return seeds[keep]
 
