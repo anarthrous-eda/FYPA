@@ -220,6 +220,7 @@ python FYPA.py solve       YourBoard.PrjPcb out.pkl   # solve + pickle
 python FYPA.py show        out.pkl                    # open viewer on a saved pickle
 python FYPA.py paraview    out.pkl out_dir\           # export to ParaView VTK (writes into a folder)
 python FYPA.py report      out.pkl report.pdf         # design report (.html or .pdf); --fail-on fail for CI
+python FYPA.py report      out.pkl --json             # only the numbers, as JSON on stdout
 python FYPA.py export-z    YourBoard.PrjPcb --rail +3V3  # rail impedance between its probes: Touchstone Z + port map
 python FYPA.py gerber-gui  path\to\gerber_folder      # import a board from Gerber + Excellon files
 ```

@@ -250,12 +250,16 @@ def _build_parser() -> argparse.ArgumentParser:
              "same as Reports > Generate Report…, without the capacitor / "
              "impedance analysis, which needs the viewer.")
     sp.add_argument("solution", type=Path)
-    sp.add_argument("output", type=Path,
-                    help="Report file; .html or .pdf picks the format.")
+    sp.add_argument("output", type=Path, nargs="?", default=None,
+                    help="Report file; .html or .pdf picks the format. Omit "
+                         "it with --json to print only the numbers.")
     sp.add_argument("--format", choices=("html", "pdf"), default=None,
                     help="Override the format the output suffix implies.")
     sp.add_argument("--json", action="store_true",
-                    help="Also write the numbers to <output>.json.")
+                    help="Also write the numbers to <output>.json. Without "
+                         "an output file, print them to stdout as JSON and "
+                         "write no report (no figures are drawn, so it is "
+                         "quicker).")
     sp.add_argument("--detail", choices=("failing", "all", "summary"),
                     default="failing",
                     help="failing (default): full detail for rails with "
@@ -2114,8 +2118,21 @@ def do_paraview(args: argparse.Namespace) -> int:
 
 
 def do_report(args: argparse.Namespace) -> int:
-    from fypa.report import ReportSettings, build_report, write_report
+    from fypa.report import (
+        ReportSettings,
+        build_report,
+        report_to_json,
+        write_report,
+    )
     from fypa.report.model import FAIL, WARN
+    json_only = args.output is None
+    if json_only and not args.json:
+        print("Give a report file to write, or --json to print the numbers.",
+              file=sys.stderr)
+        return 2
+    if json_only and args.format:
+        print("--format needs a report file to write.", file=sys.stderr)
+        return 2
     solution, metadata = _load_solution_pickle(args.solution, lean_ify=True)
     if metadata is None:
         print("This solution pickle carries no metadata (a very old run); "
@@ -2129,12 +2146,17 @@ def do_report(args: argparse.Namespace) -> int:
         solution, metadata, settings,
         decoupling_note="Capacitor and impedance analysis runs in the viewer "
                         "(Reports > Generate Report…), not from the command "
-                        "line.")
-    written = write_report(report, args.output, args.format,
-                           json_sidecar=args.json)
+                        "line.",
+        render_figures=not json_only, topology=not json_only)
     severity, headline, _why = report.verdict()
-    print(f"{headline}. Report written to "
-          + ", ".join(str(p) for p in written))
+    if json_only:
+        # Nothing else may go to stdout: the caller parses it.
+        print(report_to_json(report))
+    else:
+        written = write_report(report, args.output, args.format,
+                               json_sidecar=args.json)
+        print(f"{headline}. Report written to "
+              + ", ".join(str(p) for p in written))
     if args.fail_on == "fail" and severity == FAIL:
         return 1
     if args.fail_on == "warn" and severity in (FAIL, WARN):
