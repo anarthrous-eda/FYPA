@@ -205,6 +205,13 @@ class RawPad:
     # (KiCad's ``pinfunction``). Altium pin names come from the compiled
     # netlist instead, so this stays empty there.
     pin_name: str = ""
+    # An Altium custom pad's own copper outline on each copper layer that has
+    # one: ``(layer_id, outline, holes)``. Altium stores a custom pad as a
+    # small anchor pad (often 1 mil square) with its copper drawn as a region
+    # tied to it, so ``width_mm`` / ``height_mm`` say nothing about the pad.
+    # Empty for an ordinary pad.
+    custom_outlines: tuple[
+        tuple[int, tuple[Pt2D, ...], tuple[tuple[Pt2D, ...], ...]], ...] = ()
 
 
 def slot_hole_geometry(pad) -> tuple[str, float, float, float] | None:
@@ -1010,8 +1017,39 @@ def _extract_pads(pcb, ox_mm: float, oy_mm: float) -> tuple[RawPad, ...]:
             slot_rotation_deg=float(getattr(p, 'slot_rotation', 0.0) or 0.0),
             layer_variations=_pad_layer_variations(
                 p, shape, width_mm, height_mm, corner_pct),
+            custom_outlines=_pad_custom_outlines(p, ox_mm, oy_mm),
         ))
     return tuple(out)
+
+
+def _pad_custom_outlines(p, ox_mm: float, oy_mm: float
+                         ) -> tuple[tuple[int, tuple[Pt2D, ...],
+                                          tuple[tuple[Pt2D, ...], ...]], ...]:
+    """``((layer_id, outline, holes), ...)`` of a custom pad's region on each
+    copper layer (:attr:`RawPad.custom_outlines`), from the region altium_monkey
+    ties to the pad; ``()`` for an ordinary pad. A region that cannot be read
+    is skipped with a warning, and the pad then keeps its anchor's shape on
+    that layer."""
+    shape = getattr(p, "custom_shape", None)
+    if shape is None:
+        return ()
+    out: list[tuple[int, tuple[Pt2D, ...], tuple[tuple[Pt2D, ...], ...]]] = []
+    for item in (getattr(shape, "layer_shapes", None) or {}).values():
+        r = getattr(item, "region", None)
+        if r is None:
+            continue
+        try:
+            lid = getattr(item, "layer", None)
+            lid = int(lid if lid is not None else r.layer)
+            outline = tuple(_vertex_to_pt(v, ox_mm, oy_mm) for v in r.outline_vertices)
+            holes = _split_holes(r.hole_vertices, int(r.hole_count), ox_mm, oy_mm)
+        except Exception as e:  # noqa: BLE001 - one bad region must not stop a load
+            log.warning("Custom pad %r: its outline could not be read (%s); its anchor "
+                        "pad's shape is used.", getattr(p, "designator", "?"), e)
+            continue
+        if lid in _PAD_COPPER_LAYER_IDS and len(outline) >= 3:
+            out.append((lid, outline, holes))
+    return tuple(sorted(out, key=lambda t: t[0]))
 
 
 def _vertex_to_pt(v, ox_mm: float = 0.0, oy_mm: float = 0.0) -> Pt2D:

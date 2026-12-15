@@ -647,6 +647,36 @@ def _pad_layer_geom(p: RawPad, layer_id: int | None
     return p.shape, p.width_mm, p.height_mm, getattr(p, 'corner_radius_pct', 0)
 
 
+def _pad_custom_polygon(p: RawPad, layer_id: int | None
+                        ) -> shapely.geometry.base.BaseGeometry | None:
+    """A custom pad's own outline on *layer_id* (``None``: the pad's layer,
+    the top for a through-hole pad), or None when it has none there. Altium
+    keeps a custom pad as a small anchor pad (often 1 mil square) with its
+    copper as a region tied to it, so the anchor's size is not the pad's."""
+    outlines = getattr(p, "custom_outlines", ())
+    if not outlines:
+        return None
+    want = layer_id
+    if want is None:
+        want = 1 if p.layer_id == MULTI_LAYER_PAD_LAYER_ID else p.layer_id
+    for lid, outline, holes in outlines:
+        if lid != want:
+            continue
+        try:
+            poly = shapely.geometry.Polygon(
+                [(q.x, q.y) for q in outline],
+                [[(q.x, q.y) for q in ring] for ring in holes if len(ring) >= 3])
+            if not poly.is_valid:
+                poly = shapely.make_valid(poly)
+            poly = _keep_polygonal(poly)
+        except Exception as e:  # noqa: BLE001 - fall back to the anchor's shape
+            log.warning("Custom pad %r: outline on layer %d unusable (%s).",
+                        getattr(p, "designator", "?"), lid, e)
+            return None
+        return None if poly.is_empty or poly.area <= 0.0 else poly
+    return None
+
+
 def _pad_outer_shape(p: RawPad, layer_id: int | None = None
                      ) -> shapely.geometry.Polygon | None:
     """Return the pad's outer copper outline (no drill subtraction yet).
@@ -654,6 +684,9 @@ def _pad_outer_shape(p: RawPad, layer_id: int | None = None
     ``layer_id`` selects the copper layer so pads with a per-layer pad stack
     (different shape / size on different layers) render correctly; ``None``
     uses the top-level (top-layer) values."""
+    custom = _pad_custom_polygon(p, layer_id)
+    if custom is not None:
+        return custom
     cx, cy = p.center.x, p.center.y
     shape, w, h, corner_pct = _pad_layer_geom(p, layer_id)
     if shape == PAD_SHAPE_CIRCLE:
@@ -710,13 +743,11 @@ def _pad_outer_shape(p: RawPad, layer_id: int | None = None
         if p.rotation_deg:
             s = shapely.affinity.rotate(s, p.rotation_deg, origin=(cx, cy))
         return s
-    # PAD_SHAPE_CUSTOM (and any other unhandled code) has no primitive geometry
-    # on RawPad, so we can only approximate it by its w×h bounding rectangle.
-    # For a custom-shape pad (RF stub, thermal pad with cutouts) this overstates
-    # copper by bbox-minus-shape and can bridge to adjacent same-net features /
-    # understate resistance right where a directive pin lands. Name the pad so
-    # the approximation is traceable. (A faithful fix needs altium_monkey to
-    # expose the pad's constituent Regions6 children.)
+    # A custom pad whose region the reader did not find (its outline is used
+    # above when it did), and any other unhandled code, has no primitive
+    # geometry, so it can only be approximated by its w×h rectangle. That can
+    # be far from the real pad, so name the pad to keep the approximation
+    # traceable.
     designator = getattr(p, "designator", "") or "?"
     if shape == PAD_SHAPE_CUSTOM:
         log.warning(
