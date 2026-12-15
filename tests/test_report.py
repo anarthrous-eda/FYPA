@@ -322,6 +322,45 @@ def test_cli_report_fail_on(sandbox_solve, tmp_path):
                  "--fail-on", "fail"]) == 1
 
 
+def test_cli_report_json_to_stdout(sandbox_solve, tmp_path, capsys):
+    import pickle
+
+    from fypa.cli import main
+
+    solution, metadata = sandbox_solve
+    pkl = tmp_path / "s.pkl"
+    with open(pkl, "wb") as f:
+        pickle.dump({"solution": solution, "metadata": metadata}, f)
+
+    assert main(["report", str(pkl), str(tmp_path / "r.html"), "--json"]) == 0
+    sidecar = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+    before = set(tmp_path.iterdir())
+    capsys.readouterr()
+
+    # stdout is one JSON document, with the numbers the report's file has.
+    assert main(["report", str(pkl), "--json"]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    for doc in (printed, sidecar):
+        doc.pop("generated")
+        for rail in doc["rails"]:
+            rail.pop("captions")    # of the figures, which stdout leaves out
+    assert printed == sidecar
+    assert set(tmp_path.iterdir()) == before
+
+    # --fail-on still sets the exit status, and the JSON is still printed.
+    assert main(["report", str(pkl), "--json", "--fail-on", "fail"]) == 1
+    assert json.loads(capsys.readouterr().out)["verdict"]["severity"] == FAIL
+
+
+@pytest.mark.parametrize("extra", [[], ["--json", "--format", "pdf"]])
+def test_cli_report_without_a_file_needs_json_alone(extra, tmp_path, capsys):
+    from fypa.cli import main
+
+    assert main(["report", str(tmp_path / "s.pkl"), *extra]) == 2
+    out = capsys.readouterr()
+    assert out.out == "" and out.err
+
+
 # --- viewer adapter: capacitor / impedance rows → DecouplingResult -------------------
 
 def test_viewer_decoupling_maps_cap_rows_and_impedance():

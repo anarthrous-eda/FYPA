@@ -140,10 +140,21 @@ python FYPA.py report out.pkl report.pdf --revision B --author "A. Engineer"
 
 | Option | Effect |
 |--------|--------|
-| `--json` | Also write the numbers to `report.json` |
+| `--json` | Also write the numbers to `report.json`. With no report file, print them instead (below) |
 | `--detail failing\|all\|summary` | How much of each rail to print |
 | `--via-limit A`, `--margin-warn-pct`, `--drop-budget-pct`, `--j-limit` | The limits from 8.4 |
 | `--fail-on fail\|warn` | Exit with status 1 on a failure (or a warning) - for CI |
+
+For a script or an AI assistant, leave out the report file to get only the
+numbers, as JSON on stdout. No report is written and no figures are drawn:
+
+```sh
+python FYPA.py report out.pkl --json
+```
+
+The log goes to stderr, so stdout holds nothing but the JSON. It has each
+rail's loads, vias and findings, and the overall `verdict`: the same as
+`report.json`, apart from the figures' captions, which are empty.
 
 The command-line report leaves out the decoupling analysis, which needs the
 viewer's capacitor identification; use **Reports ▸ Generate Report…** for that.
