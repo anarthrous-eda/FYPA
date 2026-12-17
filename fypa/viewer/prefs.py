@@ -1496,6 +1496,16 @@ def _save_pref(key: str, value) -> None:
             "Could not persist preference %s (%s); ignoring.", key, e)
 
 
+# CUDA setup belongs to this machine. Never import an instruction to
+# download libraries from a project or a shared settings file.
+def load_cuda_enabled() -> bool:
+    return _load_bool_pref("perf/cuda_enabled", False)
+
+
+def save_cuda_enabled(enabled: bool) -> None:
+    _save_pref("perf/cuda_enabled", bool(enabled))
+
+
 # --- Run chooser + copper sensitivity ----------------------------------------
 
 # Ask which loads to solve (and rank copper for) each time Run is pressed.

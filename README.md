@@ -216,9 +216,11 @@ Choose **Solve quality** in the launcher's **Settings** tab or in
 Draft is approximate. Use it to explore changes, then recheck critical
 drops, losses and hotspots in Accurate. Report exports record the mode.
 
-Large DC systems can also use the optional
-[NVIDIA solver on Windows](docs/solve-cuda.md). It requires separate
-libraries. The CPU solver remains the default.
+On 64-bit Windows, open **Settings → Performance** in the launcher or
+board viewer and tick **Use NVIDIA CUDA (experimental)** to accelerate
+large DC solves. FYPA checks the GPU, downloads the NVIDIA libraries if
+needed (812 MiB) and runs a test solve. Allow 2 GiB of free space.
+The CPU remains the default. See [NVIDIA setup and limits](docs/solve-cuda.md).
 
 Or use the individual subcommands:
 

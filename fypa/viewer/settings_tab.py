@@ -577,6 +577,9 @@ class _SettingsTabMixin:
         self._settings_subprocess_check.toggled.connect(
             lambda checked: save_solve_in_subprocess(bool(checked)))
         exp_layout.addWidget(self._settings_subprocess_check)
+        from fypa.viewer.cuda_settings import CudaSettings
+        self._settings_cuda = CudaSettings(self._settings_subprocess_check)
+        perf_form.addRow(self._settings_cuda)
         exp_layout.addLayout(self._build_result_dir_row())
         outer.addWidget(exp_box)
 
@@ -953,6 +956,8 @@ class _SettingsTabMixin:
         # Solve and performance choices (they act from the next solve).
         _check("_adaptive_gain_check", prefs.load_adaptive_regulator_gain())
         _check("_settings_subprocess_check", prefs.load_solve_in_subprocess())
+        if hasattr(self, "_settings_cuda"):
+            self._settings_cuda.refresh()
         _check("_settings_run_ask_check", prefs.load_run_ask_loads())
         _check("_settings_sens_enabled_check", prefs.load_sensitivity_enabled())
         _check("_settings_sens_per_rail_check",

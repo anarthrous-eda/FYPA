@@ -159,7 +159,8 @@ def _build_parser() -> argparse.ArgumentParser:
             "--backend", choices=("cpu", "cuda"), type=str.lower,
             help="Select the linear solver for this session. CUDA is experimental, "
                  "requires the optional NVIDIA runtime on Windows and falls back "
-                 "to the CPU. Defaults to CPU unless FYPA_CUDSS=1.",
+                 "to the CPU. Overrides FYPA_CUDSS and the GUI preference. "
+                 "Enable CUDA in Settings > Performance to install the libraries.",
         )
         sp_.add_argument(
             "--quality", choices=tuple(QUALITY_NOTES), type=str.lower,

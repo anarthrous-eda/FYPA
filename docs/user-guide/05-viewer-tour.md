@@ -674,8 +674,7 @@ bottom of the window.
 
 ## 5.9 The Settings and Help tabs
 
-- **Settings** - application preferences only, which never change a
-  solve result: *Appearance* (theme, high-quality zoom), *Display
+- **Settings** includes *Appearance* (theme, high-quality zoom), *Display
   options* (via current warning level, colour-scale clip percentile,
   *Markers always on top* - on by default, so markers (source, sink,
   series part, via, PTH) paint over every layer; turned off, the part of
@@ -688,6 +687,10 @@ bottom of the window.
   circle and cross, off by default and remembered),
   *General options*, *Performance* and *Experimental*. They persist
   across launches. The design's base properties are on the Properties tab.
+  On 64-bit Windows, select **Performance → Use NVIDIA CUDA (experimental)**
+  for large DC solves. FYPA checks the GPU, downloads the libraries if
+  needed (812 MiB) and tests them. Leave 2 GiB free. Untick the box to
+  go back to the CPU. See [CUDA setup](../solve-cuda.md) for details.
 - **Help** - built-in cheatsheet of hotkeys and gestures.
 
 ## 5.10 The Board tab

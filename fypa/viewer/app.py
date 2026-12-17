@@ -11,6 +11,7 @@ from fypa.viewer.assets import (
     _set_window_aumid,
     _set_windows_app_user_model_id,
 )
+from fypa.viewer.cuda_settings import cuda_session
 from fypa.viewer.launcher import LauncherWindow
 from fypa.viewer.prefs import _apply_performance_prefs
 from fypa.viewer.project_open import _schedule_cli_altium_import
@@ -60,6 +61,7 @@ def main(solution, warnings_list=None, metadata=None,
     # Apply persisted Performance prefs (fuse backend, mesh workers, solver
     # timeout) to os.environ + pdnsolver before any solve can run.
     _apply_performance_prefs()
+    cuda_session()  # Choose the solve cache before scheduling any import.
     # Application-wide icon (covers Qt's WM_SETICON path).
     icon = _load_app_icon()
     if icon is not None:

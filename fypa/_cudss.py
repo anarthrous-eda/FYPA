@@ -77,23 +77,9 @@ def _request_guard():
 
 
 def _root() -> Path:
-    configured = os.getenv("FYPA_CUDSS_ROOT")
-    if configured:
-        root = Path(configured)
-        if not root.is_absolute():
-            raise ValueError("FYPA_CUDSS_ROOT must be absolute")
-    else:
-        from importlib.metadata import distribution
-        root = Path(str(distribution("nvidia-cudss-cu12").locate_file("nvidia")))
-    for folder, dll in (
-        ("cu12", "cudss64_1.dll"), ("cu12", "cudss_mtlayer_vcomp14064_1.dll"),
-        ("cuda_nvrtc", "nvrtc64_120_0.dll"), ("cuda_nvrtc", "nvrtc-builtins64_129.dll"),
-        ("cuda_runtime", "cudart64_12.dll"), ("cublas", "cublas64_12.dll"),
-        ("cublas", "cublasLt64_12.dll"),
-    ):
-        if not (root / folder / "bin" / dll).is_file():
-            raise FileNotFoundError(f"Missing CUDA dependency {dll}")
-    return root.resolve()
+    from fypa.cuda_setup import library_root
+
+    return library_root()
 
 
 def _process_reason():

@@ -204,14 +204,42 @@ with the NVIDIA runtime enabled passed all 23 CUDA tests. A clean
 copy of the staged source without the optional native modules passed
 592 focused tests with four skips. Ruff and ty passed.
 
+## First-use NVIDIA setup
+
+**Settings → Performance → Use NVIDIA CUDA (experimental)** now sets up
+CUDA in the launcher and board viewer. CPU is still the default. The
+checkbox changes the next solve and leaves the mesh quality alone.
+See [CUDA setup and limits](solve-cuda.md) for prerequisites and recovery.
+
+A packaged Windows test app with a fresh profile completed the driver
+check, 812 MiB download, verification, installation and double-precision
+test in 41.5 s on the RTX 5080 machine. This includes network time and
+is a single observation. Switching off restored the previous subprocess
+preference. Switching on again reused the files, and restarting restored
+the choice without another download.
+
+A separate build from `packaging/FYPA.spec` included MKL and both native
+modules. On a clean PATH the Standard Sandbox check used PARDISO on CPU,
+cuDSS with the managed libraries and PARDISO again with the libraries
+absent. All three runs agreed on 13 rail and 12 load verdicts, including
+the existing P1V_ARC undervoltage. The largest CPU to GPU load voltage
+difference was 2.06 × 10⁻¹² V or less. The fallback matched the CPU
+load voltages exactly in this run.
+
+The full suite with the locked reader passed 3,965 tests with 19 skips.
+A separate NVIDIA-enabled run passed all 47 setup and CUDA tests,
+including the two hardware checks skipped by default. The remaining
+skips were headless OpenGL checks and three unavailable project probes.
+Ruff and ty passed. The GUI checks used isolated preferences and an
+offscreen Qt platform on one machine.
+
 ## What remains, in priority order
 
-1. **Verify the Windows build before distribution.** Rebuild the executable
-   and check MKL discovery, both native modules, missing CUDA libraries,
-   cancellation and cache invalidation on a clean PATH. Earlier executable
-   checks predate the last changes. Repeat the paired six-board solve
-   timings on the release candidate with the locked reader and check
-   the CPU fallback with the optional extensions disabled.
+1. **Verify the Windows build before distribution.** Exercise cancellation
+   and cache invalidation in the packaged app on a clean Windows machine.
+   Repeat the paired six-board solve timings on the release candidate
+   with the locked reader and check the CPU fallback with the optional
+   extensions disabled.
 2. **Resolve the current-density outlier before relaxing accuracy further.**
    Compare gradients based on voltage differences with the current
    formulation on degenerate triangles. Check mesh quality, integrated

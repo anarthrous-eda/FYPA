@@ -12,6 +12,45 @@ still has the same coarser mesh and reduced spatial accuracy. For a
 critical result, check the same design on the CPU at the same settings,
 then check convergence with finer elements.
 
+## Enable CUDA in FYPA
+
+1. In the launcher or an open board, go to **Settings → Performance**.
+2. Tick **Use NVIDIA CUDA (experimental)**. Leave the progress window open
+   while FYPA checks the GPU, installs any missing libraries and runs a
+   small double-precision solve. You can cancel at any time.
+3. When the GPU name appears, run your design as usual. The choice applies
+   to the next solve and survives a restart. **Properties** shows which
+   solver actually ran. Enabling CUDA leaves displayed results alone.
+
+**First use** requires 64-bit Windows and a compatible NVIDIA GPU.
+FYPA checks the driver and the Microsoft Visual C++ x64 runtime before
+downloading anything. If either needs attention, follow the link in
+Settings to [NVIDIA drivers](https://www.nvidia.com/en-us/drivers/) or
+[Microsoft Visual C++ downloads](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
+and try again. FYPA leaves system drivers and runtimes under your control.
+The packaged app needs no Python, pip or CUDA Toolkit installation.
+
+**Download and storage.** If no suitable libraries are present, FYPA
+downloads four pinned Windows packages from PyPI (812 MiB total via
+`files.pythonhosted.org`). Allow 2 GiB free on the Windows profile drive.
+FYPA verifies each package's size and SHA-256 digest, extracts only the
+required libraries and licence notices, and tests the result before
+saving the setting. The files use about 1.1 GiB under
+`%LOCALAPPDATA%\FYPA\cuda`. There is no download on launch, on opening
+a project or on importing shared settings.
+
+**To switch back**, untick the box. The files stay available for offline
+reuse. **Test GPU** verifies the managed files and runs a real GPU solve
+without downloading. If that test fails, FYPA switches back to CPU.
+Enable again to repair missing or damaged managed files. Cancelled or
+unsuccessful first-time setup leaves the CPU selected.
+
+CUDA temporarily pauses **Run solve in a subprocess** because the GPU
+solver starts its own worker. Turning CUDA off restores that choice.
+An explicit `FYPA_SOLVE_SUBPROCESS=1` forces the CPU. An explicit
+`--backend` or `FYPA_CUDSS` selection takes precedence over the saved
+GUI choice. Start FYPA normally to manage CUDA in Settings.
+
 ## Measured benefits and costs
 
 These measurements are from one Windows x64 desktop with a Core Ultra 7
@@ -62,7 +101,7 @@ transpose checks, with a worst relative vector difference of
 9.87 × 10⁻¹². These are measurements on these boards, with no guarantee
 of an error bound on another circuit.
 
-## Try it in a source checkout
+## Optional manual setup for developers
 
 Use the existing working FYPA environment. This optional backend has been
 tested with the 64-bit Windows libraries in
@@ -97,8 +136,10 @@ uv run --no-sync python FYPA.py
 
 For one command, set `--backend cuda` or `--backend cpu` on `gui`,
 `solve` or `check`. This overrides `FYPA_CUDSS` for that session only.
-The libraries still need to be installed. With the library path set
-as above, this runs the same Standard check twice.
+The command line does not download packages or read the GUI preference.
+It can reuse the libraries installed by Settings without extra flags.
+An explicit `FYPA_CUDSS_ROOT` points to a manually managed directory and
+takes priority. To compare the same Standard check on both backends, run
 
 ```powershell
 $board = 'ExampleDesigns/Sandbox/Sandbox.PrjPcb'

@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import logging
+import os
 import threading
 import time
 import weakref
@@ -530,9 +531,10 @@ class _SolveWorker(QThread):
         # terminate() that could orphan the solver's module locks. Off by
         # default; the in-process path below is unchanged when disabled.
         from fypa.solve_subprocess import subprocess_solve_enabled
-        # Persisted in-app toggle OR the env-var override - either turns it on.
-        self._use_subprocess = (
-            load_solve_in_subprocess() or subprocess_solve_enabled()
+        # The CUDA worker cannot run in a nested process. Pause the GUI
+        # preference while CUDA is on, preserving a forced process override.
+        self._use_subprocess = subprocess_solve_enabled() or (
+            load_solve_in_subprocess() and os.getenv("FYPA_CUDSS") != "1"
         )
         # The child Process handle while a subprocess solve is in flight, so the
         # GUI abort path can kill it directly. None otherwise.
@@ -1600,7 +1602,6 @@ class _SolveWorker(QThread):
         _mesh_log = logging.getLogger("pdnsolver.mesh")
         _solver_log.addHandler(_substage_handler)
         _mesh_log.addHandler(_substage_handler)
-        import os
         from concurrent.futures import CancelledError
 
         gpu_context = contextlib.nullcontext()
