@@ -614,18 +614,18 @@ class _AttachedPdnMixin:
             return None
         from fypa.viewer import run_chooser as RC
         try:
-            loads = RC.run_loads(self)
+            setup = RC.power_setup(self)
         except Exception:  # noqa: BLE001 - never block Run on the list
             logging.getLogger(__name__).debug(
                 "Run chooser: no load list", exc_info=True)
-            loads = []
-        if not loads:
+            setup = RC.PowerSetup()
+        if not setup.loads:
             return None
         design = str((self.metadata or {}).get("prjpcb_path") or "")
         prev = getattr(self, "_run_choice", None)
         if prev is None or prev.design != design:
             prev = RC.RunChoice(design)
-        answer = RC.ask_run_choice(self, loads, prev,
+        answer = RC.ask_run_choice(self, setup, prev,
                                    prefs.load_sensitivity_enabled())
         if answer is None:
             return False

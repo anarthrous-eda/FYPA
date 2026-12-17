@@ -30,12 +30,19 @@ def qapp():
 
 class _Viewer:
     _UNSOLVED_RAIL_TIP = _LayerPanelMixin._UNSOLVED_RAIL_TIP
+    _LEFT_OUT_RAIL_TIP = _LayerPanelMixin._LEFT_OUT_RAIL_TIP
     _rails_unsolved = _LayerPanelMixin._rails_unsolved
+    _rails_left_out = _LayerPanelMixin._rails_left_out
+    _rail_display_members = _LayerPanelMixin._rail_display_members
     _sync_rail_eyes_enabled = _LayerPanelMixin._sync_rail_eyes_enabled
     _visible_rails = _LayerPanelMixin._visible_rails
 
-    def __init__(self, *, stub: bool) -> None:
+    def __init__(self, *, stub: bool, solved_nets=None) -> None:
         self.solution = SimpleNamespace(solver_info={"stub": stub})
+        self.metadata = ({} if solved_nets is None
+                         else {"solved_nets": list(solved_nets)})
+        self._rails = ["+VDD", "GND"]
+        self._rail_to_members = {"+VDD": ["+VDD"], "GND": ["GND"]}
         self.rail = EyeButton(visible=True)
         self.sub = EyeButton(visible=True)
         self._all_rails_eye = EyeButton(visible=True)
@@ -62,3 +69,35 @@ def test_after_a_solve_the_eyes_work_again(qapp):
     # Back to the eye's own show / hide tooltip.
     assert v.rail.toolTip() != v._UNSOLVED_RAIL_TIP
     assert v._visible_rails() == ["+VDD", "GND"]
+
+
+# --- A rail the run didn't solve (the Run chooser left its loads out) ----------
+
+def test_a_rail_left_out_of_the_run_cannot_be_shown(qapp):
+    v = _Viewer(stub=False, solved_nets=["GND"])
+    v._sync_rail_eyes_enabled()
+    assert not v.rail.isEnabled() and not v.rail.isVisibleState()
+    assert v.rail.toolTip() == v._LEFT_OUT_RAIL_TIP
+    assert v.sub.isEnabled()                     # GND was solved
+    assert v._all_rails_eye.isEnabled()
+    assert v._visible_rails() == ["GND"]
+
+
+def test_an_open_eye_on_a_left_out_rail_still_draws_nothing(qapp):
+    v = _Viewer(stub=False, solved_nets=["GND"])
+    v.rail.setVisibleState(True, emit=False)     # e.g. Global Focus, Go
+    assert v._visible_rails() == ["GND"]
+
+
+def test_the_rail_comes_back_when_a_run_solves_it(qapp):
+    v = _Viewer(stub=False, solved_nets=["GND"])
+    v._sync_rail_eyes_enabled()
+    v.metadata = {"solved_nets": ["GND", "+VDD"]}
+    v._sync_rail_eyes_enabled()
+    assert v.rail.isEnabled()
+    assert v.rail.toolTip() != v._LEFT_OUT_RAIL_TIP
+
+
+def test_a_result_from_before_solved_nets_greys_nothing(qapp):
+    v = _Viewer(stub=False)                      # no solved_nets recorded
+    assert v._rails_left_out() == set()

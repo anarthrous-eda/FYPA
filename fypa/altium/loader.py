@@ -1069,12 +1069,20 @@ def directive_label(d) -> str:
 
 def _sink_rail_name(d, nets) -> str:
     """The rail a SINK's copper-sensitivity field is shared on, per rail:
-    the net its + terminal's pins are on (the first, if several)."""
-    for pin in getattr(getattr(d, "p", None), "pins", ()) or ():
-        idx = getattr(pin, "net_index", NO_NET)
-        if idx != NO_NET and 0 <= idx < len(nets):
-            return str(nets[idx].name)
-    return "?"
+    the net its + terminal's pins are on (the first, if several) - or its -
+    terminal's, when the + side is ground (a load on a negative rail)."""
+    from fypa.topology.net_aliases import is_gnd_alias
+
+    def first(term) -> str | None:
+        for pin in getattr(term, "pins", ()) or ():
+            idx = getattr(pin, "net_index", NO_NET)
+            if idx != NO_NET and 0 <= idx < len(nets):
+                return str(nets[idx].name)
+        return None
+    p = first(getattr(d, "p", None))
+    if p and is_gnd_alias(p):
+        return first(getattr(d, "n", None)) or p
+    return p or "?"
 
 
 def _directive_to_network(
@@ -3326,6 +3334,12 @@ def build_solve_metadata(
 
     active_nets = sorted({_net_name(i) for i in _collect_active_nets(
         loaded.annotations.directives, proj)})
+    # The nets this run actually solved: those a directive left in the FEM
+    # touches. A rail with none of them (left out in the Run chooser, or
+    # open-loop) has nothing to show - the Rails control greys its eye.
+    solved_nets = sorted({_net_name(i) for i in _collect_active_nets(
+        [d for d in loaded.annotations.directives
+         if not getattr(d, "solve_excluded", False)], proj)})
 
     # Per-via segment records (one entry per inserted coupling Resistor),
     # returned alongside the Problem from build_problem so we can ship the
@@ -3914,6 +3928,7 @@ def build_solve_metadata(
             },
         ),
         "active_nets": active_nets,
+        "solved_nets": solved_nets,
         "vias": vias,
         "pths": pths,
         "npth": npth,
