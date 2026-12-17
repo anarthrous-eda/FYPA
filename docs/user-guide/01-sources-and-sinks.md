@@ -339,12 +339,21 @@ as an error instead of quietly moving the terminal onto that net.
 Indexed channels use `PDNn_P_DES` / `PDNn_N_DES`. Without `*_DES`,
 behaviour is unchanged (host pads only).
 
-`*_DES` cannot be used on a **multi-channel** part (one schematic
-component Altium places several times). A designator list has no
-per-channel form, so every placement would resolve the same return pads
-and each channel would drive the identical node; this is refused with an
-error rather than silently multiplying the injected current. Annotate
-each channel's connector on its own component instead.
+On a **multi-channel** part (one schematic component Altium places
+several times, e.g. on a repeated sheet), each placement uses its own
+copy of every listed part:
+
+1. **By net** - the copy with a pad on a net this terminal reaches on the
+   placement itself. A channel-local net (a DAC output, a per-channel
+   rail) singles it out.
+2. **By sheet** - otherwise, the copy whose sheet path shares the most
+   with the placement's (`SL8M3/VDAC1B` pairs with the `J3` on `SL8M3`).
+
+If neither tells the copies apart, the directive is refused with an
+error naming them. If a listed part is placed only **once**, every
+placement shares its pads and their currents add there. That's correct
+when every channel really does return through that one part, and FYPA
+warns so you can check.
 
 ### Remote sense (`PDN_SENSE_DES`)
 
@@ -435,27 +444,37 @@ templates for the indexed channels.
 ### A part that both sources and sinks (mixed roles)
 
 `PDN_ROLE` is the part-wide **default**, but any channel can override it
-with `PDN<n>_ROLE`. That is how one physical component can be **both a
-source and a sink** - for example a DAC whose supply pins sink current
-while its outputs source current:
+with `PDN<n>_ROLE`. That is how one physical component can draw from
+its own supplies **and** drive outputs - for example a DAC whose AVDD /
+DVDD pins sink current, and whose two outputs pass a load's current from
+its PVDD pin out to a connector (`DRIVER`, see
+[Section 4](04-regulators.md#dac-and-driver-outputs-driver)):
 
-| Name        | Value      | Name         | Value      |
-|-------------|------------|--------------|------------|
-| `PDN_ROLE`  | `SINK`     |              |            |
-| `PDN_I`     | `80mA`     | `PDN_P_NET`  | `AVDD`     |
-|             |            | `PDN_N_NET`  | `GND`      |
-| `PDN1_I`    | `20mA`     | `PDN1_P_NET` | `DVDD`     |
-|             |            | `PDN1_N_NET` | `GND`      |
-| `PDN2_ROLE` | `SOURCE`   | `PDN2_V`     | `2.5`      |
-|             |            | `PDN2_P_NET` | `DAC_OUT0` |
-|             |            | `PDN2_N_NET` | `GND`      |
-| `PDN3_ROLE` | `SOURCE`   | `PDN3_V`     | `1.8`      |
-|             |            | `PDN3_P_NET` | `DAC_OUT1` |
-|             |            | `PDN3_N_NET` | `GND`      |
+| Name        | Value      | Name              | Value      |
+|-------------|------------|-------------------|------------|
+| `PDN_ROLE`  | `SINK`     |                   |            |
+| `PDN_I`     | `80mA`     | `PDN_P_NET`       | `AVDD`     |
+|             |            | `PDN_N_NET`       | `GND`      |
+| `PDN1_I`    | `20mA`     | `PDN1_P_NET`      | `DVDD`     |
+|             |            | `PDN1_N_NET`      | `GND`      |
+| `PDN2_ROLE` | `DRIVER`   | `PDN2_I`          | `50mA`     |
+|             |            | `PDN2_IN_P_NET`   | `PVDD`     |
+|             |            | `PDN2_IN_N_NET`   | `GND`      |
+|             |            | `PDN2_OUT_P_NET`  | `DAC_OUT0` |
+|             |            | `PDN2_OUT_N_NET`  | `GND`      |
+|             |            | `PDN2_LOAD_DES`   | `J4`       |
+| `PDN3_ROLE` | `DRIVER`   | `PDN3_I`          | `20mA`     |
+|             |            | `PDN3_IN_P_NET`   | `PVDD`     |
+|             |            | `PDN3_IN_N_NET`   | `GND`      |
+|             |            | `PDN3_OUT_P_NET`  | `DAC_OUT1` |
+|             |            | `PDN3_OUT_N_NET`  | `GND`      |
+|             |            | `PDN3_LOAD_DES`   | `J4`       |
 
 Channels 0-1 inherit the default `SINK` role (the AVDD/DVDD supplies);
-channels 2-3 override to `SOURCE` (the two outputs). Only the channels
-that differ from the default carry a `PDN<n>_ROLE` - a plain two-sink part
+channels 2-3 override to `DRIVER` (the two outputs). The DRIVER channels
+don't inherit the SINK template, because a template belongs to the
+part-wide role, so they spell out their own nets. Only the channels that
+differ from the default carry a `PDN<n>_ROLE` - a plain two-sink part
 needs no role overrides at all.
 
 When every active channel has its own role, you may omit `PDN_ROLE`
@@ -482,9 +501,12 @@ A few things to keep in mind:
 - If the part is really an input→output **converter** (its output current
   is drawn from an input rail via a gain), model it as a single
   `REGULATOR` instead - see [Section 4](04-regulators.md).
-- A `SOURCE` fixes voltage, not current. To impose a known output current,
-  set it on the **load** sink at the far end of the output net; the DAC
-  output then supplies exactly that current through the output copper.
+- Don't model a DAC or driver output as a `SOURCE`. A SOURCE is an ideal
+  supply: it puts the load's current on the output copper, but the DAC's
+  own supply rail never sees it. `DRIVER` draws the same current from
+  the supply pin.
+- A rail with a SINK but no SOURCE isn't solved. When such a rail runs
+  into an annotated IC, the warning names it as the likely driver.
 
 ## 1.5 Pre-import checks
 

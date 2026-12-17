@@ -4512,8 +4512,51 @@ def _rail_display_name(net_names: set[str]) -> str:
     return ordered[0] if ordered else "(rail)"
 
 
+def _likely_rail_drivers(
+    directives: list, extracted, rail_nets: set[int],
+) -> list[str]:
+    """Parts that may be driving an unsupplied rail: a hint, never a guess
+    the solve acts on.
+
+    A rail with a load and no source is often a driven output - a DAC or
+    driver whose output pin feeds a connector load. Candidates are parts with
+    a pad on the rail that carry a directive on some *other* rail (an
+    annotated IC); failing those, ICs (``U`` designators) with a pad on it.
+    The parts hosting the rail's own sinks are left out.
+    """
+    comps = getattr(extracted, "pcb_components", None)
+    pads = getattr(extracted, "pads", None)
+    if not comps or not pads or not rail_nets:
+        return []
+    on_rail: set[str] = set()
+    for pad in pads:
+        if pad.net_index in rail_nets and 0 <= pad.component_index < len(comps):
+            on_rail.add(comps[pad.component_index].designator)
+    if not on_rail:
+        return []
+
+    def _nets(d) -> set[int]:
+        out: set[int] = set()
+        for term in (getattr(d, "p", None), getattr(d, "n", None),
+                     getattr(d, "out_p", None), getattr(d, "in_p", None)):
+            if term is not None:
+                out |= {p.net_index for p in term.pins}
+        return out
+
+    load_hosts = {d.designator for d in directives
+                  if isinstance(d, SinkSpec) and _nets(d) & rail_nets}
+    annotated = {d.designator for d in directives} - load_hosts
+    picks = sorted(on_rail & annotated)
+    if not picks:
+        picks = sorted(
+            des for des in on_rail - load_hosts
+            if des[:1].upper() == "U" and des[1:2].isdigit()
+        )
+    return picks
+
+
 def _analyze_open_loop_rails(
-    directives: list, nets: list,
+    directives: list, nets: list, extracted=None,
 ) -> tuple[set[int], list[str]]:
     """Pure open-loop analysis - no mutation.
 
@@ -4604,6 +4647,19 @@ def _analyze_open_loop_rails(
                    f"on this rail to solve it. The sink marker is kept on the "
                    f"design.")
             key = ("sink", rail)
+            if key not in seen and extracted is not None:
+                members: set[int] = set()
+                for root in rails.of(it.inp):
+                    members |= set(OL.rail_members(rails, items, root))
+                drivers = _likely_rail_drivers(
+                    directives, extracted, members or set(it.inp))
+                if drivers:
+                    shown = ", ".join(drivers[:3]) + (
+                        ", ..." if len(drivers) > 3 else "")
+                    msg += (f" If {shown} drives this rail (a DAC or driver "
+                            f"output feeding the load), model that output as "
+                            f"PDN<n>_ROLE=DRIVER, which passes the load's "
+                            f"current through from its supply pin.")
         if key not in seen:
             seen.add(key)
             warnings.append(msg)
@@ -5234,7 +5290,9 @@ def _flag_open_loop_rails(loaded: LoadedProject) -> list[str]:
     if not hasattr(loaded.annotations, "open_loop_rails"):
         loaded.annotations.open_loop_rails = []
 
-    excluded_idx, warnings = _analyze_open_loop_rails(directives, nets)
+    excluded_idx, warnings = _analyze_open_loop_rails(
+        directives, nets, extracted=loaded.extracted,
+    )
 
     # Reconcile (don't accumulate). The GUI hands the worker its in-memory
     # LoadedProject back for every Solve, so this can run repeatedly on the
@@ -6082,7 +6140,9 @@ def _count_user_net_references(proj: ExtractedProject) -> dict[str, int]:
     schematic parameters. Used to pick a sensible canonical when merging
     nets: the net the user wrote in their annotations stays as-is, so
     no annotation updates are required after the merge."""
-    pdn_net_key_re = re.compile(r"^PDN(\d+)?_.*_NET$", re.IGNORECASE)
+    pdn_net_key_re = re.compile(
+        r"^PDN(\d+)?(\[[^\]]*\])?_.*_NET$", re.IGNORECASE,
+    )
     counts: dict[str, int] = {}
     for comp in proj.sch_components:
         for key, value in comp.parameters.items():

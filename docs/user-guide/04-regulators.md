@@ -186,6 +186,13 @@ The solver adds this as a **constant input current** on `PDN_IN_P_NET` /
 term. It increases IR drop on the input rail even when the output load
 is zero.
 
+On a multi-channel part, an unindexed `PDN_QUIESCENT` is a template like
+every other unindexed parameter: **each** channel that doesn't set its own
+draws it. That's right for a per-output standby current, but a datasheet
+usually quotes the part's total. In that case, set it on one channel only
+(`PDN1_QUIESCENT`). FYPA warns when an unindexed `PDN_QUIESCENT` reaches
+more than one channel.
+
 ### Output tolerance (`PDN_V_TOL`, or `PDN_V_MIN` / `PDN_V_MAX`)
 
 A regulator's output takes the same optional range as a SOURCE - see
@@ -312,6 +319,102 @@ current from each downstream SINK back through every upstream
 regulator, so a 500 mA `+3V3` load shows as 500 mA on the `+5V` rail
 between U2 and U3, and 250 mA on the `+12V` rail between J1 and U2
 (via the buck's gain).
+
+### DAC and driver outputs (`DRIVER`)
+
+A DAC, laser or LED driver, or load switch passes its load's current
+from a supply pin to an output pin. The load usually sits off the board,
+at a connector. Two simpler models get this wrong:
+
+- **A SINK on the DAC's supply pin** ("folding" the load in) loads the
+  supply rail correctly, but no current flows on the output copper out to
+  the connector.
+- **A SINK at the connector with a SOURCE on the DAC output** puts current
+  on the output copper, but the SOURCE is an ideal supply, so the DAC's
+  supply rail never sees the load.
+
+`PDN_ROLE = DRIVER` gets both right, and the load current is entered once,
+as the load's `PDN_I`. Each DRIVER channel becomes:
+
+- a **gain-1 regulator** on the host part. Its output pins (`OUT_*`) are
+  held at `PDN_V`, and its supply pins (`IN_*`) draw exactly what the
+  output delivers, plus `PDN_QUIESCENT`.
+- a **SINK at the load**, drawing `PDN_I` from the pads of the
+  `PDN_LOAD_DES` part(s) on the DAC's output net. The load returns to
+  `PDN_LOAD_N_NET` on the same part (default: the DAC's `OUT_N` net,
+  usually GND). Use `PDN_LOAD_N_PINS` to name the return pins instead.
+
+| Parameter          | Example        | Meaning |
+|--------------------|----------------|---------|
+| `PDN_ROLE`         | `DRIVER`       | |
+| `PDN_I`            | `200mA`        | Load current (required) |
+| `PDN_V`            | `2`            | Output level (optional; defaults to the supply rail's voltage) |
+| `PDN_IN_P_NET` / `PDN_IN_P_PINS` | `SOA_VDD` / `16` | Supply pin(s) |
+| `PDN_IN_N_NET`     | `GND`          | Supply return |
+| `PDN_OUT_P_NET` / `PDN_OUT_P_PINS` | `20` | Output pin(s) - one net per channel |
+| `PDN_OUT_N_NET`    | `GND`          | Output reference |
+| `PDN_LOAD_DES`     | `J3`           | Part(s) the load sits on |
+| `PDN_LOAD_P_PINS`  | `29,30,31,32`  | Optional: narrow the load to these pins on the output net |
+| `PDN_LOAD_N_NET` / `PDN_LOAD_N_PINS` | `QXX_R` / `51,54` | Optional: the load's return |
+| `PDN_QUIESCENT`, `PDN_MIN_V`, `PDN_MAX_V`, `PDN_PIN_R` | | As on a REGULATOR / SINK |
+
+`PDN_V` doesn't change the copper drops, because the load draws a fixed
+current. It sets the absolute output level, the DAC's dissipation
+(`(Vin - V) × I`), and the load's `PDN_MIN_V` / `PDN_MAX_V` checks. Left
+out, the output sits at the supply rail's voltage (no headroom, no
+dissipation), and an info line says so.
+
+The load is found **by net**, not by designator: `PDN_LOAD_DES` picks
+the pads of the named part that sit on this channel's output net. On a
+repeated sheet, each DAC copy therefore loads the connector copy in its
+own channel. Each output pin on its own net needs its own channel; use
+`PDN_SPLIT = NET` (below) instead of typing them out.
+
+DRIVER channels mix with the part's other channels like any role. Here a
+DAC has two outputs and its own analog supply draw:
+
+| Name          | Value       | Name             | Value   |
+|---------------|-------------|------------------|---------|
+| `PDN_ROLE`    | `DRIVER`    | `PDN_LOAD_DES`   | `J3`    |
+| `PDN_V`       | `2`         | `PDN_IN_P_PINS`  | `16`    |
+| `PDN_IN_N_NET`| `GND`       | `PDN_OUT_N_NET`  | `GND`   |
+| `PDN1_I`      | `200mA`     | `PDN1_OUT_P_PINS`| `20`    |
+| `PDN1_QUIESCENT` | `8mA`    |                  |         |
+| `PDN2_I`      | `30mA`      | `PDN2_OUT_P_PINS`| `12`    |
+| `PDN3_ROLE`   | `SINK`      | `PDN3_I`         | `28.5mA`|
+|               |             | `PDN3_P_NET`     | `AVDD`  |
+|               |             | `PDN3_N_NET`     | `GND`   |
+
+The regulator and the load SINK both carry the host's label (`U19#1`).
+A gain-1 REGULATOR channel plus a SINK at the connector is the same model
+written out by hand, and it still works.
+
+### One channel per net (`PDN_SPLIT = NET`)
+
+A part with several outputs, or a connector with a load on each of
+several pins, would otherwise need one channel per net.
+`PDN<n>_SPLIT = NET` lists the pins once and lets FYPA make the
+channels:
+
+| Role                | Pins split           |
+|---------------------|----------------------|
+| SOURCE, SINK        | `PDN<n>_P_PINS`      |
+| REGULATOR, DRIVER   | `PDN<n>_OUT_P_PINS`  |
+
+The pins are grouped by the net each one sits on. Pins on the same net
+stay together, so a load on four paralleled pins remains one load. The
+first group stays on the channel; each further group becomes a new
+indexed channel, numbered after the highest index the part already uses,
+with the same role and parameters. The value is **not** divided:
+`PDN_I = 30mA` over eight nets is eight 30 mA loads. `PDN_QUIESCENT`
+stays on the original channel only. An info line lists the channels made
+and their pins.
+
+```text
+J3:  PDN_ROLE = SINK   PDN_I = 30mA   PDN_SPLIT = NET
+     PDN_P_PINS = 59,56,53,50,58,55,52,49     PDN_N_NET = QXX_R
+→ eight 30 mA sinks, one per MZM net
+```
 
 ## 4.7 External-FET SMPS (`PATH` + topology)
 

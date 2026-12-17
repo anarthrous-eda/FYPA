@@ -17,13 +17,15 @@ define the power-delivery topology:
 | `SERIES`     | `PDN_R`, `PDN_P_NET`\*, `PDN_N_NET`\*                                                                   | Series resistance / fuse / ferrite / inductor DCR (rail bridge)       |
 | `PATH`       | `PDN_R`; optional pin filters; optional `PDN_SMPS_HOST`                                               | External-FET SMPS path (HS/LS/shunt/L) - bound to a REGULATOR stage   |
 | `REGULATOR`  | `PDN_V`, `PDN_REGULATOR_TYPE`, `PDN_REGULATOR_EFFICIENCY`, optional `PDN_QUIESCENT` - *or* `PDN_GAIN`, plus `PDN_OUT_*` / `PDN_IN_*` nets; for external FETs also `PDN_SMPS_TOPOLOGY` and `PDN_SW1_NET` / `PDN_SW2_NET` | On-board regulator (LDO / buck / boost / inverter) - models BOTH input and output rails  |
+| `DRIVER`     | `PDN_I` (the load current), `PDN_OUT_*` / `PDN_IN_*` nets or pins, `PDN_LOAD_DES`; optional `PDN_V`, `PDN_QUIESCENT`, `PDN_LOAD_P_PINS`, `PDN_LOAD_N_NET` / `PDN_LOAD_N_PINS` | DAC / driver output: the load's current crosses the output copper to the `LOAD_DES` part **and** is drawn from the supply pin. See [DAC and driver outputs](user-guide/04-regulators.md#dac-and-driver-outputs-driver). |
 
 Optional two-terminal helpers (SOURCE / SINK):
 
 | Parameter | Purpose |
 |-----------|---------|
 | `PDN_P_PINS` / `PDN_N_PINS` | Restrict which pads on the host (or DES-listed parts) couple |
-| `PDN_P_DES` / `PDN_N_DES` | Pull that terminal's pads from other designators only (host not auto-included); for multi-connector / banana-style sources |
+| `PDN_P_DES` / `PDN_N_DES` | Pull that terminal's pads from other designators only (host not auto-included); for multi-connector / banana-style sources. On a part placed several times, each placement uses the listed part's copy that shares its net, else its sheet |
+| `PDN<n>_SPLIT = NET` (`SOURCE`, `SINK`, `REGULATOR`, `DRIVER`) | One channel per net of the channel's `P_PINS` (`OUT_P_PINS` for REGULATOR / DRIVER), same value on each. See [One channel per net](user-guide/04-regulators.md#one-channel-per-net-pdn_split--net) |
 | `PDN_SENSE_DES` / `PDN_SENSE_N_DES` (`SOURCE`, `REGULATOR`) | Remote sense: the part(s) whose pads on the output P / N net the supply regulates at (usually the load); optional `PDN_SENSE_PINS` / `PDN_SENSE_N_PINS`. The output pins then rise by the copper's drop. See [Remote sense](user-guide/01-sources-and-sinks.md#remote-sense-pdn_sense_des). |
 | `PDN_PIN_R` (`SINK`) | Package pin-to-pin resistance in ohms, used to share current between a multi-pin terminal's pads. Defaults to 100 mΩ - see *Settings → Multi-pin coupling resistance*. Set it per part when you know the package: a large BGA's supply grid is far lower than a leadframe's. |
 
@@ -204,11 +206,108 @@ On **repeated schematic sheets** (Altium `REPEAT`), `PDN_*_NET` may use
 the local child-sheet net label; FYPA maps each PCB instance to its slot
 net via pin connectivity (not via `ChannelDesignatorFormatString`). See
 [User guide - Local net names](user-guide/01-sources-and-sinks.md#local-net-names-hierarchical--reused-sheets).
-Different values per placement use sheet-symbol parameters
-`PDN_<Designator>_*` (e.g. `PDN_J1_I`) - see
+Different values per placement go either on the part itself as
+`PDN[<sheet>]_*` keys (see
+[Per-instance directives](#per-instance-directives-one-part-several-sheet-placements)
+below) or on each sheet symbol as `PDN_<Designator>_*` (e.g. `PDN_J1_I`) -
+see
 [Per-instance overrides on sheet symbols](user-guide/01-sources-and-sinks.md#per-instance-overrides-on-sheet-symbols).
-The same overrides apply when the shared role/nets live only on the PCB
-(Blanket / ECO) and the per-instance value is on the sheet symbol.
+The sheet-symbol overrides also apply when the shared role/nets live only on
+the PCB (Blanket / ECO) and the per-instance value is on the sheet symbol.
+
+### Per-instance directives (one part, several sheet placements)
+
+When a child sheet is placed more than once, every placement shares the same
+schematic part and therefore the same parameters. If each copy needs its own
+voltage, gain, current or net, add per-instance keys to the part, keyed by
+the **sheet-symbol designator** it sits under:
+
+| Form | Meaning |
+|------|---------|
+| `PDN[<sheet>]_<Key>` | `PDN_<Key>` for the placement(s) under sheet symbol `<sheet>` |
+| `PDN<n>[<sheet>]_<Key>` | The same for indexed channel `n` (`PDN<n>_<Key>`) |
+| `PDN[<a>/<b>]_<Key>` | Only under sheet `<b>` inside sheet `<a>` (a path; `\` also works) |
+
+`<Key>` is any normal PDN suffix: `V`, `I`, `R`, `GAIN`, `ROLE`, `P_NET`,
+`OUT_P_NET`, `REGULATOR_EFFICIENCY`, and so on. Unbracketed `PDN_*` keys stay
+the defaults for every placement, and a bracketed key replaces its default
+only on the placements it selects. This is the same idea as indexed channels,
+except that the index is the sheet instead of a channel number.
+
+Example - one buck-module sheet placed four times on the power page, as
+sheet symbols `1V0D`, `1V8D`, `3V3D` and `5V6`, with the regulator `U31` on
+the child sheet:
+
+```text
+U31 (on the shared child sheet):
+  PDN_ROLE             = REGULATOR
+  PDN_REGULATOR_TYPE   = SMPS      PDN_REGULATOR_EFFICIENCY = 0.85
+  PDN_IN_P_NET         = +12V      PDN_IN_N_NET  = GND
+  PDN_OUT_N_NET        = GND
+  PDN[1V0D]_V          = 1.0       PDN[1V0D]_OUT_P_NET = VOUT_1V0D
+  PDN[1V8D]_V          = 1.8       PDN[1V8D]_OUT_P_NET = VOUT_1V8D
+  PDN[3V3D]_V          = 3.3       PDN[3V3D]_OUT_P_NET = VOUT_3V3D
+  PDN[5V6]_V           = 5.6       PDN[5V6]_OUT_P_NET  = VOUT_5V6
+  PDN[5V6]_GAIN        = 0.5
+```
+
+This yields four regulators, `U31_1V0D` … `U31_5V6`, each with its own
+output voltage and output net. Three of them compute gain from type and
+efficiency, and `U31_5V6` uses the fixed gain.
+
+**How a sheet is matched.** FYPA reads each placement's sheet path from the
+PCB's `SOURCEHIERARCHICALPATH` (e.g. `Main\PWR\1V0D`), dropping the top-level
+document, so the path above is `PWR` → `1V0D`.
+
+- A selector matches when its segments appear in that path, in order and
+  next to each other. `[1V0D]` and `[PWR/1V0D]` both select `U31_1V0D`.
+- `[PWR]` selects every placement under the `PWR` sheet.
+- Repeated sheets (`REPEAT(SL8M,0,7)`) are selected by their channel name.
+  `[SL8M3]` is one module, `[SL8M3/RADC]` is the RTD ADC in that module
+  only, and `[RADC]` is the RTD ADC in every module.
+- Matching ignores case.
+- When the PCB has no hierarchical path, FYPA falls back to the names of the
+  sheet symbols bound through `SOURCEUNIQUEID`.
+
+**Which value wins.**
+
+1. The part's plain `PDN_*` keys are the defaults.
+2. Bracketed keys that select the placement replace them. Among those, a
+   longer path wins over a shorter one, and between equal lengths the one
+   that matches deeper wins. So `[SL8M3/RADC]` beats `[RADC]`, which beats
+   `[SL8M3]`.
+3. A sheet-symbol override `PDN_<Designator>_<Key>` for the same placement
+   wins over both. If it disagrees with a bracketed key, FYPA warns.
+
+**Modelling only some placements.** Put the role in brackets, e.g.
+`PDN[1V0D]_ROLE = REGULATOR`, with no plain `PDN_ROLE`. Only the selected
+placements become directives, and the others are left out of the model. A
+bracketed `ROLE` can also change one placement's role, just like a
+sheet-symbol `PDN_<Designator>_ROLE`.
+
+**Diagnostics.**
+
+- A bracketed key that selects none of the part's placements is ignored
+  with a warning. The warning lists the sheet paths the part actually has,
+  so a typo or a renamed sheet symbol shows up.
+- An empty selector (`PDN[]_V`) is reported in the same way.
+- A misspelt key inside brackets (`PDN[1V0D]_VOLTS`) gets the usual
+  *unknown PDN parameter* warning.
+
+**Part or sheet symbol?** Both give the same result, so choose by where you
+want the numbers to live:
+
+- **On the part** (`PDN[<sheet>]_*`): all of a part's per-placement values
+  sit together, so they are easy to review in one place. The child sheet
+  then names its parents, though, so reusing it in another project, or
+  renaming a sheet symbol, leaves keys that select nothing (and FYPA warns
+  about them).
+- **On the sheet symbol** (`PDN_<Designator>_*`): the child sheet stays
+  generic, and each placement's values travel with its sheet symbol.
+
+Bracketed keys are read from Altium schematic parts and from PCB-pushed
+(Blanket / ECO) parameters. KiCad projects carry no sheet path for FYPA to
+match, so there they are not supported yet.
 
 ### Mixed-role parts (a source and a sink on one component)
 
@@ -218,26 +317,31 @@ different roles - the case where **one component is both a source and a
 sink**.
 
 The motivating example is a DAC: its supply pins **sink** current from the
-power rails, while its outputs **source** current into downstream loads.
-Put the part's majority role on `PDN_ROLE` and override only the channels
-that differ:
+power rails, while its outputs pass their loads' current from its PVDD pin
+out to a connector (**DRIVER**). Put the part's majority role on `PDN_ROLE`
+and override only the channels that differ:
 
 ```text
 U7 (DAC):
   PDN_ROLE   = SINK                                    # part-wide default
   PDN_I      = 80mA    PDN_P_NET  = AVDD      PDN_N_NET  = GND
   PDN1_I     = 20mA    PDN1_P_NET = DVDD      PDN1_N_NET = GND
-  PDN2_ROLE  = SOURCE                                  # this channel overrides
-  PDN2_V     = 2.5     PDN2_P_NET = DAC_OUT0  PDN2_N_NET = GND
-  PDN3_ROLE  = SOURCE
-  PDN3_V     = 1.8     PDN3_P_NET = DAC_OUT1  PDN3_N_NET = GND
+  PDN2_ROLE  = DRIVER                                  # this channel overrides
+  PDN2_I     = 50mA    PDN2_OUT_P_NET = DAC_OUT0  PDN2_OUT_N_NET = GND
+                       PDN2_IN_P_NET  = PVDD      PDN2_IN_N_NET  = GND
+                       PDN2_LOAD_DES  = J4
+  PDN3_ROLE  = DRIVER
+  PDN3_I     = 20mA    PDN3_OUT_P_NET = DAC_OUT1  PDN3_OUT_N_NET = GND
+                       PDN3_IN_P_NET  = PVDD      PDN3_IN_N_NET  = GND
+                       PDN3_LOAD_DES  = J4
 ```
 
 Here channels 0-1 are sinks (AVDD, DVDD supplies) and channels 2-3 are
-sources (the two DAC outputs). Each channel's effective role decides which
-value parameter marks it present (`PDN<n>_V` for a SOURCE/REGULATOR channel,
-`PDN<n>_I` for SINK, `PDN<n>_R` for SERIES) and which net/pin parameters it
-reads. `PDN<n>_ROLE` must be one of `SOURCE`, `SINK`, `SERIES`, `REGULATOR`.
+drivers (the two DAC outputs, each loaded at J4). Each channel's effective
+role decides which value parameter marks it present (`PDN<n>_V` for a
+SOURCE/REGULATOR channel, `PDN<n>_I` for SINK / DRIVER, `PDN<n>_R` for SERIES)
+and which net/pin parameters it reads. `PDN<n>_ROLE` must be one of
+`SOURCE`, `SINK`, `SERIES`, `REGULATOR`, `DRIVER`, `PATH`, `FREEWHEEL`.
 
 Notes and pitfalls:
 
@@ -253,11 +357,14 @@ Notes and pitfalls:
   If the part draws on an input rail and supplies a *derived* output rail
   (with a current gain between them), model it with a single `REGULATOR`
   channel - see below - rather than a hand-paired SOURCE + SINK.
-- **Current-output loads:** a `SOURCE` fixes voltage, not current. To impose
-  a known DAC output current, set it on the **load** `SINK` at the far end
-  of the output net; the DAC-output SOURCE then supplies exactly that
-  current through the output copper, and the trace IR drop shows on that
-  rail.
+- **Don't model a DAC output as a `SOURCE`.** A SOURCE is an ideal supply:
+  it carries the load's current on the output copper, but the DAC's own
+  supply rail never sees it. `DRIVER` sets the current once (`PDN_I`, at the
+  load) and draws it from the supply pin too.
+- **`PDN_QUIESCENT` on a multi-channel part** is a template like any other
+  unindexed parameter, so each channel draws it. Put a part-total figure on
+  one channel only (`PDN1_QUIESCENT`). FYPA warns when an unindexed
+  QUIESCENT reaches several channels.
 
 ### `SOURCE` vs `REGULATOR` - when to use which
 

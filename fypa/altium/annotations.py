@@ -33,7 +33,19 @@ REGULATOR      PDN_V                           PDN_OUT_P_NET, PDN_OUT_N_NET,
                PDN_QUIESCENT (optional)
                PDN_SMPS_TOPOLOGY (optional)    PDN_SW1_NET, PDN_SW2_NET (optional)
                BUCK|BOOST|BUCKBOOST|INVERTER
+DRIVER         PDN_I (the load current)        PDN_OUT_P_NET, PDN_OUT_N_NET,
+               PDN_V (optional)                PDN_IN_P_NET,  PDN_IN_N_NET    (overrides: *_PINS)
+               PDN_QUIESCENT (optional)        PDN_LOAD_DES (+ LOAD_P_PINS, LOAD_N_NET, LOAD_N_PINS)
 ============   =============================   ==================================================
+
+A DRIVER (a DAC / driver output, see :func:`_parse_driver`) becomes a gain-1
+:class:`RegulatorSpec` on the host plus a :class:`SinkSpec` for ``PDN_I`` on
+the ``LOAD_DES`` part's pads on the driver's output net, so the load's
+current crosses the output copper *and* is drawn from the supply pin.
+
+``PDN<n>_SPLIT=NET`` on a SOURCE / SINK (``P_PINS``) or REGULATOR / DRIVER
+(``OUT_P_PINS``) channel makes one channel per net of its pins, before
+anything else reads the part - see :func:`_split_channels_by_net`.
 
 Check limits (optional; none of them changes the solve - see
 :mod:`fypa.worst_case`): a SOURCE / REGULATOR output range as ``PDN_V_TOL``
@@ -50,7 +62,9 @@ With ``*_DES``, pads come **only** from the listed designators on the named
 net - the host is not auto-included. ``PDN_*_PINS`` still filters pads on
 those chosen components. Single-net (``PDN_NET``) mode stays single-component;
 SERIES / REGULATOR ignore ``*_DES``. ``SourceSpec.designator`` remains the
-host.
+host. On a host placed several times (a repeated sheet), each placement takes
+the copy of each listed part that goes with it - by a shared net, else by
+sheet path (:func:`_scope_des_placements`).
 
 Single-net (point-to-point) SOURCE / SINK
 ------------------------------------------
@@ -167,9 +181,10 @@ Per-channel role (mixed-role parts)
 -----------------------------------
 ``PDN_ROLE`` is the part-wide **default** role for every channel. Any
 channel may override it with ``PDN<n>_ROLE`` - so a single physical part
-can carry channels of different roles. This is what lets one component be
-both a source and a sink: e.g. a DAC that draws supply current on its power
-rail (SINK) *and* drives current out of its outputs (SOURCE).
+can carry channels of different roles. This is what lets one component both
+draw from its own supplies and drive outputs: e.g. a DAC that draws supply
+current on its power rail (SINK) *and* passes its loads' current from its
+PVDD pin out of its outputs (DRIVER).
 
 A uniform-role part needs no ``PDN<n>_ROLE`` at all - two sinks are still
 just ``PDN_ROLE = SINK`` plus ``PDN_I`` / ``PDN1_I``. Only the channels that
@@ -182,20 +197,24 @@ When every active channel carries its own ``PDN<n>_ROLE``, the part-wide
 on different nets. Each indexed channel must then declare its role explicitly;
 channels without ``PDN<n>_ROLE`` and without a part-wide default are rejected.
 
-Example - a DAC: supply SINK (channels 0/1) plus two output SOURCEs::
+Example - a DAC: supply SINK (channels 0/1) plus two DRIVER outputs::
 
     PDN_ROLE   = SINK                                    # part-wide default
     PDN_I      = 80mA    PDN_P_NET  = AVDD      PDN_N_NET  = GND
     PDN1_I     = 20mA    PDN1_P_NET = DVDD      PDN1_N_NET = GND
-    PDN2_ROLE  = SOURCE                                  # this channel overrides
-    PDN2_V     = 2.5     PDN2_P_NET = DAC_OUT0  PDN2_N_NET = GND
-    PDN3_ROLE  = SOURCE
-    PDN3_V     = 1.8     PDN3_P_NET = DAC_OUT1  PDN3_N_NET = GND
+    PDN2_ROLE  = DRIVER                                  # this channel overrides
+    PDN2_I     = 50mA    PDN2_OUT_P_NET = DAC_OUT0  PDN2_OUT_N_NET = GND
+                         PDN2_IN_P_NET  = PVDD      PDN2_IN_N_NET  = GND
+                         PDN2_LOAD_DES  = J4
+    PDN3_ROLE  = DRIVER
+    PDN3_I     = 20mA    PDN3_OUT_P_NET = DAC_OUT1  PDN3_OUT_N_NET = GND
+                         PDN3_IN_P_NET  = PVDD      PDN3_IN_N_NET  = GND
+                         PDN3_LOAD_DES  = J4
 
 A channel's effective role selects which value param marks it "present"
-(``_V`` for a SOURCE/REGULATOR channel, ``_I`` for SINK, ``_R`` for SERIES)
-and which terminal / net parameters are recognised. ``PDN<n>_ROLE`` must be
-one of SOURCE / SINK / SERIES / REGULATOR. (A SOURCE and a SINK on the same
+(``_V`` for a SOURCE/REGULATOR channel, ``_I`` for SINK / DRIVER, ``_R`` for
+SERIES) and which terminal / net parameters are recognised. ``PDN<n>_ROLE``
+must be one of :data:`VALID_ROLES`. (A SOURCE and a SINK on the same
 *net* of one part just feed current straight back - mixed-role parts are for
 channels on **different** nets; a genuine input→output converter is better
 modelled with a single REGULATOR channel.)
@@ -205,7 +224,10 @@ the local child-sheet net label; FYPA maps each PCB instance to its slot
 net via pin connectivity (not via ``ChannelDesignatorFormatString``). See
 the user guide. Sheet-symbol parameters ``PDN_<Designator>_*`` (e.g.
 ``PDN_J1_I``) override values per placement - see
-:func:`_overrides_from_sheet_symbols`.
+:func:`_overrides_from_sheet_symbols`. The same can be written on the part
+itself, keyed by the sheet it sits under: ``PDN[<sheet>]_*`` (e.g.
+``PDN[1V0D]_V``, ``PDN1[SL8_3/VDAC1B]_I``) - see
+:func:`_instance_selector_overrides`.
 
 Auto-inference for 2-pin SERIES
 --------------------------------
@@ -279,12 +301,18 @@ _SHEET_OVERRIDE_KEY_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Component-side per-instance key: ``PDN[<sheet>]_<Key>``, optional indexed
+# channel ``PDN<n>[<sheet>]_<Key>``. ``<sheet>`` is a sheet-symbol designator
+# or a ``/``-separated path of them (``SL8_3/VDAC1B``) - see
+# :func:`_instance_selector_overrides`.
+_INSTANCE_KEY_RE = re.compile(r"^PDN(\d+)?\[([^\]]*)\]_(.+)$", re.IGNORECASE)
+
 # Roles that produce a Resistor lumped element (a series resistance between
 # two nets).
 _RESISTOR_LIKE_ROLES: frozenset[str] = frozenset({"SERIES"})
 
 VALID_ROLES: frozenset[str] = (
-    frozenset({"SOURCE", "SINK", "REGULATOR", "PATH", "FREEWHEEL"})
+    frozenset({"SOURCE", "SINK", "REGULATOR", "DRIVER", "PATH", "FREEWHEEL"})
     | _RESISTOR_LIKE_ROLES
 )
 
@@ -373,18 +401,29 @@ _VOLTAGE_RANGE_SUFFIXES: frozenset[str] = frozenset({
     "V_TOL", "V_MIN", "V_MAX",
 })
 _KNOWN_SUFFIXES_BY_ROLE: dict[str, frozenset[str]] = {
-    "SOURCE": _COMMON_TERMINAL_SUFFIXES | frozenset({"V", "P_DES", "N_DES"})
+    "SOURCE": _COMMON_TERMINAL_SUFFIXES | frozenset(
+        {"V", "P_DES", "N_DES", "SPLIT"})
     | _REMOTE_SENSE_SUFFIXES | _VOLTAGE_RANGE_SUFFIXES,
     "SINK": _COMMON_TERMINAL_SUFFIXES | frozenset(
-        {"I", "MIN_V", "MAX_V", "PIN_R", "P_DES", "N_DES"}),
+        {"I", "MIN_V", "MAX_V", "PIN_R", "P_DES", "N_DES", "SPLIT"}),
     "REGULATOR": _VOLTAGE_RANGE_SUFFIXES | frozenset({
         "V", "GAIN", "REGULATOR_TYPE", "REGULATOR_EFFICIENCY", "QUIESCENT",
         "DROPOUT", "VIN_MIN", "VIN_MAX",
         "OUT_P_NET", "OUT_N_NET", "OUT_P_PINS", "OUT_N_PINS",
         "IN_P_NET", "IN_N_NET", "IN_P_PINS", "IN_N_PINS",
-        "IGNORE_PINS",
+        "IGNORE_PINS", "SPLIT",
         "SMPS_TOPOLOGY", "SW1_NET", "SW2_NET",
     }) | _PART_WIDE_PIN_FILTER_SUFFIXES | _REMOTE_SENSE_SUFFIXES,
+    # An output that passes a load's current from a supply pin to an output
+    # pin (a DAC or driver output): a gain-1 regulator on the host plus the
+    # load SINK on the part(s) named by LOAD_DES. See _parse_driver.
+    "DRIVER": frozenset({
+        "I", "V", "QUIESCENT", "MIN_V", "MAX_V", "PIN_R",
+        "OUT_P_NET", "OUT_N_NET", "OUT_P_PINS", "OUT_N_PINS",
+        "IN_P_NET", "IN_N_NET", "IN_P_PINS", "IN_N_PINS",
+        "LOAD_DES", "LOAD_P_PINS", "LOAD_N_NET", "LOAD_N_PINS",
+        "IGNORE_PINS", "SPLIT",
+    }) | _PART_WIDE_PIN_FILTER_SUFFIXES,
     "SERIES": frozenset({
         "R", "VF", "VF_CURVE", "P_NET", "N_NET", "P_PINS", "N_PINS", "IGNORE_PINS",
     }) | _PART_WIDE_PIN_FILTER_SUFFIXES,
@@ -446,6 +485,11 @@ _TERMINAL_SUFFIXES_BY_ROLE: dict[str, frozenset[str]] = {
     "SINK": _COMMON_TERMINAL_SUFFIXES | _TWO_TERMINAL_DES_SUFFIXES,
     "REGULATOR": frozenset({
         "OUT_P_NET", "OUT_N_NET", "OUT_P_PINS", "OUT_N_PINS",
+    }),
+    # As REGULATOR, plus the load's own pins (each output usually lands on
+    # its own connector pins, over a shared LOAD_DES template).
+    "DRIVER": frozenset({
+        "OUT_P_NET", "OUT_N_NET", "OUT_P_PINS", "OUT_N_PINS", "LOAD_P_PINS",
     }),
     "SERIES": _TWO_TERMINAL_SUFFIXES,
     "PATH": _TWO_TERMINAL_SUFFIXES,
@@ -1017,7 +1061,7 @@ def _unindexed_has_defining_terminals(
             or _ci_get(params, _channel_key("N_PINS", None)) is not None
         )
         return has_p and has_n
-    if role == "REGULATOR":
+    if role in ("REGULATOR", "DRIVER"):
         has_out_p = (
             _ci_get(params, _channel_key("OUT_P_NET", None)) is not None
             or _ci_get(params, _channel_key("OUT_P_PINS", None)) is not None
@@ -1090,7 +1134,7 @@ def _channel_label(designator: str, index: int | None) -> str:
 # channel itself or inherited from the unindexed template) to be present.
 _VALUE_SUFFIX_BY_ROLE: dict[str, str] = {
     "SOURCE": "V", "SINK": "I", "SERIES": "R", "REGULATOR": "V",
-    "PATH": "R", "FREEWHEEL": "DUTY",
+    "DRIVER": "I", "PATH": "R", "FREEWHEEL": "DUTY",
 }
 
 
@@ -1122,16 +1166,34 @@ def _has_indexed_role_params(params: dict[str, str]) -> bool:
     return False
 
 
+def _has_instance_role_params(params: dict[str, str]) -> bool:
+    """True when a non-empty per-instance ``PDN[<sheet>]_ROLE`` (or
+    ``PDN<n>[<sheet>]_ROLE``) parameter exists."""
+    for k, v in params.items():
+        parsed = _parse_instance_key(k)
+        if parsed is None or parsed[2] != "ROLE":
+            continue
+        if v is not None and str(v).strip():
+            return True
+    return False
+
+
 def _is_pdn_annotated(params: dict[str, str]) -> bool:
-    """True when the part carries ``PDN_ROLE`` or explicit ``PDN<n>_ROLE`` keys."""
+    """True when the part carries ``PDN_ROLE`` or explicit ``PDN<n>_ROLE`` keys,
+    or a role for some placements only (``PDN[<sheet>]_ROLE``)."""
     if _ci_get(params, ROLE_KEY) is not None:
         return True
-    return _has_indexed_role_params(params)
+    return (_has_indexed_role_params(params)
+            or _has_instance_role_params(params))
 
 
 def _has_any_pdn_params(params: dict[str, str]) -> bool:
-    """True when any ``PDN_*`` / ``PDN<n>_*`` parameter key is present."""
-    return any(_INDEXED_KEY_RE.match(k.strip()) for k in params)
+    """True when any ``PDN_*`` / ``PDN<n>_*`` / ``PDN[<sheet>]_*`` parameter
+    key is present."""
+    return any(
+        _INDEXED_KEY_RE.match(k.strip()) or _INSTANCE_KEY_RE.match(k.strip())
+        for k in params
+    )
 
 
 def _stray_pdn_suffixes(params: dict[str, str]) -> list[tuple[str, str]]:
@@ -1300,10 +1362,31 @@ def _build_netlist_designator_index(
         )
         sheets = tuple(s for s in (getattr(net, "source_sheets", ()) or ()) if s)
         for term in net.terminals:
-            out.setdefault(term.designator.upper(), []).append(
-                (str(term.pin).upper(), names, sheets)
-            )
+            rows = out.setdefault(term.designator.upper(), [])
+            pin = str(term.pin).upper()
+            # A pin listing several pads ('7,8,9') gets a row per pad too, so
+            # pad-keyed lookups find it.
+            for key in dict.fromkeys((pin, *_pin_pad_keys(pin, None))):
+                rows.append((key, names, sheets))
     return out
+
+
+def _pin_pad_keys(pin: str, routed_pin_keys: set[str] | None) -> list[str]:
+    """The pad designators a schematic pin stands for.
+
+    Altium lets one symbol pin cover several footprint pads by listing them
+    in its designator (``'7,8,9'``); the compiled netlist keeps that string,
+    while the PCB has pads ``7``, ``8`` and ``9``. An exact routed pad wins;
+    otherwise a comma list is split. With ``routed_pin_keys`` given, only
+    pads in it are returned (upper-cased keys), else every listed pad.
+    """
+    pin = str(pin).strip()
+    if routed_pin_keys is not None and pin.upper() in routed_pin_keys:
+        return [pin]
+    parts = [p.strip() for p in pin.split(",") if p.strip()] if "," in pin else [pin]
+    if routed_pin_keys is None:
+        return parts
+    return [p for p in parts if p.upper() in routed_pin_keys]
 
 
 def _schdoc_for_pcb_instance(
@@ -1677,19 +1760,209 @@ def _overrides_from_sheet_symbols(
     return out
 
 
+def _parse_instance_key(
+    name: str,
+) -> tuple[int | None, tuple[str, ...], str] | None:
+    """Parse ``PDN[<n>][<sheet path>]_<Key>`` → (channel, selector, suffix).
+
+    The selector is upper-cased and split on ``/`` (or ``\\``); an empty
+    tuple means the brackets held no usable path. Returns ``None`` for any
+    other key.
+    """
+    m = _INSTANCE_KEY_RE.match(str(name).strip())
+    if m is None:
+        return None
+    channel = int(m.group(1)) if m.group(1) else None
+    segs = tuple(s.strip().upper() for s in re.split(r"[\\/]", m.group(2)))
+    if any(not s for s in segs):
+        segs = ()
+    return channel, segs, m.group(3).strip().upper()
+
+
+def _has_instance_keys(params: dict[str, str]) -> bool:
+    return any(_INSTANCE_KEY_RE.match(str(k).strip()) for k in params)
+
+
+def _strip_instance_keys(params: dict[str, str]) -> dict[str, str]:
+    return {
+        k: v for k, v in params.items()
+        if not _INSTANCE_KEY_RE.match(str(k).strip())
+    }
+
+
+def _ci_set(params: dict[str, str], key: str, value: str) -> None:
+    """Set ``key``, replacing any spelling of it that differs only in case
+    or surrounding spaces (``_ci_get`` returns the first match, so a stale
+    ``pdn_v`` would otherwise shadow a new ``PDN_V``)."""
+    key_l = key.strip().lower()
+    for k in [k for k in params if k.strip().lower() == key_l]:
+        del params[k]
+    params[key] = value
+
+
+def _project_document_stems(proj: ExtractedProject) -> set[str]:
+    """Upper-cased SchDoc names (no extension) known to the project."""
+    stems = {Path(k).stem.upper() for k in (proj.schdoc_paths or {})}
+    stems |= {
+        Path(c.schdoc_name).stem.upper()
+        for c in proj.sch_components if c.schdoc_name
+    }
+    return stems
+
+
+def _placement_sheet_path(
+    proj: ExtractedProject, pcb_index: int,
+) -> tuple[str, ...]:
+    """Sheet-symbol designators from the top sheet down to one placement.
+
+    Read from ``SOURCEHIERARCHICALPATH`` (``Main\\PWR\\1V0D`` → ``PWR``,
+    ``1V0D``), which already names each REPEAT channel (``SL8M3``). Its
+    first segment is the top-level document, not a sheet symbol, and is
+    dropped when it names a project SchDoc. Without a path, the bound sheet
+    symbols' names are used instead (a ``REPEAT(...)`` symbol names no
+    single channel, so it is skipped).
+    """
+    pcb = proj.pcb_components[pcb_index]
+    raw = (pcb.source_hierarchical_path or "").replace("/", "\\")
+    segs = [s.strip().upper() for s in raw.split("\\") if s.strip()]
+    if segs:
+        if segs[0] in _project_document_stems(proj):
+            segs = segs[1:]
+        return tuple(segs)
+    names: list[str] = []
+    for sym in _sheet_symbols_for_pcb(proj, pcb_index):
+        name = (sym.sheet_name or "").strip().upper()
+        if name and not name.startswith("REPEAT("):
+            names.append(name)
+    return tuple(names)
+
+
+def _selector_match_depth(
+    selector: tuple[str, ...], path: tuple[str, ...],
+) -> int | None:
+    """Depth at which ``selector`` ends when it matches a contiguous run of
+    ``path`` (deepest run wins), else ``None``."""
+    n = len(selector)
+    if n == 0:
+        return None
+    best = None
+    for start in range(len(path) - n + 1):
+        if path[start:start + n] == selector:
+            best = start + n
+    return best
+
+
+def _instance_selector_overrides(
+    params: dict[str, str],
+    proj: ExtractedProject,
+    pcb_index: int,
+) -> dict[str, tuple[str, str]]:
+    """``PDN[<sheet>]_*`` keys on a part that apply to one placement.
+
+    A selector applies when its segments appear, in order and adjacent, in
+    the placement's sheet path (:func:`_placement_sheet_path`): ``[1V0D]``
+    matches ``PWR/1V0D``, ``[SL8_3/VDAC1B]`` matches only that VDAC inside
+    module 3, and ``[VDAC1B]`` matches it in every module. When several
+    selectors set the same key, the one with more segments wins, then the
+    one ending deeper. Returns ``{PDN key: (source key, value)}``.
+    """
+    path = _placement_sheet_path(proj, pcb_index)
+    if not path:
+        return {}
+    ranked: list[tuple[tuple[int, int, int], str, str, str]] = []
+    for order, (raw_key, raw_val) in enumerate(params.items()):
+        parsed = _parse_instance_key(raw_key)
+        if parsed is None:
+            continue
+        channel, segs, suffix = parsed
+        depth = _selector_match_depth(segs, path)
+        if depth is None:
+            continue
+        ranked.append((
+            (len(segs), depth, order),
+            _channel_key(suffix, channel), raw_key, raw_val,
+        ))
+    ranked.sort(key=lambda t: t[0])
+    out: dict[str, tuple[str, str]] = {}
+    for _rank, key, raw_key, raw_val in ranked:
+        out[key] = (raw_key, raw_val)
+    return out
+
+
+def _warn_unmatched_instance_selectors(
+    proj: ExtractedProject,
+    comp: PdnParameterSource,
+    pcb_indices: list[int],
+    result: AnnotationResult,
+) -> None:
+    """Flag ``PDN[<sheet>]_*`` keys that reach none of a part's placements -
+    a mistyped or renamed sheet designator would otherwise be silently lost."""
+    paths = [_placement_sheet_path(proj, i) for i in pcb_indices]
+    diag = f"{comp.designator} ({comp.schdoc_name})"
+    for raw_key in comp.parameters:
+        parsed = _parse_instance_key(raw_key)
+        if parsed is None:
+            continue
+        segs = parsed[1]
+        if not segs:
+            _append_warning_once(
+                result,
+                f"{diag}: {raw_key!r} has an empty sheet selector (ignored) "
+                f"- write PDN[<sheet designator>]_<KEY>, e.g. PDN[1V0D]_V",
+            )
+            continue
+        if any(_selector_match_depth(segs, p) is not None for p in paths):
+            continue
+        shown = ", ".join(sorted({"/".join(p) for p in paths if p}))
+        _append_warning_once(
+            result,
+            f"{diag}: {raw_key!r} matches none of its {len(pcb_indices)} "
+            f"placement(s) (ignored) - their sheet paths are: "
+            f"{shown or 'none (the part is on the top sheet)'}",
+        )
+
+
 def _instance_pdn_params(
     comp: PdnParameterSource,
     proj: ExtractedProject,
     pcb_index: int,
     result: AnnotationResult | None = None,
 ) -> dict[str, str]:
-    """Child (or PCB-ECO) parameters merged with sheet-symbol overrides."""
+    """A part's parameters as they apply to one placement.
+
+    Applied in order, last wins: the part's own ``PDN_*`` keys, then its
+    ``PDN[<sheet>]_*`` keys that select this placement (least specific
+    first), then ``PDN_<Des>_*`` overrides on the sheet symbols above it.
+    The bracketed keys are dropped from the result, so calling this again on
+    its own output is a no-op apart from re-applying the sheet overrides.
+    """
     merged = dict(comp.parameters)
+    selected: dict[str, tuple[str, str]] = {}
+    if _has_instance_keys(merged):
+        selected = _instance_selector_overrides(merged, proj, pcb_index)
+        merged = _strip_instance_keys(merged)
+        for key, (_raw, val) in selected.items():
+            _ci_set(merged, key, val)
+    sheet: dict[str, str] = {}
     if getattr(proj, "sch_sheet_symbols", None):
-        overrides = _overrides_from_sheet_symbols(
+        sheet = _overrides_from_sheet_symbols(
             proj, pcb_index, comp.lookup_designator, result=result,
         )
-        merged.update(overrides)
+        for key, val in sheet.items():
+            if result is not None and key in selected:
+                raw_key, sel_val = selected[key]
+                if str(sel_val).strip().lower() != str(val).strip().lower():
+                    _append_warning_once(
+                        result,
+                        f"{proj.pcb_components[pcb_index].designator}: "
+                        f"{key} is set both by {raw_key}={sel_val!r} on "
+                        f"{comp.lookup_designator} and by a sheet-symbol "
+                        f"override ({val!r}) - the sheet symbol wins",
+                    )
+            _ci_set(merged, key, val)
+    overrides = {k: v for k, (_raw, v) in selected.items()}
+    overrides.update(sheet)
+    if overrides:
         _strip_stale_cross_role_values(merged, overrides)
     return merged
 
@@ -1760,8 +2033,13 @@ def _expand_sheet_bound_parameter_sources(
     Only the first schematic source per logical designator is expanded; later
     duplicates (same designator in another SchDoc) are skipped with the same
     warning as the non-sheet path, so expand cannot multiply directives.
+
+    A part carrying component-side ``PDN[<sheet>]_*`` keys is expanded the
+    same way even when no sheet symbol overrides it; each clone has the
+    bracketed keys that select its own placement applied, and none left.
     """
-    if not getattr(proj, "sch_sheet_symbols", None):
+    if (not getattr(proj, "sch_sheet_symbols", None)
+            and not any(_has_instance_keys(c.parameters) for c in sources)):
         return sources
     out: list[PdnParameterSource] = []
     expanded_logical: set[str] = set()
@@ -1772,7 +2050,9 @@ def _expand_sheet_bound_parameter_sources(
             )
             out.append(replace(comp, parameters=params))
             continue
-        if not _bound_sheet_symbols_for_designator(proj, comp.lookup_designator):
+        has_selectors = _has_instance_keys(comp.parameters)
+        if not has_selectors and not _bound_sheet_symbols_for_designator(
+                proj, comp.lookup_designator):
             out.append(comp)
             continue
         key = comp.lookup_designator.upper()
@@ -1785,9 +2065,15 @@ def _expand_sheet_bound_parameter_sources(
             continue
         indices = _find_pcb_instances(proj, comp.lookup_designator)
         if not indices:
-            out.append(comp)
+            # The role parser reports the unplaced part; the bracketed keys
+            # have no placement to select, so they must not reach it.
+            out.append(replace(
+                comp, parameters=_strip_instance_keys(comp.parameters),
+            ) if has_selectors else comp)
             continue
         expanded_logical.add(key)
+        if has_selectors:
+            _warn_unmatched_instance_selectors(proj, comp, indices, result)
         for pcb_idx in indices:
             params = _instance_pdn_params(comp, proj, pcb_idx, result=result)
             out.append(replace(comp, parameters=params, pcb_index=pcb_idx))
@@ -2588,13 +2874,11 @@ def _resolve_local_net_pins_child_sheet(
         for term in net.terminals:
             if term.designator.upper() != base_des:
                 continue
-            pin = str(term.pin)
-            key = pin.upper()
-            if routed_pin_keys is not None and key not in routed_pin_keys:
-                continue
-            if key not in seen:
-                seen.add(key)
-                pins.append(pin)
+            for pin in _pin_pad_keys(str(term.pin), routed_pin_keys):
+                key = pin.upper()
+                if key not in seen:
+                    seen.add(key)
+                    pins.append(pin)
     return pins
 
 
@@ -2658,23 +2942,27 @@ def _resolve_local_net_pins(
         for term in net.terminals:
             if term.designator.upper() not in des_candidates:
                 continue
-            pin = str(term.pin)
-            key = pin.upper()
-            if routed_pin_keys is not None and key not in routed_pin_keys:
-                continue
-            tier = base_tier
-            if pcb_net_by_pin is not None:
-                pcb_n = pcb_net_by_pin.get(key)
-                # PCB-confirmed only when the physical net name itself is a
-                # channel form of the requested local label (VIN_1 / VIN.1 for
-                # local VIN). Being listed on the row is not enough - every
-                # terminal's primary name is on its own row, so that would
-                # promote alias-only hits to the top tier and erase ranking.
-                if pcb_n and _local_net_label_matches(
-                    pcb_n, local_net_name, des_candidates,
-                ):
-                    tier = _LOCAL_NET_TIER_PCB
-            scored.append((tier, pin, bool(schdoc_name and not net_sheets)))
+            # A pin listing several pads ('7,8,9') used to fail the routed
+            # check as one string, so its net never scored and a same-named
+            # alias elsewhere (another sheet's VOUT on +12V) won instead.
+            for pin in _pin_pad_keys(str(term.pin), routed_pin_keys):
+                key = pin.upper()
+                tier = base_tier
+                if pcb_net_by_pin is not None:
+                    pcb_n = pcb_net_by_pin.get(key)
+                    # PCB-confirmed only when the physical net name itself is
+                    # a channel form of the requested local label (VIN_1 /
+                    # VIN.1 for local VIN). Being listed on the row is not
+                    # enough - every terminal's primary name is on its own
+                    # row, so that would promote alias-only hits to the top
+                    # tier and erase ranking.
+                    if pcb_n and _local_net_label_matches(
+                        pcb_n, local_net_name, des_candidates,
+                    ):
+                        tier = _LOCAL_NET_TIER_PCB
+                scored.append(
+                    (tier, pin, bool(schdoc_name and not net_sheets)),
+                )
     if not scored:
         return [], _LOCAL_NET_TIER_ALIAS
     best = min(t for t, _, _ in scored)
@@ -3111,8 +3399,15 @@ def _resolve_terminal_multi(
     warnings: list[str] | None = None,
     net_remap: dict[int, int] | None = None,
     schdoc_name: str | None = None,
+    host_pcb_index: int | None = None,
+    host_sch_lookup: str | None = None,
 ) -> tuple[TerminalSpec | None, list[str], int]:
     """Resolve a terminal from pads on *other* components named by ``*_DES``.
+
+    ``host_pcb_index`` is set when the directive's own part is placed several
+    times: each listed part placed more than once is then narrowed to the
+    copy that goes with that placement (:func:`_scope_des_placements`).
+    Without it every placement of each listed part contributes.
 
     Each designator must exist on the PCB and contribute at least one matching
     pad. The host component is not consulted - callers pass only the listed
@@ -3161,6 +3456,20 @@ def _resolve_terminal_multi(
 
     wanted = {pin.upper() for pin in override_pins} if override_pins else None
 
+    host_nets: set[int] = set()
+    if host_pcb_index is not None and net_name is not None:
+        # The nets this terminal's name reaches on the host placement itself:
+        # a channel-local net singles out the listed part's matching copy.
+        host_spec, _errs, _tier = _resolve_terminal(
+            proj, host_pcb_index, net_name, None, enabled_layers,
+            role_diagnostic, warnings=[], net_remap=net_remap,
+            sch_lookup_designator=host_sch_lookup, schdoc_name=schdoc_name,
+        )
+        if host_spec is not None:
+            host_nets = {
+                p.net_index for p in host_spec.pins if p.net_index != NO_NET
+            }
+
     for des in unique_des:
         indices = _find_pcb_instances(proj, des)
         if not indices:
@@ -3168,6 +3477,13 @@ def _resolve_terminal_multi(
                 f"{role_diagnostic}: designator {des!r} not found on the PCB"
             )
             continue
+        if host_pcb_index is not None:
+            indices, scope_err = _scope_des_placements(
+                proj, des, indices, host_pcb_index, host_nets,
+            )
+            if scope_err is not None:
+                errors.append(f"{role_diagnostic}: {scope_err}")
+                continue
 
         des_pins: list[TerminalPin] = []
         des_local = False
@@ -4036,10 +4352,14 @@ def _resolve_two_terminal(
     param_diag: str | None = None,
     ignore_pins: frozenset[str] | None = None,
     allow_pins: frozenset[str] | None = None,
+    des_scope_host: int | None = None,
 ) -> tuple[TerminalSpec, TerminalSpec] | None:
     # ``param_diag`` prefixes missing-parameter errors (logical designator
     # when expanding multi-channel PCB instances); pad-resolution errors keep
     # ``role_diag`` (often the physical instance label).
+    # ``des_scope_host``: the host placement a ``*_DES`` side is scoped to
+    # when the host is placed several times (see _scope_des_placements);
+    # ``None`` keeps every placement of each listed part.
     missing_diag = param_diag or role_diag
     p_net = _ci_get(params, p_net_key)
     n_net = _ci_get(params, n_net_key)
@@ -4079,6 +4399,8 @@ def _resolve_two_terminal(
                 warnings=result.warnings,
                 net_remap=net_remap,
                 schdoc_name=schdoc_name,
+                host_pcb_index=des_scope_host,
+                host_sch_lookup=sch_lookup_designator,
             )
         return _resolve_terminal(
             proj, pcb_index, net, pins, enabled_layers, side_diag,
@@ -4292,44 +4614,124 @@ def _terminal_mode(params: dict[str, str], idx: int | None,
     return None
 
 
-def _reject_des_on_multi_instance(
+def _note_shared_des_on_multi_instance(
     params: dict[str, str],
     idx: int | None,
     pcb_indices: list[int],
     proj: ExtractedProject,
     role_diag: str,
     result: AnnotationResult,
-) -> bool:
-    """True (error recorded) when ``*_DES`` cannot be honoured per placement.
+) -> None:
+    """Warn when a multi-placement part's ``*_DES`` names a part placed once.
 
-    ``*_DES`` names schematic designators, and :func:`_find_pcb_instances`
-    resolves each to *every* placement of it - there is no per-channel
-    qualification, and the PCB record carries no room/channel field to add
-    one. So a multi-channel part would hand every one of its placements the
-    identical return pads: N independent elements stacked on one node,
-    multiplying the injected current with no diagnostic. Refuse instead, and
-    say what to do about it.
+    On a part placed several times (a repeated sheet), each placement's
+    ``*_DES`` terminal is scoped to the copy of the listed part that belongs
+    with it - see :func:`_scope_des_placements`. A listed part placed only
+    once has no copies to choose between, so every placement shares its pads:
+    N elements on one node, carrying N times the current there. That is right
+    when every channel really does return through the one connector, and
+    wrong when each channel was meant to have its own - so say it once.
     """
     if len(pcb_indices) <= 1:
-        return False
-    declared = [
-        _channel_key(suffix, idx)
-        for suffix in ("P_DES", "N_DES")
-        if _ci_get(params, _channel_key(suffix, idx)) is not None
+        return
+    for suffix in ("P_DES", "N_DES"):
+        key = _channel_key(suffix, idx)
+        des_list = _split_pin_list(_ci_get(params, key))
+        for des in des_list or ():
+            if len(_find_pcb_instances(proj, des)) != 1:
+                continue
+            _append_warning_once(
+                result,
+                f"{role_diag}: {key}={des} names a part placed once, so all "
+                f"{len(pcb_indices)} placements of "
+                f"{role_diag.split(' on ', 1)[-1]} share its pads (their "
+                f"currents add there). Intended if every channel returns "
+                f"through {des}; otherwise name each channel's own part.",
+            )
+
+
+def _sheet_path_for_scope(
+    proj: ExtractedProject, pcb_index: int,
+) -> tuple[str, ...]:
+    """A placement's position in the sheet hierarchy, for pairing parts.
+
+    The readable sheet path (:func:`_placement_sheet_path`) when the PCB
+    carries one, else the ``SOURCEUNIQUEID`` path without its last segment
+    (the component itself), so two parts on one sheet instance compare equal.
+    """
+    path = _placement_sheet_path(proj, pcb_index)
+    if path:
+        return path
+    segs = _source_unique_id_segments(
+        proj.pcb_components[pcb_index].source_unique_id or "")
+    return tuple(s.upper() for s in segs[:-1])
+
+
+def _common_prefix_len(a: tuple[str, ...], b: tuple[str, ...]) -> int:
+    n = 0
+    for x, y in zip(a, b):
+        if x != y:
+            break
+        n += 1
+    return n
+
+
+def _scope_des_placements(
+    proj: ExtractedProject,
+    des: str,
+    placements: list[int],
+    host_pcb_index: int,
+    host_nets: set[int],
+) -> tuple[list[int], str | None]:
+    """Pick the placements of ``*_DES`` part ``des`` that go with one host.
+
+    A part on a repeated sheet is placed once per channel, and so may the
+    part its ``*_DES`` names (``J3`` → ``J3_SL8M1`` … ``J3_SL8M8``). Each host
+    placement must use its own copy, not all of them. In order:
+
+    1. *By net* - the copies with a pad on a net this terminal reaches on the
+       host itself (``host_nets``). A channel-local net (a DAC output, a
+       per-channel rail) singles out the copy at once.
+    2. *By sheet path* - among those left, the copies sharing the longest run
+       of the host's sheet path from the top (``SL8M3/VDAC1B`` pairs with
+       ``SL8M3``, not ``SL8M5``).
+
+    Returns ``(placements, error)``; ``error`` is set, and the list empty,
+    when no copy can be told apart from the others.
+    """
+    if len(placements) <= 1:
+        return list(placements), None
+    cands = list(placements)
+    if host_nets:
+        pads_by = _pads_by_component_all(proj)
+        on_net = [
+            ix for ix in cands
+            if any(p.net_index in host_nets for p in pads_by.get(ix, ()))
+        ]
+        if len(on_net) == 1:
+            return on_net, None
+        if on_net:
+            cands = on_net
+    host_path = _sheet_path_for_scope(proj, host_pcb_index)
+    scored = [
+        (_common_prefix_len(_sheet_path_for_scope(proj, ix), host_path), ix)
+        for ix in cands
     ]
-    if not declared:
-        return False
-    names = ", ".join(proj.pcb_components[i].designator for i in pcb_indices)
-    result.errors.append(
-        f"{role_diag}: {' + '.join(declared)} cannot be used on a "
-        f"multi-channel part - it is placed {len(pcb_indices)} times "
-        f"({names}) and a designator list resolves the same pads for every "
-        f"placement, so each channel would drive the identical node. "
-        f"Annotate each channel's connector on its own component, or use "
-        f"{_channel_key('N_NET', idx)} / {_channel_key('N_PINS', idx)} on "
-        f"the host."
+    best = max(score for score, _ix in scored)
+    if best > 0:
+        chosen = [ix for score, ix in scored if score == best]
+        if len(chosen) == 1:
+            return chosen, None
+        cands = chosen
+    host = proj.pcb_components[host_pcb_index].designator
+    names = ", ".join(proj.pcb_components[ix].designator for ix in cands)
+    return [], (
+        f"{des} is placed {len(placements)} times and {len(cands)} of them "
+        f"({names}) fit {host} equally well - none is singled out by a pad "
+        f"on this terminal's net or by sharing {host}'s sheet. Name the "
+        f"part's copy per channel (a PDN[<sheet>]_ override), or use the "
+        f"host's own pins"
     )
-    return True
 
 
 def _resolve_single_terminal(
@@ -4435,13 +4837,11 @@ def _parse_source(comp, proj, enabled_layers, result,
         role_diag = f"SOURCE on {_channel_label(logical, idx)}"
         # Judged against every placement of the logical part, not against
         # ``pcb_indices``: a sheet-bound directive is pre-split into one
-        # source per placement, so the local list no longer shows the fan-out
-        # this guard exists to refuse.
-        if _reject_des_on_multi_instance(
+        # source per placement, so the local list no longer shows the fan-out.
+        _note_shared_des_on_multi_instance(
             _materialize_channel_params(comp.parameters, idx, "SOURCE"),
             idx, sibling_indices, proj, role_diag, result,
-        ):
-            continue
+        )
         for pcb_idx in pcb_indices:
             params = _materialize_channel_params(
                 _instance_pdn_params(comp, proj, pcb_idx, result=result),
@@ -4505,6 +4905,7 @@ def _parse_source(comp, proj, enabled_layers, result,
                 param_diag=value_diag,
                 ignore_pins=ignore_pins,
                 allow_pins=allow_pins,
+                des_scope_host=pcb_idx if multi else None,
             )
             if pair is None:
                 continue
@@ -4566,11 +4967,10 @@ def _parse_sink(comp, proj, enabled_layers, result,
         role_diag = f"SINK on {_channel_label(logical, idx)}"
         # See _parse_source: judged against every placement of the logical
         # part, not against the pre-split ``pcb_indices``.
-        if _reject_des_on_multi_instance(
+        _note_shared_des_on_multi_instance(
             _materialize_channel_params(comp.parameters, idx, "SINK"),
             idx, sibling_indices, proj, role_diag, result,
-        ):
-            continue
+        )
         for pcb_idx in pcb_indices:
             params = _materialize_channel_params(
                 _instance_pdn_params(comp, proj, pcb_idx, result=result),
@@ -4641,6 +5041,7 @@ def _parse_sink(comp, proj, enabled_layers, result,
                 param_diag=value_diag,
                 ignore_pins=ignore_pins,
                 allow_pins=allow_pins,
+                des_scope_host=pcb_idx if multi else None,
             )
             if pair is None:
                 continue
@@ -5330,6 +5731,60 @@ def _lookup_inferred_vin(
         net = parent
 
 
+def _infer_regulator_vin(
+    in_p_net: str | None,
+    supply_map: dict[str, float],
+    *,
+    series_graph: _SeriesVinGraph | None = None,
+    proj: ExtractedProject | None = None,
+    net_remap: dict[int, int] | None = None,
+    pcb_index: int | None = None,
+    declared_supply: frozenset[str] | None = None,
+) -> tuple[float | None, str | None, int]:
+    """Nominal input voltage of a regulator / driver fed from ``in_p_net``.
+
+    Looks the rail up among the declared supplies first (walking SERIES
+    edges upstream), then by the net's aliases, then in the full map without
+    the SERIES walk. Returns ``(vin, failure, hops)`` as
+    :func:`_lookup_inferred_vin` does; ``vin`` is ``None`` (or not positive)
+    when nothing was found.
+    """
+    lookup_map = (
+        {k: v for k, v in supply_map.items() if k in declared_supply}
+        if declared_supply is not None else supply_map
+    )
+    lookup_net = (
+        _canonical_supply_net_name(proj, in_p_net, net_remap, pcb_index=pcb_index)
+        if proj is not None and in_p_net else in_p_net
+    )
+    vin, vin_failure, vin_hops = _lookup_inferred_vin(
+        lookup_net, lookup_map, graph=series_graph,
+    )
+    if (vin is None or vin <= 0) and proj is not None:
+        for name in _supply_net_lookup_aliases(proj, in_p_net, pcb_index):
+            cand, fail, hops = _lookup_inferred_vin(
+                name, lookup_map, graph=series_graph,
+            )
+            if cand is not None and cand > 0:
+                vin, vin_failure, vin_hops = cand, fail, hops
+                break
+    if vin is None or vin <= 0:
+        fb_vin, fb_fail, fb_hops = _lookup_inferred_vin(
+            lookup_net, supply_map, graph=None,
+        )
+        if fb_vin is not None and fb_vin > 0:
+            vin, vin_failure, vin_hops = fb_vin, fb_fail, fb_hops
+        elif (vin is None or vin <= 0) and proj is not None:
+            for name in _supply_net_lookup_aliases(proj, in_p_net, pcb_index):
+                fb_vin, fb_fail, fb_hops = _lookup_inferred_vin(
+                    name, supply_map, graph=None,
+                )
+                if fb_vin is not None and fb_vin > 0:
+                    vin, vin_failure, vin_hops = fb_vin, fb_fail, fb_hops
+                    break
+    return vin, vin_failure, vin_hops
+
+
 def _resolve_regulator_gain(
     params: dict[str, str],
     idx: int | None,
@@ -5418,39 +5873,11 @@ def _resolve_regulator_gain(
     if topo_raw is not None and topo_raw.strip().upper() == "INVERTER":
         return 1.0 / eff, reg_type, eff, False
 
-    lookup_map = (
-        {k: v for k, v in supply_map.items() if k in declared_supply}
-        if declared_supply is not None else supply_map
+    vin, vin_failure, vin_hops = _infer_regulator_vin(
+        in_p_net, supply_map, series_graph=series_graph, proj=proj,
+        net_remap=net_remap, pcb_index=pcb_index,
+        declared_supply=declared_supply,
     )
-    lookup_net = (
-        _canonical_supply_net_name(proj, in_p_net, net_remap, pcb_index=pcb_index)
-        if proj is not None and in_p_net else in_p_net
-    )
-    vin, vin_failure, vin_hops = _lookup_inferred_vin(
-        lookup_net, lookup_map, graph=series_graph,
-    )
-    if (vin is None or vin <= 0) and proj is not None:
-        for name in _supply_net_lookup_aliases(proj, in_p_net, pcb_index):
-            cand, fail, hops = _lookup_inferred_vin(
-                name, lookup_map, graph=series_graph,
-            )
-            if cand is not None and cand > 0:
-                vin, vin_failure, vin_hops = cand, fail, hops
-                break
-    if vin is None or vin <= 0:
-        fb_vin, fb_fail, fb_hops = _lookup_inferred_vin(
-            lookup_net, supply_map, graph=None,
-        )
-        if fb_vin is not None and fb_vin > 0:
-            vin, vin_failure, vin_hops = fb_vin, fb_fail, fb_hops
-        elif (vin is None or vin <= 0) and proj is not None:
-            for name in _supply_net_lookup_aliases(proj, in_p_net, pcb_index):
-                fb_vin, fb_fail, fb_hops = _lookup_inferred_vin(
-                    name, supply_map, graph=None,
-                )
-                if fb_vin is not None and fb_vin > 0:
-                    vin, vin_failure, vin_hops = fb_vin, fb_fail, fb_hops
-                    break
     in_key = _channel_key("IN_P_NET", idx)
     if vin is None or vin <= 0:
         if vin_failure == "ambiguous":
@@ -5544,6 +5971,7 @@ def _parse_regulator(comp, proj, enabled_layers, result,
     specs: list[RegulatorSpec] = []
     multi = _sibling_pcb_count(proj, comp.lookup_designator) > 1
     logical = comp.lookup_designator
+    _warn_shared_quiescent(discovery, indices, "REGULATOR", logical, result)
     # Hoisted: a linear scan of every schematic component, independent of
     # channel and placement. The cheap filters stay per-instance below.
     sch_ignored = _sch_ignored_pins(
@@ -5691,6 +6119,410 @@ def _parse_regulator(comp, proj, enabled_layers, result,
     return specs
 
 
+def _warn_shared_quiescent(
+    params: dict[str, str],
+    indices: list[int | None],
+    role: str,
+    logical: str,
+    result: AnnotationResult,
+) -> None:
+    """Warn when an unindexed ``PDN_QUIESCENT`` reaches several channels.
+
+    Unindexed parameters are templates, so ``PDN_QUIESCENT`` is drawn once
+    per channel that does not set its own. That is right for a per-output
+    standby current, and wrong - by the channel count - for the part's total,
+    which is what a datasheet usually quotes.
+    """
+    raw = _ci_get(params, _channel_key("QUIESCENT", None))
+    if raw is None:
+        return
+    try:
+        iq = parse_si_value(raw)
+    except ValueError:
+        return  # the parser reports the bad value itself
+    if iq <= 0:
+        return
+    sharing = [
+        idx for idx in indices
+        if idx is None or (
+            _ci_get(params, _channel_key("QUIESCENT", idx)) is None
+            and "QUIESCENT" in _inheritable_suffixes(params, idx, role)
+        )
+    ]
+    if len(sharing) < 2:
+        return
+    first = next((i for i in sharing if i is not None), None)
+    labels = ", ".join(_channel_label(logical, i) for i in sharing)
+    _append_warning_once(
+        result,
+        f"{role} on {logical}: PDN_QUIESCENT={raw.strip()} is drawn by each "
+        f"of its {len(sharing)} channels ({labels}), {len(sharing)} x in all. "
+        f"If it is the part's total standby current, set it on one channel "
+        f"only ({_channel_key('QUIESCENT', first)}) and leave PDN_QUIESCENT "
+        f"unset.",
+    )
+
+
+def _terminal_pin_from_pad(
+    pad: RawPad, enabled_layers: list[int], component_designator: str,
+) -> TerminalPin:
+    layer = _terminal_layer_for_pad(pad, enabled_layers)
+    return TerminalPin(
+        pad_designator=pad.designator,
+        layer_id=layer,
+        net_index=pad.net_index,
+        point=pad.center,
+        pad_polygon=_pad_polygon(pad, layer),
+        component_designator=component_designator,
+    )
+
+
+def _resolve_driver_load(
+    proj: ExtractedProject,
+    params: dict[str, str],
+    idx: int | None,
+    out_p: TerminalSpec,
+    out_n: TerminalSpec,
+    enabled_layers: list[int],
+    inst_diag: str,
+    value_diag: str,
+    result: AnnotationResult,
+    net_remap: dict[int, int] | None = None,
+    schdoc_name: str | None = None,
+) -> tuple[TerminalSpec, TerminalSpec] | None:
+    """The load terminals of one DRIVER channel: ``(p, n)``, or ``None``.
+
+    *P* is every pad of the ``LOAD_DES`` part(s) on the net the driver's
+    output pins sit on (narrowed by ``LOAD_P_PINS``). The net, not the
+    designator, picks the copy: on a repeated sheet only the connector copy
+    in the driver's own channel has a pad on that channel's output net.
+
+    *N* comes from the same placement(s): ``LOAD_N_PINS``, the pads on
+    ``LOAD_N_NET``, or - when neither is given - the pads on the net(s) of
+    the driver's own ``OUT_N`` pins (the load returns to the driver's
+    reference, usually GND).
+    """
+    des_key = _channel_key("LOAD_DES", idx)
+    p_pins_key = _channel_key("LOAD_P_PINS", idx)
+    n_net_key = _channel_key("LOAD_N_NET", idx)
+    n_pins_key = _channel_key("LOAD_N_PINS", idx)
+    des_list = _split_pin_list(_ci_get(params, des_key))
+    if not des_list:
+        _append_error_once(
+            result,
+            f"{value_diag}: missing {des_key} - the part(s) the load sits on, "
+            f"e.g. the connector the output leaves the board through",
+        )
+        return None
+    out_nets = sorted({p.net_index for p in out_p.pins if p.net_index != NO_NET})
+    if len(out_nets) != 1:
+        names = ", ".join(proj.nets[n].name for n in out_nets) or "none"
+        _append_error_once(
+            result,
+            f"{inst_diag}: the output pins sit on {len(out_nets)} nets "
+            f"({names}) - a DRIVER channel drives one net. Give each output "
+            f"its own channel, or set {_channel_key('SPLIT', idx)}=NET to make "
+            f"one channel per net.",
+        )
+        return None
+    out_net = out_nets[0]
+    out_net_name = proj.nets[out_net].name
+    ret_nets = {p.net_index for p in out_n.pins if p.net_index != NO_NET}
+    p_filter = _split_pin_list(_ci_get(params, p_pins_key))
+    p_wanted = {s.upper() for s in p_filter} if p_filter else None
+    n_net = _ci_get(params, n_net_key)
+    n_filter = _split_pin_list(_ci_get(params, n_pins_key))
+    n_wanted = {s.upper() for s in n_filter} if n_filter else None
+    pads_by = _pads_by_component_all(proj)
+
+    p_pins: list[TerminalPin] = []
+    n_pins: list[TerminalPin] = []
+    errors: list[str] = []
+    seen: set[str] = set()
+    for des in des_list:
+        if des.upper() in seen:
+            continue
+        seen.add(des.upper())
+        placements = _find_pcb_instances(proj, des)
+        if not placements:
+            errors.append(f"{inst_diag}: {des_key} {des!r} not found on the PCB")
+            continue
+        hit = False
+        for ix in placements:
+            pcb = proj.pcb_components[ix]
+            pads = pads_by.get(ix, [])
+            on_out = [
+                p for p in pads if p.net_index == out_net
+                and (p_wanted is None or p.designator.upper() in p_wanted)
+            ]
+            if not on_out:
+                continue
+            hit = True
+            p_pins.extend(
+                _terminal_pin_from_pad(p, enabled_layers, pcb.designator)
+                for p in on_out
+            )
+            if n_net is not None:
+                spec, errs, _tier = _resolve_terminal(
+                    proj, ix, n_net, None, enabled_layers,
+                    f"{inst_diag} load N ({pcb.designator})",
+                    warnings=result.warnings, net_remap=net_remap,
+                    sch_lookup_designator=pcb.source_designator or pcb.designator,
+                    schdoc_name=schdoc_name,
+                )
+                if spec is None:
+                    errors.extend(errs)
+                    continue
+                ret = [
+                    pin for pin in spec.pins
+                    if n_wanted is None or pin.pad_designator.upper() in n_wanted
+                ]
+                where = f"on {n_net!r}"
+            else:
+                ret = [
+                    _terminal_pin_from_pad(p, enabled_layers, pcb.designator)
+                    for p in pads
+                    if (p.designator.upper() in n_wanted if n_wanted is not None
+                        else p.net_index in ret_nets)
+                ]
+                where = (f"among {n_pins_key}={','.join(n_filter or [])}"
+                         if n_wanted is not None
+                         else "on the driver's OUT_N net "
+                         f"({', '.join(proj.nets[n].name for n in sorted(ret_nets))}) "
+                         f"- set {n_net_key} for the load's return")
+            if not ret:
+                errors.append(
+                    f"{inst_diag}: load on {pcb.designator} has no return "
+                    f"pad {where}"
+                )
+                continue
+            n_pins.extend(ret)
+        if not hit:
+            among = f" among {p_pins_key}={','.join(p_filter)}" if p_filter else ""
+            errors.append(
+                f"{inst_diag}: {des_key} {des!r} has no pad on the driver's "
+                f"output net {out_net_name!r}{among}"
+            )
+    if p_wanted is not None and p_pins:
+        missing = p_wanted - {p.pad_designator.upper() for p in p_pins}
+        if missing:
+            errors.append(
+                f"{inst_diag}: {p_pins_key} pin(s) {sorted(missing)} are not "
+                f"on the output net {out_net_name!r}"
+            )
+    for err in errors:
+        _append_error_once(result, err)
+    if errors or not p_pins or not n_pins:
+        return None
+    p_keys = {_terminal_pin_overlap_key(p) for p in p_pins}
+    clash = sorted({
+        p.pad_designator for p in n_pins
+        if _terminal_pin_overlap_key(p) in p_keys
+    })
+    if clash:
+        _append_error_once(
+            result,
+            f"{inst_diag}: load pin(s) {', '.join(clash)} are on both the "
+            f"output net and the return - set {n_pins_key} or {n_net_key}",
+        )
+        return None
+    n_label = n_net or (
+        proj.nets[min(ret_nets)].name if ret_nets and n_wanted is None else None)
+    return (
+        TerminalSpec(pins=tuple(p_pins), requested_net=out_net_name),
+        TerminalSpec(pins=tuple(n_pins), requested_net=n_label),
+    )
+
+
+def _parse_driver(comp, proj, enabled_layers, result,
+                  net_remap=None, supply_map=None, only_indices=None,
+                  series_graph=None, declared_supply=None):
+    """Parse ``PDN_ROLE=DRIVER`` channels.
+
+    A DRIVER is an output that passes its load's current from a supply pin
+    to an output pin - a DAC output, a laser / LED / SOA driver, a load
+    switch. The current is set once, as the load's ``PDN_I``, and each
+    channel yields two directives:
+
+    * a :class:`RegulatorSpec` with gain 1 on the host part: its output
+      pins (``OUT_*``) are held at ``PDN_V`` and its supply pins (``IN_*``)
+      draw exactly what the output delivers, plus ``PDN_QUIESCENT``;
+    * a :class:`SinkSpec` drawing ``PDN_I`` at the load - the pads of the
+      ``LOAD_DES`` part(s) on the driver's output net, returning on the same
+      part(s) (see :func:`_resolve_driver_load`).
+
+    Both carry the host's designator and the channel's index. ``PDN_V`` is
+    optional: it defaults to the input rail's nominal voltage (no headroom),
+    which leaves the copper drops unchanged but books no dissipation in the
+    driver.
+    """
+    role_diag_base = f"DRIVER on {comp.designator}"
+    discovery = _discovery_pdn_params(comp, proj)
+    if _has_single_net_params(discovery, only_indices):
+        result.errors.append(
+            f"{role_diag_base}: PDN_NET is only valid on SOURCE/SINK - a "
+            f"DRIVER has an output pair, a supply pair and a load; use "
+            f"PDN_OUT_P_NET / PDN_OUT_N_NET / PDN_IN_P_NET / PDN_IN_N_NET and "
+            f"PDN_LOAD_DES"
+        )
+        return []
+    if only_indices is not None:
+        indices = list(only_indices)
+    else:
+        indices = _discover_channel_indices(discovery, "I")
+        if not indices:
+            _append_error_once(
+                result,
+                f"DRIVER on {comp.lookup_designator}: missing PDN_I (or "
+                f"PDN<n>_I for an indexed channel) - the load current",
+            )
+            return []
+
+    pcb_indices = _pcb_indices_for_source(comp, proj)
+    if not pcb_indices:
+        result.errors.append(
+            f"{role_diag_base}: component {comp.designator!r} is not placed "
+            f"on the PCB"
+        )
+        return []
+    if len(pcb_indices) > 1:
+        names = ", ".join(proj.pcb_components[i].designator for i in pcb_indices)
+        result.warnings.append(
+            f"DRIVER on {comp.designator}: expanding to "
+            f"{len(pcb_indices)} multi-channel PCB instances ({names})"
+        )
+    if supply_map is None:
+        supply_map = {}
+
+    specs: list = []
+    multi = _sibling_pcb_count(proj, comp.lookup_designator) > 1
+    logical = comp.lookup_designator
+    _warn_shared_quiescent(discovery, indices, "DRIVER", logical, result)
+    sch_ignored = _sch_ignored_pins(
+        proj, comp.lookup_designator, comp.schdoc_name,
+    )
+    for idx in indices:
+        role_diag = f"DRIVER on {_channel_label(logical, idx)}"
+        for pcb_idx in pcb_indices:
+            params = _materialize_channel_params(
+                _instance_pdn_params(comp, proj, pcb_idx, result=result),
+                idx, "DRIVER",
+            )
+            ignore_pins = _ignore_pins_for_channel(params, idx, sch_ignored)
+            allow_pins = _allow_pins_for_part(params)
+            pcb_des = proj.pcb_components[pcb_idx].designator
+            inst_diag = (
+                f"DRIVER on {_channel_label(pcb_des, idx)}"
+                if multi else role_diag
+            )
+            value_diag = role_diag if multi else inst_diag
+            i_key = _channel_key("I", idx)
+            i = _require_value(params, i_key, value_diag, result)
+            if i is None:
+                continue
+            if i < 0:
+                _append_error_once(
+                    result, f"{value_diag}: {i_key} must be >= 0, got {i:g}")
+                continue
+            v_key = _channel_key("V", idx)
+            v: float | None = None
+            if _ci_get(params, v_key) is not None:
+                v = _optional_value(params, v_key, value_diag, result)
+                if v is None:
+                    continue
+            q_key = _channel_key("QUIESCENT", idx)
+            quiescent = 0.0
+            if _ci_get(params, q_key) is not None:
+                iq = _optional_value(params, q_key, value_diag, result)
+                if iq is None:
+                    continue
+                if iq < 0:
+                    _append_error_once(
+                        result, f"{value_diag}: {q_key} must be >= 0")
+                    continue
+                quiescent = iq
+            min_v = _optional_value(
+                params, _channel_key("MIN_V", idx), value_diag, result)
+            max_v = _optional_value(
+                params, _channel_key("MAX_V", idx), value_diag, result)
+            pin_r = _optional_value(
+                params, _channel_key("PIN_R", idx), value_diag, result)
+            out = _resolve_two_terminal(
+                proj, pcb_idx, params,
+                _channel_key("OUT_P_NET", idx), _channel_key("OUT_N_NET", idx),
+                _channel_key("OUT_P_PINS", idx), _channel_key("OUT_N_PINS", idx),
+                enabled_layers, f"{inst_diag} OUT", result,
+                net_remap=net_remap,
+                sch_lookup_designator=comp.lookup_designator,
+                schdoc_name=comp.schdoc_name,
+                param_diag=f"{value_diag} OUT",
+                ignore_pins=ignore_pins,
+                allow_pins=allow_pins,
+            )
+            in_ = _resolve_two_terminal(
+                proj, pcb_idx, params,
+                _channel_key("IN_P_NET", idx), _channel_key("IN_N_NET", idx),
+                _channel_key("IN_P_PINS", idx), _channel_key("IN_N_PINS", idx),
+                enabled_layers, f"{inst_diag} IN", result,
+                net_remap=net_remap,
+                sch_lookup_designator=comp.lookup_designator,
+                schdoc_name=comp.schdoc_name,
+                param_diag=f"{value_diag} IN",
+                ignore_pins=ignore_pins,
+                allow_pins=allow_pins,
+            )
+            if out is None or in_ is None:
+                continue
+            load = _resolve_driver_load(
+                proj, params, idx, out[0], out[1], enabled_layers,
+                inst_diag, value_diag, result,
+                net_remap=net_remap, schdoc_name=comp.schdoc_name,
+            )
+            if load is None:
+                continue
+            if v is None:
+                in_p_net = (_ci_get(params, _channel_key("IN_P_NET", idx))
+                            or _terminal_net_name(proj, in_[0]))
+                vin, _fail, _hops = _infer_regulator_vin(
+                    in_p_net, supply_map, series_graph=series_graph,
+                    proj=proj, net_remap=net_remap, pcb_index=pcb_idx,
+                    declared_supply=declared_supply,
+                )
+                if vin is None or vin <= 0:
+                    _append_error_once(
+                        result,
+                        f"{value_diag}: {v_key} is not set and the input rail "
+                        f"{in_p_net!r} has no known voltage to default it to "
+                        f"- set {v_key} to the output's level",
+                    )
+                    continue
+                v = vin
+                note = (
+                    f"{value_diag}: {v_key} not set - the output is held at "
+                    f"the input rail's {vin:g} V. Copper drops are the same "
+                    f"either way; set {v_key} to the real output level for "
+                    f"the driver's dissipation and the load's MIN_V / MAX_V "
+                    f"checks."
+                )
+                if note not in result.infos:
+                    result.infos.append(note)
+            specs.append(RegulatorSpec(
+                designator=pcb_des, schdoc_name=comp.schdoc_name,
+                voltage=v, gain=1.0,
+                out_p=out[0], out_n=out[1],
+                in_p=in_[0], in_n=in_[1],
+                channel_index=idx,
+                quiescent_current=quiescent,
+            ))
+            specs.append(SinkSpec(
+                designator=pcb_des, schdoc_name=comp.schdoc_name,
+                current=i, p=load[0], n=load[1], channel_index=idx,
+                min_voltage=min_v, max_voltage=max_v,
+                pin_coupling_ohm=pin_r,
+            ))
+    return specs
+
+
 def _parse_path(comp, proj, enabled_layers, result,
                 net_remap=None, supply_map=None, only_indices=None,
                 series_graph=None, **_kw):
@@ -5708,6 +6540,7 @@ _PARSER_BY_ROLE = {
     "SINK": _parse_sink,
     "SERIES": _parse_resistance,
     "REGULATOR": _parse_regulator,
+    "DRIVER": _parse_driver,
     "PATH": _parse_path,
     "FREEWHEEL": _parse_freewheel,
 }
@@ -6514,6 +7347,169 @@ def _synth_nettie_directives(
 
 # --- public entry -------------------------------------------------------------
 
+# The terminal PDN<n>_SPLIT=NET fans out, per role: the side a multi-output
+# part spreads over several nets (each output its own net, one return).
+_SPLIT_SIDE_BY_ROLE: dict[str, str] = {
+    "SOURCE": "P_PINS", "SINK": "P_PINS",
+    "REGULATOR": "OUT_P_PINS", "DRIVER": "OUT_P_PINS",
+}
+# Not copied onto the channels a split creates: the role is written out
+# explicitly, SPLIT is consumed, the pin allowlists are part-wide, and a
+# QUIESCENT draw belongs to the part once, not once per output (it stays on
+# the channel that was split).
+_SPLIT_NOT_COPIED: frozenset[str] = (
+    frozenset({"ROLE", "SPLIT", "QUIESCENT"}) | _PART_WIDE_PIN_FILTER_SUFFIXES
+)
+
+
+def _is_split_key(key: str) -> bool:
+    m = _INDEXED_KEY_RE.match(str(key).strip())
+    return m is not None and m.group(2).strip().upper() == "SPLIT"
+
+
+def _split_channels_by_net(
+    proj: ExtractedProject,
+    comp: PdnParameterSource,
+    result: AnnotationResult,
+) -> dict[str, str]:
+    """``comp``'s parameters with every ``PDN<n>_SPLIT=NET`` channel fanned out.
+
+    The channel's pin list (``P_PINS`` for SOURCE / SINK, ``OUT_P_PINS`` for
+    REGULATOR / DRIVER) is grouped by the net each pin sits on. The first
+    group stays on the channel; each further group becomes a new indexed
+    channel - numbered after the highest index the part already uses - with
+    the same role and parameters (its value is not divided: ``PDN_I=30mA``
+    over eight nets is eight 30 mA loads). A QUIESCENT draw stays on the
+    original channel only. The SPLIT keys themselves are consumed.
+    """
+    params = comp.parameters
+    out = {k: v for k, v in params.items() if not _is_split_key(k)}
+    part_role = _part_role_default(params)
+    grouped = _resolve_channel_roles(
+        params, part_role, comp.designator, AnnotationResult(),
+        report_errors=False,
+    )
+    pcb_indices = _pcb_indices_for_source(comp, proj)
+    used = {
+        int(m.group(1)) for k in params
+        if (m := _INDEXED_KEY_RE.match(str(k).strip())) and m.group(1)
+    }
+    next_idx = max(used, default=0) + 1
+    pads_by = _pads_by_component_all(proj)
+    for role, idxs in grouped.items():
+        for idx in idxs:
+            raw = _channel_get(params, "SPLIT", idx, role)
+            if raw is None or not str(raw).strip():
+                continue
+            key = _channel_key("SPLIT", idx)
+            label = _channel_label(comp.lookup_designator, idx)
+            if raw.strip().upper() != "NET":
+                _append_error_once(
+                    result, f"{label}: {key}={raw!r} - the only split is NET")
+                continue
+            side = _SPLIT_SIDE_BY_ROLE.get(role)
+            if side is None:
+                _append_error_once(
+                    result,
+                    f"{label}: {key} applies to SOURCE / SINK / REGULATOR / "
+                    f"DRIVER channels, not {role} (ignored)",
+                )
+                continue
+            side_key = _channel_key(side, idx)
+            mat = _materialize_channel_params(params, idx, role)
+            pins = _split_pin_list(_ci_get(mat, side_key))
+            if not pins:
+                _append_error_once(
+                    result,
+                    f"{label}: {key}=NET makes one channel per net of "
+                    f"{side_key}, but the channel has no {side_key}",
+                )
+                continue
+            if not pcb_indices:
+                continue  # the role parser reports the unplaced part
+            partitions: list[list[list[str]]] = []
+            for ix in pcb_indices:
+                net_of: dict[str, int] = {}
+                for p in pads_by.get(ix, ()):
+                    if p.net_index != NO_NET:
+                        net_of.setdefault(p.designator.upper(), p.net_index)
+                missing = [pin for pin in pins if pin.upper() not in net_of]
+                if missing:
+                    _append_error_once(
+                        result,
+                        f"{label}: {side_key} pin(s) {missing} have no net on "
+                        f"{proj.pcb_components[ix].designator} - {key}=NET "
+                        f"cannot group them",
+                    )
+                    partitions = []
+                    break
+                by_net: dict[int, list[str]] = {}
+                for pin in pins:
+                    by_net.setdefault(net_of[pin.upper()], []).append(pin)
+                partitions.append(list(by_net.values()))
+            if not partitions:
+                continue
+            if any(part != partitions[0] for part in partitions[1:]):
+                _append_error_once(
+                    result,
+                    f"{label}: {key}=NET - {side_key} groups into different "
+                    f"nets on different placements of {comp.lookup_designator}; "
+                    f"give each output its own channel instead",
+                )
+                continue
+            groups = partitions[0]
+            if len(groups) < 2:
+                continue
+            channel_vals: dict[str, str] = {}
+            for k, v in mat.items():
+                m = _INDEXED_KEY_RE.match(str(k).strip())
+                if m is None:
+                    continue
+                ch = int(m.group(1)) if m.group(1) else None
+                suffix = m.group(2).strip().upper()
+                if ch == idx and suffix not in _SPLIT_NOT_COPIED:
+                    channel_vals[suffix] = v
+            _ci_set(out, side_key, ",".join(groups[0]))
+            made = [f"#{idx if idx is not None else '-'} pins {','.join(groups[0])}"]
+            for group in groups[1:]:
+                new = next_idx
+                next_idx += 1
+                for suffix, v in channel_vals.items():
+                    out[_channel_key(suffix, new)] = v
+                out[_channel_key("ROLE", new)] = role
+                out[_channel_key(side, new)] = ",".join(group)
+                if role in ("REGULATOR", "DRIVER"):
+                    out[_channel_key("QUIESCENT", new)] = "0"
+                made.append(f"#{new} pins {','.join(group)}")
+            note = (
+                f"{label}: {key}=NET made one {role} channel per net of "
+                f"{side_key}: {'; '.join(made)}"
+            )
+            if note not in result.infos:
+                result.infos.append(note)
+    return out
+
+
+def _expand_split_channels(
+    proj: ExtractedProject,
+    sources: list[PdnParameterSource],
+    result: AnnotationResult,
+) -> list[PdnParameterSource]:
+    """Fan out ``PDN<n>_SPLIT=NET`` channels (see :func:`_split_channels_by_net`).
+
+    Runs on the parameter sources before anything reads their channels, so
+    every later pass - roles, supply voltages, the parsers - sees ordinary
+    indexed channels with their own labels.
+    """
+    out: list[PdnParameterSource] = []
+    for comp in sources:
+        if any(_is_split_key(k) for k in comp.parameters):
+            comp = replace(
+                comp, parameters=_split_channels_by_net(proj, comp, result))
+        out.append(comp)
+    return out
+
+
 def parse_annotations(proj: ExtractedProject,
                       enabled_layers: list[int] | None = None,
                       skip_designators: set[str] | None = None,
@@ -6598,6 +7594,7 @@ def parse_annotations(proj: ExtractedProject,
     parameter_sources = _expand_sheet_bound_parameter_sources(
         proj, parameter_sources, result,
     )
+    parameter_sources = _expand_split_channels(proj, parameter_sources, result)
     no_auto_bridge_u = {d.strip().upper() for d in (no_auto_bridge or set())}
     # Low-value resistors FYPA models on its own. Kept out of the main loop
     # below (parsed separately so their failures stay warnings), but every
@@ -6674,7 +7671,7 @@ def parse_annotations(proj: ExtractedProject,
                 "supply_map": supply_map,
                 "series_graph": series_graph,
             }
-            if role == "REGULATOR":
+            if role in ("REGULATOR", "DRIVER"):
                 parser_kw["declared_supply"] = declared_supply
             specs = _PARSER_BY_ROLE[role](
                 comp, proj, enabled_layers, result, **parser_kw,
@@ -6688,7 +7685,7 @@ def parse_annotations(proj: ExtractedProject,
                     "only_indices": idxs,
                     "series_graph": series_graph,
                 }
-                if chan_role == "REGULATOR":
+                if chan_role in ("REGULATOR", "DRIVER"):
                     parser_kw["declared_supply"] = declared_supply
                 specs = _PARSER_BY_ROLE[chan_role](
                     comp, proj, enabled_layers, result, **parser_kw,
