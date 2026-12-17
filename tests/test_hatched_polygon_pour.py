@@ -16,8 +16,8 @@ Applying the solid-pour rules to it produced exactly the two symptoms reported:
 A third hazard is pinned here too: altium_monkey parses a missing `NET` field
 as ``int(record.get('NET', 0))``, so a net-less polygon is indistinguishable
 from one genuinely on net index 0. Inheriting that blindly attaches pour copper
-to whichever net happens to sit first in `Nets6` - 27 of the 134 polygons in
-the Corvette example carry no `NET` field at all.
+to whichever net happens to sit first in `Nets6` - on real boards many
+polygons carry no `NET` field at all.
 """
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ BOTTOM = 32
 def _mk_polygon(net_field: str | None, hatch_style: str | None):
     """One `Polygons6` record. ``net_field`` is the raw record's NET string -
     ``None`` means the field is absent, which is how Altium writes a net-less
-    polygon and how the Corvette example stores 27 of its pours."""
+    polygon."""
     return SimpleNamespace(
         net=int(net_field) if net_field not in (None, "") else 0,
         hatch_style=hatch_style,

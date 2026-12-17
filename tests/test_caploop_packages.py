@@ -13,8 +13,7 @@ from fypa.caploop.packages import (
 
 
 @pytest.mark.parametrize("footprint,expected", [
-    # Bare imperial codes - the common Altium convention, incl. the real
-    # footprints on ExampleDesigns/Imperial.
+    # Bare imperial codes - the common Altium convention.
     ("C_0402_SL", "0402"),
     ("C_0603_SL", "0603"),
     ("C_1210_SL", "1210"),
@@ -152,7 +151,7 @@ def test_metric_and_imperial_0603_are_disambiguated():
 
 
 @pytest.mark.parametrize("footprint", [
-    "FP-TCJD-MFG",        # tantalum D case, from ExampleDesigns/Imperial
+    "FP-TCJD-MFG",        # tantalum D case, manufacturer library footprint
     "CAP_RADIAL_5MM",
     "ELEC_THT_8x10",
     "",

@@ -671,9 +671,10 @@ class _UiBuildMixin:
         # GL-viewer resize via eventFilter) keeps it pinned bottom-left.
         self._scale_overlay = self.scale_controller.bar
         self._scale_overlay.setParent(self._gl_viewer)
-        # Hidden when there are no rails - the heatmap is empty so the
-        # scale strip has nothing meaningful to display.
-        self._scale_overlay.setVisible(bool(self._rails))
+        # Hidden when there are no rails, or no solve yet (an unsolved
+        # stub) - the heatmap is empty so the scale strip has nothing
+        # meaningful to display.
+        self._sync_scale_overlay_visible()
         self._position_scale_overlay()
 
         # "3D" mode tag - pinned bottom-right (the only free corner: the

@@ -235,6 +235,17 @@ class _FixesTabMixin:
             return state
         if not self._roi_available():
             from fypa.viewer.empty_state import ACTION_SOLVE
+            info = getattr(getattr(self, "solution", None), "solver_info",
+                           None)
+            skipped = (info.get("sensitivity_skipped")
+                       if isinstance(info, dict) else
+                       getattr(info, "sensitivity_skipped", ""))
+            if skipped:
+                return ("Copper fixes not ranked",
+                        f"Copper fixes were not ranked because {skipped}. "
+                        "Fix the copper the Messages tab's worst-residual "
+                        f"list points at, then run again to show {shows}.",
+                        ACTION_SOLVE)
             return ("Run again to rank fixes",
                     "This solution was saved before FYPA could rank copper "
                     f"fixes, or has no sinks. Run again to show {shows}.",

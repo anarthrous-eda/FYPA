@@ -199,3 +199,93 @@ def test_superlu_fallback_gives_the_same_adjoint(regulator, monkeypatch):
         assert (_layer_value_sum(alt, prob, "gnd", key)
                 == pytest.approx(_layer_value_sum(sol, prob, "gnd", key),
                                  rel=1e-6))
+
+
+def test_held_factor_solves_the_transpose():
+    """_HeldUnsymFactor(L.T) answers Lᵀx = b, batch after batch, from one
+    factorisation (the CSR view of Lᵀ that the solve hands it)."""
+    pytest.importorskip("pypardiso")
+    if not S._HAVE_PARDISO:
+        pytest.skip("PARDISO not available")
+    import scipy.sparse
+
+    rng = np.random.default_rng(3)
+    n = 400
+    L = (scipy.sparse.random(n, n, density=0.03, rng=rng, format="csc")
+         + scipy.sparse.eye(n) * 5.0).tocsc()
+    held = S._HeldUnsymFactor(L.T)
+    try:
+        for cols in (1, 16, 5):
+            x_true = rng.standard_normal((n, cols))
+            x = held.solve(L.T @ x_true)
+            assert np.abs(x.reshape(x_true.shape) - x_true).max() < 1e-9
+    finally:
+        held.free()
+
+
+def test_adjoint_batches_share_one_factorisation(monkeypatch, caplog):
+    """On an unsymmetric board with more targets than one batch, Lᵀ is
+    factorised once for every batch - not once per batch - and the adjoints
+    match the per-batch factorisation exactly."""
+    pytest.importorskip("pypardiso")
+    if not S._HAVE_PARDISO:
+        pytest.skip("PARDISO not available")
+    monkeypatch.setattr(S, "_ADJOINT_BATCH", 1)  # 2 targets -> 2 batches
+
+    def _no_held(*a, **k):
+        raise RuntimeError("held factorisation disabled for the reference")
+    with monkeypatch.context() as m:
+        m.setattr(S, "_HeldUnsymFactor", _no_held)
+        ref, prob, _ = _solve(regulator=True)
+
+    builds, per_call = [], []
+    real_held, real_unsym = S._HeldUnsymFactor, S._pardiso_solve_unsym
+
+    class _Counted(real_held):
+        def __init__(self, A):
+            builds.append(A.shape)
+            super().__init__(A)
+    monkeypatch.setattr(S, "_HeldUnsymFactor", _Counted)
+    monkeypatch.setattr(S, "_pardiso_solve_unsym",
+                        lambda L, r: per_call.append(1) or real_unsym(L, r))
+    caplog.set_level("INFO", logger="pdnsolver.solver")
+    sol, _, _ = _solve(regulator=True)
+
+    assert len(builds) == 1
+    progress = [r.getMessage() for r in caplog.records
+                if r.getMessage().startswith("Copper sensitivity: batch")]
+    assert [m.split(" done")[0] for m in progress] == [
+        "Copper sensitivity: batch 1/2", "Copper sensitivity: batch 2/2"]
+    assert len(per_call) == 1  # the forward solve only
+    for key in ("U1", "U2"):
+        assert _objective(sol, key) == _objective(ref, key)
+        assert (_layer_value_sum(sol, prob, "gnd", key)
+                == pytest.approx(_layer_value_sum(ref, prob, "gnd", key),
+                                 rel=1e-9))
+
+
+def test_failed_forward_solve_skips_sensitivity(monkeypatch):
+    """A forward solve that misses tolerance (a near-singular board) skips the
+    adjoint solves - they would be wrong in the same place and on a large
+    board cost tens of minutes - and records why."""
+    real = S._solve_robust
+
+    def _missed_tolerance(*a, **k):
+        v, _method, iters, _res = real(*a, **k)
+        return v, "direct-best-effort", iters, 1.0  # far above tolerance
+    monkeypatch.setattr(S, "_solve_robust", _missed_tolerance)
+
+    def _no_adjoint(*a, **k):
+        raise AssertionError("adjoint solved after a failed forward solve")
+    monkeypatch.setattr(S, "_solve_transposed_multi", _no_adjoint)
+
+    sol, _, _ = _solve(regulator=True)
+    assert sol.sensitivity == {}
+    assert all(ls.adjoints == {} for ls in sol.layer_solutions)
+    assert "near-singular" in sol.solver_info.sensitivity_skipped
+
+
+def test_sensitivity_not_skipped_on_a_good_solve():
+    sol, _, _ = _solve(regulator=True)
+    assert set(sol.sensitivity) == {"U1", "U2"}
+    assert sol.solver_info.sensitivity_skipped == ""

@@ -369,7 +369,8 @@ def _child_entry(job: SolveJob, q: mp.Queue,
         class _QueueLogHandler(logging.Handler):
             def emit(self_h, record: logging.LogRecord) -> None:
                 try:
-                    q.put(("substage", record.getMessage()))
+                    q.put(("substage", record.getMessage(), record.levelno,
+                           record.name))
                 except Exception:
                     pass
 
@@ -489,6 +490,21 @@ def run_solve_in_subprocess(
     return result
 
 
+def _describe_exitcode(code: int | None) -> str:
+    """The child's exit code, with the Windows crash it encodes when it is
+    one - a native library (MKL, SuperLU, Triangle) dying, not Python."""
+    if code is None:
+        return "None"
+    unsigned = code & 0xFFFFFFFF
+    if unsigned == 0xC0000005:
+        return (f"{code}, 0xC0000005 access violation: a native solver or "
+                f"mesher crashed, most often out of memory on a large mesh - "
+                f"see fypa.log for the last solve steps")
+    if unsigned == 0xC00000FD:
+        return f"{code}, 0xC00000FD stack overflow"
+    return str(code)
+
+
 def _run_child(job, on_stage, on_substage, is_cancelled, register_process):
     """One child process for ``job``: the result pair, ``None`` on cancel, or
     :data:`_RESEND_FULL`."""
@@ -546,7 +562,8 @@ def _run_child(job, on_stage, on_substage, is_cancelled, register_process):
                     except _queue.Empty:
                         raise SolveSubprocessError(
                             f"solve subprocess exited (code "
-                            f"{proc.exitcode}) without returning a result")
+                            f"{_describe_exitcode(proc.exitcode)}) without "
+                            f"returning a result")
                 else:
                     continue
             kind = msg[0]
@@ -554,6 +571,15 @@ def _run_child(job, on_stage, on_substage, is_cancelled, register_process):
                 on_stage(msg[1])
             elif kind == "substage":
                 on_substage(msg[1])
+                if len(msg) >= 4:
+                    # Into the parent's log too, as an in-process solve's
+                    # records are: a child that dies leaves its account of
+                    # the solve (matrix size, solver fallbacks) in fypa.log.
+                    # Under a name of its own: the parent's substage
+                    # forwarder listens on pdnsolver.solver and would show
+                    # each line twice.
+                    logging.getLogger(f"fypa.solve_child.{msg[3]}").log(
+                        msg[2], "%s", msg[1])
             elif kind == "ok":
                 proc.join(5.0)
                 return msg[1], msg[2]

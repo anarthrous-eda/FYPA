@@ -161,6 +161,16 @@ _MINRES_MAX_DOF: int = int(os.environ.get(
     "PDNSOLVER_MINRES_MAX_DOF",
     str(int(4.0 * (_MINRES_MAXITER / math.log(1.0 / _MINRES_RTOL)) ** 2))),
 )
+# DOF ceiling above which SuperLU is not tried after PARDISO has already
+# failed. SuperLU's fill-in is far heavier than PARDISO's nested dissection,
+# so where PARDISO's factor only just fits SuperLU's cannot - and on Windows
+# its out-of-memory path does not raise, it takes the process down with an
+# access violation (seen on a 12.3 M-DOF board with 31 GB of RAM). A retry
+# that cannot succeed must not cost the iterative fallback and the
+# worst-residual diagnostic that follow it. Without PARDISO, SuperLU is the
+# only direct solver and always runs. Override via env.
+_SUPERLU_RETRY_MAX_DOF: int = int(os.environ.get(
+    "PDNSOLVER_SUPERLU_RETRY_MAX_DOF", "2000000"))
 
 
 def default_mesh_max_workers() -> int:
@@ -930,6 +940,9 @@ class SolverInfo:
     thermal_iterations: int = 0
     thermal_converged: bool = True
     max_temperature_rise_c: float = 0.0
+    # Why the copper-sensitivity (adjoint) solves were skipped, or "" when
+    # they ran or there were no loads. Defaulted for older pickles.
+    sensitivity_skipped: str = ""
 
 
 @dataclass(frozen=True)
@@ -2483,6 +2496,43 @@ def process_mesh_laplace_operators(
     per-triangle path accumulates the diagonal from the already-scaled
     off-diagonals.
     """
+    geom = _laplace_geometry(meshes, conductances, vindex)
+    rows, cols = _laplace_indices(geom)
+    return rows, cols, _laplace_values(geom, tri_conductance)
+
+
+@dataclass
+class _LaplaceGeometry:
+    """The conductance-independent half of the board Laplacian: what
+    :func:`process_mesh_laplace_operators` works out from the triangles alone.
+
+    Split out so the electro-thermal loop, which re-assembles the same board
+    with a new per-triangle conductance on every iteration, computes the
+    cotangent weights and entry positions once (:func:`_laplace_indices`) and
+    per iteration only rescales them (:func:`_laplace_values`)."""
+    n_total: int
+    idx_dtype: type
+    # Off-diagonal entries, six per triangle in the blocks
+    # [w12, w12, w20, w20, w01, w01]: positions and UNSCALED half-cotangent
+    # weights. None when the board has no triangles.
+    rows_off: np.ndarray | None
+    cols_off: np.ndarray | None
+    w_off: np.ndarray | None
+    # Each triangle's mesh (layer) conductance, for the scalar path.
+    tri_cond: np.ndarray | None
+    # Each vertex's mesh conductance.
+    vert_cond: np.ndarray
+    # Vertices in no triangle, pinned to keep the matrix non-singular.
+    orphans: np.ndarray
+
+
+def _laplace_geometry(
+    meshes: list[mesh.Mesh],
+    conductances: list[float],
+    vindex: VertexIndexer,
+) -> _LaplaceGeometry:
+    """Gather every mesh's triangles and take all their half-cotangent
+    weights in one vectorised pass. See :func:`process_mesh_laplace_operators`."""
     # int32 indices halve the transient COO row/col memory (there are 6·T of
     # them). Safe because a FEM matrix never has anywhere near 2³¹ rows; the
     # index dtype doesn't affect the assembled matrix, so this is bit-identical.
@@ -2490,9 +2540,10 @@ def process_mesh_laplace_operators(
                  and int(vindex.mesh_vertex_offsets[-1]) <= _MATRIX_INDEX_MAX
                  else np.int64)
     if not meshes:
-        return (np.empty(0, dtype=idx_dtype),
-                np.empty(0, dtype=idx_dtype),
-                np.empty(0, dtype=DTYPE))
+        return _LaplaceGeometry(
+            n_total=0, idx_dtype=idx_dtype, rows_off=None, cols_off=None,
+            w_off=None, tri_cond=None, vert_cond=np.empty(0, dtype=DTYPE),
+            orphans=np.empty(0, dtype=idx_dtype))
 
     # vindex assigns global vertex indices in mesh-iteration order, so mesh m
     # owns [offsets[m], offsets[m+1]). Gather each mesh's (xys, tris), offset
@@ -2516,26 +2567,14 @@ def process_mesh_laplace_operators(
             tris_list.append(tris + base)  # local → global vertex indices
             tri_cond_list.append(np.full(tris.shape[0], cond, dtype=DTYPE))
 
-    per_triangle = tri_conductance is not None
-
     xys_all = (np.concatenate(xys_list, axis=0) if xys_list
                else np.empty((0, 2), dtype=DTYPE))
 
-    row_chunks: list[np.ndarray] = []
-    col_chunks: list[np.ndarray] = []
-    val_chunks: list[np.ndarray] = []
-
+    rows_off = cols_off = w_off = tri_cond = None
+    used = np.zeros(n_total, dtype=bool)
     if tris_list:
         tris_all = np.concatenate(tris_list, axis=0).astype(idx_dtype, copy=False)
-        if per_triangle:
-            tri_cond = np.asarray(tri_conductance, dtype=DTYPE)
-            if tri_cond.shape[0] != tris_all.shape[0]:
-                raise ValueError(
-                    f"tri_conductance has {tri_cond.shape[0]} entries but the "
-                    f"board has {tris_all.shape[0]} triangles"
-                )
-        else:
-            tri_cond = np.concatenate(tri_cond_list)
+        tri_cond = np.concatenate(tri_cond_list)
         v0 = tris_all[:, 0]
         v1 = tris_all[:, 1]
         v2 = tris_all[:, 2]
@@ -2549,17 +2588,61 @@ def process_mesh_laplace_operators(
 
         rows_off = np.concatenate([v1, v2, v2, v0, v0, v1])
         cols_off = np.concatenate([v2, v1, v0, v2, v1, v0])
-        vals_off = np.concatenate([w12, w12, w20, w20, w01, w01])
+        w_off = np.concatenate([w12, w12, w20, w20, w01, w01])
+        used[tris_all.ravel()] = True
 
-        n_tri = tri_cond.shape[0]
-        if per_triangle:
+    return _LaplaceGeometry(
+        n_total=n_total, idx_dtype=idx_dtype, rows_off=rows_off,
+        cols_off=cols_off, w_off=w_off, tri_cond=tri_cond,
+        vert_cond=vert_cond,
+        orphans=np.where(~used)[0].astype(idx_dtype))
+
+
+def _laplace_indices(geom: _LaplaceGeometry) -> tuple[np.ndarray, np.ndarray]:
+    """The ``(rows, cols)`` of the Laplacian triple: the six off-diagonal
+    blocks, then every vertex's diagonal, then the pinned orphans - the
+    order :func:`_laplace_values` returns their values in."""
+    row_chunks: list[np.ndarray] = []
+    col_chunks: list[np.ndarray] = []
+    if geom.w_off is not None:
+        diag_idx = np.arange(geom.n_total, dtype=geom.idx_dtype)
+        row_chunks += [geom.rows_off, diag_idx]
+        col_chunks += [geom.cols_off, diag_idx]
+    if geom.orphans.size > 0:
+        row_chunks.append(geom.orphans)
+        col_chunks.append(geom.orphans)
+    if row_chunks:
+        return np.concatenate(row_chunks), np.concatenate(col_chunks)
+    return (np.empty(0, dtype=geom.idx_dtype),
+            np.empty(0, dtype=geom.idx_dtype))
+
+
+def _laplace_values(
+    geom: _LaplaceGeometry,
+    tri_conductance: np.ndarray | None = None,
+) -> np.ndarray:
+    """The Laplacian triple's values for :func:`_laplace_indices`' positions,
+    with each mesh's own conductance or, given ``tri_conductance``, one per
+    global triangle. ``geom`` is left unchanged, so it can be reused."""
+    val_chunks: list[np.ndarray] = []
+    if geom.w_off is not None:
+        n_total = geom.n_total
+        vals_off = geom.w_off.copy()
+        n_tri = vals_off.shape[0] // 6
+        if tri_conductance is not None:
+            tri_cond = np.asarray(tri_conductance, dtype=DTYPE)
+            if tri_cond.shape[0] != n_tri:
+                raise ValueError(
+                    f"tri_conductance has {tri_cond.shape[0]} entries but the "
+                    f"board has {n_tri} triangles"
+                )
             # Scale first, then accumulate: with a conductance that varies
             # triangle-to-triangle the diagonal must be Σ(w_ij·cond_ij) for
             # the row to sum to zero.
             for _b in range(6):
                 vals_off[_b * n_tri:(_b + 1) * n_tri] *= tri_cond
             diag = (-np.bincount(
-                rows_off, weights=vals_off, minlength=n_total,
+                geom.rows_off, weights=vals_off, minlength=n_total,
             )).astype(DTYPE, copy=False)
         else:
             # Diagonal (UNSCALED): L[i, i] = -Σ outgoing weights from i. Done
@@ -2569,7 +2652,7 @@ def process_mesh_laplace_operators(
             # (far faster than np.add.at's unbuffered element-by-element
             # loop); minlength keeps orphan vertices in range.
             diag = (-np.bincount(
-                rows_off, weights=vals_off, minlength=n_total,
+                geom.rows_off, weights=vals_off, minlength=n_total,
             )).astype(DTYPE, copy=False)
 
             # Scale: each off-diagonal entry by its triangle's conductance (the
@@ -2579,34 +2662,64 @@ def process_mesh_laplace_operators(
             # temporary is 6·T entries (~200 MB on a multi-million-triangle
             # board).
             for _b in range(6):
-                vals_off[_b * n_tri:(_b + 1) * n_tri] *= tri_cond
-            diag = diag * vert_cond
-
-        diag_idx = np.arange(n_total, dtype=idx_dtype)
-        row_chunks += [rows_off, diag_idx]
-        col_chunks += [cols_off, diag_idx]
+                vals_off[_b * n_tri:(_b + 1) * n_tri] *= geom.tri_cond
+            diag = diag * geom.vert_cond
         val_chunks += [vals_off, diag]
-
-        used = np.zeros(n_total, dtype=bool)
-        used[tris_all.ravel()] = True
-    else:
-        used = np.zeros(n_total, dtype=bool)
 
     # Pin orphan vertices (in no triangle) to keep the matrix non-singular -
     # value 1.0·conductance, matching the per-mesh path.
-    orphans = np.where(~used)[0].astype(idx_dtype)
-    if orphans.size > 0:
-        row_chunks.append(orphans)
-        col_chunks.append(orphans)
-        val_chunks.append(vert_cond[orphans])
+    if geom.orphans.size > 0:
+        val_chunks.append(geom.vert_cond[geom.orphans])
 
-    if row_chunks:
-        return (np.concatenate(row_chunks),
-                np.concatenate(col_chunks),
-                np.concatenate(val_chunks))
-    return (np.empty(0, dtype=idx_dtype),
-            np.empty(0, dtype=idx_dtype),
-            np.empty(0, dtype=DTYPE))
+    if val_chunks:
+        return np.concatenate(val_chunks)
+    return np.empty(0, dtype=DTYPE)
+
+
+class _CscRefill:
+    """Assembles CSC matrices from COO triples whose positions never change.
+
+    ``coo_matrix(...).tocsc()`` sorts every entry and sums the duplicates on
+    each call. The electro-thermal loop re-assembles the same positions with
+    new values every iteration, so here the sort happens once: each entry's
+    slot in the CSC ``data`` array is recorded, and :meth:`matrix` is one
+    ``bincount``. Duplicates are summed in input order, which can differ from
+    SciPy's order in the last bit where several entries share a position (a
+    contracted pad's diagonal). Every matrix shares one sparsity pattern, so
+    the symmetric PARDISO cache refactorises it numerically only."""
+
+    def __init__(self, rows: np.ndarray, cols: np.ndarray, n: int):
+        # Column-major keys: sorted, they are the CSC order.
+        key = cols.astype(np.int64) * n + rows.astype(np.int64)
+        order = np.argsort(key, kind="stable")
+        key = key[order]
+        new = np.empty(key.size, dtype=bool)
+        if key.size:
+            new[0] = True
+            np.not_equal(key[1:], key[:-1], out=new[1:])
+        uniq = key[new]
+        del key
+        self._n = int(n)
+        self._nnz = int(uniq.size)
+        idx_dtype = (np.int32 if max(self._n, self._nnz, rows.size)
+                     <= _MATRIX_INDEX_MAX else np.int64)
+        self._slot = np.empty(order.size, dtype=idx_dtype)
+        self._slot[order] = np.cumsum(new) - 1
+        del order, new
+        self.indices = (uniq % n).astype(idx_dtype)
+        self.indptr = np.zeros(self._n + 1, dtype=idx_dtype)
+        np.cumsum(np.bincount(uniq // n, minlength=self._n),
+                  out=self.indptr[1:])
+
+    def matrix(self, vals: np.ndarray) -> "scipy.sparse.csc_matrix":
+        """The CSC matrix with ``vals`` (one per input entry) in place."""
+        data = np.bincount(self._slot, weights=vals, minlength=self._nnz)
+        m = scipy.sparse.csc_matrix(
+            (data, self.indices, self.indptr), shape=(self._n, self._n))
+        # Sorted and duplicate-free by construction; saves SciPy a scan.
+        m.has_sorted_indices = True
+        m.has_canonical_format = True
+        return m
 
 
 def global_triangle_arrays(
@@ -3411,6 +3524,36 @@ def _mesh_assembly_fingerprint(
     return h.hexdigest()
 
 
+def _same_sparsity(a: "scipy.sparse.csr_matrix",
+                   b: "scipy.sparse.csr_matrix") -> bool:
+    """True when two canonical (sorted, no duplicates) CSR matrices store
+    exactly the same positions, whatever their values. Exact, not sampled:
+    a numeric refactorisation on a mismatched pattern would factorise the
+    wrong matrix."""
+    return (a.shape == b.shape and a.nnz == b.nnz
+            and np.array_equal(a.indptr, b.indptr)
+            and np.array_equal(a.indices, b.indices))
+
+
+def _pardiso_refactor_numeric(solver, M: "scipy.sparse.csr_matrix") -> None:
+    """Refactorise ``M`` numerically (PARDISO phase 22), reusing the
+    ordering and symbolic analysis ``solver`` already holds for a matrix
+    with ``M``'s sparsity pattern.
+
+    The analysis is most of a factorisation's cost, and for the
+    symmetric-indefinite type it depends only on the pattern (MKL's defaults
+    leave scaling and weighted matching off for ``mtype=-2``), so the factor
+    is the same as a fresh ``factorize(M)`` would give. Afterwards ``solver``
+    records ``M`` the way :meth:`factorize` does, so its ``solve(M, b)``
+    runs the solve phase alone."""
+    solver._check_A(M)  # sorts indices, sets the CSR/CSC transpose flag
+    solver.set_phase(22)
+    solver._call_pardiso(M, np.zeros((M.shape[0], 1)))
+    solver.factorized_A = (solver._hash_csr_matrix(M)
+                           if M.nnz > solver.size_limit_storage
+                           else M.copy())
+
+
 def _pardiso_solve_sym(
     L_csc: "scipy.sparse.csc_matrix", r: np.ndarray,
 ) -> np.ndarray:
@@ -3427,11 +3570,16 @@ def _pardiso_solve_sym(
 
     A module-level solver is kept alive and re-factorised only when the matrix
     fingerprint changes; when it hasn't (a value-only re-solve), pypardiso runs
-    the solve phase alone. On any error the cache is dropped and the exception
-    re-raised so :func:`_solve_robust` falls back - and a stale/garbage result
-    from a reused factorisation is caught anyway by that function's residual
-    check. ``size_limit_storage=0`` makes pypardiso store only a hash of the
-    factorised matrix (not a full copy), keeping resident memory down."""
+    the solve phase alone. When the values changed but the upper triangle's
+    sparsity pattern is exactly the one already analysed - every
+    electro-thermal iteration, or an edit to a lumped element's value - only
+    the numeric factorisation is redone (:func:`_pardiso_refactor_numeric`),
+    reusing the fill-reducing ordering and symbolic analysis. On any error the
+    cache is dropped and the exception re-raised so :func:`_solve_robust`
+    falls back - and a stale/garbage result from a reused factorisation is
+    caught anyway by that function's residual check. ``size_limit_storage=0``
+    makes pypardiso store only a hash of the factorised matrix (not a full
+    copy), keeping resident memory down."""
     # Fingerprint L_csc directly rather than the derived triu matrix. L_csc is
     # already canonical (coo→tocsc sorts indices and sums duplicates), so its
     # hash changes iff the matrix does - and on a value-only re-solve (identical
@@ -3457,7 +3605,17 @@ def _pardiso_solve_sym(
                     warnings.simplefilter("ignore")  # scipy setdiag notice
                     M.setdiag(M.diagonal())
                 M.sort_indices()  # canonical form PARDISO requires
-                _sym_solver.factorize(M)
+                if _sym_M is not None and _same_sparsity(M, _sym_M):
+                    # Same pattern, new values: the held ordering and
+                    # symbolic analysis still apply, so refactorise only.
+                    try:
+                        _pardiso_refactor_numeric(_sym_solver, M)
+                    except Exception as e:
+                        log.debug("PARDISO numeric refactorisation failed "
+                                  "(%s) - analysing afresh.", e)
+                        _sym_solver.factorize(M)
+                else:
+                    _sym_solver.factorize(M)
                 _sym_fingerprint = fp
                 _sym_M = M
             # solve() sees the stored factorisation and runs the solve phase
@@ -3494,6 +3652,46 @@ def _pardiso_solve_unsym(
     finally:
         try:
             solver.free_memory(everything=True)
+        except Exception:  # pragma: no cover - best effort
+            pass
+
+
+class _HeldUnsymFactor:
+    """One unsymmetric PARDISO factorisation of ``A``, solved against many
+    right-hand-side batches, then freed.
+
+    For the adjoint solves of an unsymmetric board: :func:`_pardiso_solve_unsym`
+    factorises afresh on every call, so 433 loads in batches of 16 paid for 28
+    identical factorisations (~35 s each on a 12 M-DOF board). Here the
+    factorisation is made once and each batch runs PARDISO's solve phase alone.
+
+    ``A`` is taken as CSR - for ``Lᵀ`` that is ``L_csc.T``, a view on the
+    forward matrix's own arrays, so no transposed copy is made. Solves call
+    PARDISO phase 33 directly, the route pypardiso documents for a held
+    factorisation: its ``solve()`` would re-hash the whole matrix on every
+    batch to check it is still the factorised one. Always :meth:`free` it."""
+
+    def __init__(self, A_csr: "scipy.sparse.csr_matrix"):
+        self.A = A_csr
+        self._solver = _pypardiso.PyPardisoSolver()  # mtype 11: real unsymmetric
+        try:
+            self._solver.factorize(self.A)
+            self._solver.remove_stored_factorization()  # drop the hash only
+        except BaseException:
+            self.free()
+            raise
+
+    def solve(self, B: np.ndarray) -> np.ndarray:
+        b = np.asfortranarray(B, dtype=DTYPE)
+        self._solver.set_phase(33)
+        try:
+            return self._solver._call_pardiso(self.A, b)
+        finally:
+            self._solver.set_phase(13)
+
+    def free(self) -> None:
+        try:
+            self._solver.free_memory(everything=True)
         except Exception:  # pragma: no cover - best effort
             pass
 
@@ -3576,7 +3774,8 @@ def _solve_robust(
       1. PARDISO symmetric-indefinite (Bunch-Kaufman pivoting) - primary,
          when the matrix is symmetric and PARDISO is installed.
       2. PARDISO unsymmetric (full MKL pivoting) - stronger pivoting.
-      3. SuperLU (partial pivoting).
+      3. SuperLU (partial pivoting) - skipped after PARDISO above
+         ``_SUPERLU_RETRY_MAX_DOF``, where it cannot fit in memory.
       4. Jacobi-preconditioned MINRES, warm-started from the best direct
          solve and bounded by a wall-clock budget.
       5. MINRES with a Tikhonov ridge as a last resort.
@@ -3609,8 +3808,14 @@ def _solve_robust(
             attempts.append(
                 ("pardiso-sym", lambda: _pardiso_solve_sym(L_csc, r)))
         attempts.append(("pardiso", lambda: _pardiso_solve_unsym(L_csc, r)))
-    attempts.append(
-        ("superlu", lambda: scipy.sparse.linalg.spsolve(L_csc, r)))
+    if not _HAVE_PARDISO or L_csc.shape[0] <= _SUPERLU_RETRY_MAX_DOF:
+        attempts.append(
+            ("superlu", lambda: scipy.sparse.linalg.spsolve(L_csc, r)))
+    else:
+        log.debug(
+            "SuperLU retry disabled for this %d-DOF system (> %d, "
+            "PDNSOLVER_SUPERLU_RETRY_MAX_DOF): its factorisation would not "
+            "fit in memory.", L_csc.shape[0], _SUPERLU_RETRY_MAX_DOF)
 
     best_v: np.ndarray | None = None
     best_res = math.inf
@@ -3833,24 +4038,35 @@ def _solve_transposed_multi(
     G: np.ndarray,
     symmetric: bool,
     row_describer: Callable[[int], str] | None = None,
+    factor: _HeldUnsymFactor | None = None,
 ) -> np.ndarray:
     """Solve ``Lᵀ·Λ = G`` for every column of ``G`` - the adjoint systems.
 
     A symmetric ``L`` is its own transpose, so the symmetric PARDISO path
     finds the factorisation the forward solve just cached and runs only the
     solve phase, all columns in one call. An unsymmetric ``L`` (regulators)
-    costs one factorisation of ``Lᵀ``, shared by every column. Columns whose
+    uses ``factor``, the caller's held factorisation of ``Lᵀ`` shared by
+    every batch; without one it costs a factorisation of ``Lᵀ`` per call,
+    shared by that call's columns. Columns whose
     residual misses the forward solve's tolerance are re-solved one at a
-    time through :func:`_solve_robust`'s fallback ladder.
+    time through :func:`_solve_robust`'s fallback ladder. (The caller runs
+    none of this when the forward solve itself missed tolerance.)
     """
-    A = L_csc if symmetric else L_csc.T.tocsc()
+    if symmetric:
+        A = L_csc
+    elif factor is not None:
+        A = factor.A  # CSR view of Lᵀ; the rescue below converts if needed
+    else:
+        A = L_csc.T.tocsc()
     tol = np.maximum(_DIRECT_SOLVE_ABS_TOL_FLOOR,
                      _DIRECT_SOLVE_REL_TOL * np.linalg.norm(G, axis=0))
     lam: np.ndarray | None = None
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")  # singular-matrix notices
-            if _HAVE_PARDISO:
+            if factor is not None and not symmetric:
+                lam = factor.solve(G)
+            elif _HAVE_PARDISO:
                 _configure_mkl_threads()
                 lam = (_pardiso_solve_sym(A, G) if symmetric
                        else _pardiso_solve_unsym(A, G))
@@ -3866,6 +4082,8 @@ def _solve_transposed_multi(
         lam = np.asarray(lam, dtype=DTYPE).reshape(G.shape)
         resid = np.linalg.norm(A @ lam - G, axis=0)
         bad = np.flatnonzero(resid > tol)
+    if len(bad) and A.format != "csc":
+        A = A.tocsc()  # _solve_robust's ladder is written for CSC
     for j in bad:
         lam[:, j], *_ = _solve_robust(
             A, np.ascontiguousarray(G[:, j]), symmetric=symmetric,
@@ -4275,8 +4493,9 @@ def solve(prob: problem.Problem,
     # iteration's power density. Everything geometric is reused: the meshes,
     # the vertex indexer, the KDTrees, the node indexing, the network stamps
     # and the contraction map are all unchanged, because only the copper's
-    # conductance moves. Per iteration we rebuild just the mesh Laplacian
-    # values, restitch the COO triple and refactorise.
+    # conductance moves. Per iteration we recompute just the mesh Laplacian
+    # values, sum them into the fixed CSC pattern and refactorise
+    # numerically (PARDISO keeps the analysis of the unchanged pattern).
     thermal_iterations = 0
     thermal_converged = True
     tri_rise: np.ndarray | None = None
@@ -4338,6 +4557,26 @@ def solve(prob: problem.Problem,
                         SolverWarning, stacklevel=2)
                 layer_index_of = {id(lay): i for i, lay in enumerate(prob.layers)}
 
+            # Only the copper's conductance changes from one iteration to the
+            # next, so the triangles' cotangent weights, every matrix entry's
+            # position and its slot in the CSC are fixed: work them out once,
+            # and per iteration just rescale the weights and sum them into
+            # place. The unchanged pattern also lets PARDISO keep its
+            # analysis and refactorise numerically only.
+            lap_geom = _laplace_geometry(meshes, _layer_cond.tolist(), vindex)
+            _lap_rows, _lap_cols = _laplace_indices(lap_geom)
+            _et_rows = np.concatenate([
+                _lap_rows, np.asarray(net_rows, dtype=_lap_rows.dtype)])
+            _et_cols = np.concatenate([
+                _lap_cols, np.asarray(net_cols, dtype=_lap_cols.dtype)])
+            del _lap_rows, _lap_cols
+            if inverse is not None:
+                _et_rows = inverse[_et_rows]
+                _et_cols = inverse[_et_cols]
+            refill = _CscRefill(_et_rows, _et_cols, M)
+            del _et_rows, _et_cols
+            net_vals_arr = np.asarray(net_vals, dtype=DTYPE)
+
             for _it in range(int(thermal.max_iterations)):
                 # Power density from the *current* solution and the
                 # conductance that produced it.
@@ -4373,28 +4612,10 @@ def solve(prob: problem.Problem,
                 upd_cond = base_tri_cond * (
                     amb_factor / (1.0 + alpha * (amb + tri_rise - 20.0))
                 )
-                mesh_rows_t, mesh_cols_t, mesh_vals_t = \
-                    process_mesh_laplace_operators(
-                        meshes, _layer_cond.tolist(), vindex,
-                        tri_conductance=upd_cond,
-                    )
-                all_vals_t = np.concatenate([
-                    mesh_vals_t, np.asarray(net_vals, dtype=DTYPE),
-                ])
-                all_rows_t = np.concatenate([
-                    mesh_rows_t, np.asarray(net_rows, dtype=mesh_rows_t.dtype),
-                ])
-                all_cols_t = np.concatenate([
-                    mesh_cols_t, np.asarray(net_cols, dtype=mesh_cols_t.dtype),
-                ])
-                if inverse is not None:
-                    rows_t = inverse[all_rows_t]
-                    cols_t = inverse[all_cols_t]
-                else:
-                    rows_t, cols_t = all_rows_t, all_cols_t
-                L_t = scipy.sparse.coo_matrix(
-                    (all_vals_t, (rows_t, cols_t)), shape=(M, M), dtype=DTYPE,
-                ).tocsc()
+                L_t = refill.matrix(np.concatenate([
+                    _laplace_values(lap_geom, tri_conductance=upd_cond),
+                    net_vals_arr,
+                ]))
                 v_solve, solver_method, solver_iterations, residual_norm = \
                     _solve_robust(
                         L_t, r_solve, symmetric=matrix_is_symmetric,
@@ -4430,6 +4651,9 @@ def solve(prob: problem.Problem,
                     f"too low - treat the hot spots as suspect.",
                     SolverWarning, stacklevel=2,
                 )
+            # The slot map and weights are as large as the COO triple; free
+            # them before the adjoint solves.
+            del refill, lap_geom
         _record_stage(
             timings, "Electro-thermal iteration", _t0,
             f" ({thermal_iterations} iter, max rise {max_rise_c:.2f} K)",
@@ -4453,43 +4677,85 @@ def solve(prob: problem.Problem,
         if i_f is None or i_t is None or i_f == i_t:
             continue  # its network was dropped (dead terminal)
         targets.append((key, elem, i_f, i_t))
-    if targets:
+    # Lᵀ has L's conditioning: when the forward solve missed its tolerance
+    # (a near-singular board) the adjoints are wrong in the same region, and
+    # on a large board they cost tens of minutes. Skip them and say why.
+    sensitivity_skipped = ""
+    forward_ok = residual_norm <= max(
+        _DIRECT_SOLVE_ABS_TOL_FLOOR,
+        _DIRECT_SOLVE_REL_TOL * float(np.linalg.norm(r_solve)))
+    if targets and not forward_ok:
+        sensitivity_skipped = (
+            f"the solve did not reach its accuracy tolerance "
+            f"(method {solver_method}): the board matrix is near-singular, "
+            f"so copper-sensitivity results would be unreliable")
+        log.warning(
+            "Skipping the %d copper-sensitivity solve(s): %s. Fix the copper "
+            "the worst-residual list points at and solve again.",
+            len(targets), sensitivity_skipped)
+    elif targets:
         _t0 = time.monotonic()
-        log.info("Solving %d adjoint system(s) for copper sensitivity",
-                 len(targets))
+        n_batches = -(-len(targets) // _ADJOINT_BATCH)
+        log.info("Solving %d adjoint system(s) for copper sensitivity "
+                 "(%d batch(es))", len(targets), n_batches)
         n_vert = vindex.n_vertices
-        for b0 in range(0, len(targets), _ADJOINT_BATCH):
-            batch = targets[b0:b0 + _ADJOINT_BATCH]
-            G = np.zeros((M, len(batch)), dtype=DTYPE)
-            for j, (_key, _elem, i_f, i_t) in enumerate(batch):
-                # The contraction sums rows the same way it sums r.
-                rf = inverse[i_f] if inverse is not None else i_f
-                rt = inverse[i_t] if inverse is not None else i_t
-                G[rf, j] += 1.0
-                G[rt, j] -= 1.0
-            lam_red = _solve_transposed_multi(
-                L_csc, G, matrix_is_symmetric,
-                row_describer=_describe_solver_row,
-            )
-            offs = vindex.mesh_vertex_offsets
-            counts = np.diff(offs)
-            for j, (key, elem, i_f, i_t) in enumerate(batch):
-                col = lam_red[:, j]
-                full = (col[inverse] if inverse is not None else col)[:n_vert]
-                # Store float32 deltas from a float64 per-mesh mean: the ROI
-                # reads differences between neighbouring vertices, which a
-                # plain float32 of a large absolute λ would round away.
-                sums = np.zeros(len(counts), dtype=DTYPE)
-                nz = counts > 0
-                if n_vert:
-                    sums[nz] = np.add.reduceat(full, offs[:-1][nz])
-                means = np.divide(sums, np.maximum(counts, 1))
-                delta = (full - np.repeat(means, counts)).astype(np.float32)
-                adjoint_fields[key] = (delta, means)
-                sensitivity[key] = {
-                    "objective_v": float(v[i_f] - v[i_t]),
-                    "current_a": float(elem.current),
-                }
+        # An unsymmetric Lᵀ is factorised once here and every batch below
+        # runs only PARDISO's solve phase against it (the symmetric path
+        # already reuses the forward solve's cached factorisation). If the
+        # factorisation fails, each batch falls back to its own as before.
+        held: _HeldUnsymFactor | None = None
+        if (not matrix_is_symmetric and _HAVE_PARDISO
+                and len(targets) > _ADJOINT_BATCH):
+            _configure_mkl_threads()
+            try:
+                held = _HeldUnsymFactor(L_csc.T)
+            except Exception as e:
+                log.warning("Could not factorise Lᵀ once for the adjoint "
+                            "solves (%s) - factorising per batch.", e)
+        try:
+            for b0 in range(0, len(targets), _ADJOINT_BATCH):
+                batch = targets[b0:b0 + _ADJOINT_BATCH]
+                G = np.zeros((M, len(batch)), dtype=DTYPE)
+                for j, (_key, _elem, i_f, i_t) in enumerate(batch):
+                    # The contraction sums rows the same way it sums r.
+                    rf = inverse[i_f] if inverse is not None else i_f
+                    rt = inverse[i_t] if inverse is not None else i_t
+                    G[rf, j] += 1.0
+                    G[rt, j] -= 1.0
+                lam_red = _solve_transposed_multi(
+                    L_csc, G, matrix_is_symmetric,
+                    row_describer=_describe_solver_row,
+                    factor=held,
+                )
+                log.info("Copper sensitivity: batch %d/%d done (%d/%d "
+                         "loads, %.0fs elapsed)", b0 // _ADJOINT_BATCH + 1,
+                         n_batches, b0 + len(batch), len(targets),
+                         time.monotonic() - _t0)
+                offs = vindex.mesh_vertex_offsets
+                counts = np.diff(offs)
+                for j, (key, elem, i_f, i_t) in enumerate(batch):
+                    col = lam_red[:, j]
+                    full = (col[inverse] if inverse is not None
+                            else col)[:n_vert]
+                    # Store float32 deltas from a float64 per-mesh mean: the
+                    # ROI reads differences between neighbouring vertices,
+                    # which a plain float32 of a large absolute λ would
+                    # round away.
+                    sums = np.zeros(len(counts), dtype=DTYPE)
+                    nz = counts > 0
+                    if n_vert:
+                        sums[nz] = np.add.reduceat(full, offs[:-1][nz])
+                    means = np.divide(sums, np.maximum(counts, 1))
+                    delta = (full - np.repeat(means, counts)).astype(
+                        np.float32)
+                    adjoint_fields[key] = (delta, means)
+                    sensitivity[key] = {
+                        "objective_v": float(v[i_f] - v[i_t]),
+                        "current_a": float(elem.current),
+                    }
+        finally:
+            if held is not None:
+                held.free()
         _record_stage(timings, "Adjoint (sensitivity) solves", _t0,
                       f" ({len(targets)} target(s))")
 
@@ -4513,6 +4779,7 @@ def solve(prob: problem.Problem,
         thermal_iterations=thermal_iterations,
         thermal_converged=thermal_converged,
         max_temperature_rise_c=max_rise_c,
+        sensitivity_skipped=sensitivity_skipped,
     )
     _record_stage(timings, "Solver diagnostics", _t0)
 

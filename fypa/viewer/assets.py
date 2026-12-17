@@ -598,6 +598,7 @@ def _push_native_icon(window) -> None:
         hicon_small2 = load(ico_small, 64)
         if hicon_small2:
             user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL2, hicon_small2)
+        _set_class_icon(user32, hwnd, hicon_big, hicon_small2)
     except Exception as e:
         sys.stderr.write(
             f"[altium_viewer] native WM_SETICON failed ({e}); "
@@ -605,6 +606,35 @@ def _push_native_icon(window) -> None:
         )
 
 
+
+
+def _set_class_icon(user32, hwnd: int, hicon_big, hicon_small) -> None:
+    """Make the PA tile the icon of the window's *class*, not just the window.
+
+    When the taskbar builds a button it asks the window for its icon
+    (``WM_GETICON``) with a timeout. If the UI thread is busy just then, for
+    example drawing a large board for the first time, the request times out
+    and the taskbar uses the class icon instead, for the life of the button.
+    Qt registers its window classes (``Qt6…QWindowIcon``, and
+    ``Qt6…QWindowOwnDCIcon`` for the GL-backed viewer) with the host exe's
+    ``IDI_ICON1`` resource. python.exe and our PyInstaller exe have none, so
+    Qt falls back to the stock ``IDI_APPLICATION`` icon, which is the generic
+    taskbar icon you sometimes see. The class icon is read straight from the
+    class with no message round trip, so setting it here makes that fallback
+    the PA tile too. It applies to every window of the class in this process,
+    and those are all ours.
+    """
+    import ctypes
+    from ctypes import wintypes
+    GCLP_HICON = -14
+    GCLP_HICONSM = -34
+    setter = getattr(user32, "SetClassLongPtrW", None) or user32.SetClassLongW
+    setter.restype = ctypes.c_size_t
+    setter.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_size_t]
+    if hicon_big:
+        setter(hwnd, GCLP_HICON, hicon_big)
+    if hicon_small:
+        setter(hwnd, GCLP_HICONSM, hicon_small)
 
 
 def _set_window_aumid(window) -> None:

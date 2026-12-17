@@ -91,9 +91,9 @@ parallel tank: the admittances nearly cancel and |Z| spikes. Those
 lives or dies by, so the tab finds them, marks the worst three, and colours any
 that breach the mask.
 
-On `ExampleDesigns/Imperial`'s +3V3 rail (53 capacitors, 197 µF) the model
-reproduces the textbook shape: a 2 mΩ VRM floor, a VRM-versus-bulk peak near
-157 kHz, a bulk-versus-ceramic peak near 6.7 MHz, and an inductive rise past
+On a typical rail with several dozen capacitors the model reproduces the
+textbook shape: a flat VRM floor, a VRM-versus-bulk peak in the hundreds of
+kHz, a bulk-versus-ceramic peak in the MHz range, and an inductive rise past
 the last self-resonance.
 
 ### Where each input comes from

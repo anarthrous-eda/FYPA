@@ -782,9 +782,9 @@ class PdnViewer(
         # strip for a rail-less stub; a stub → solved transition must bring
         # them back so the user can read / adjust the heatmap scale.
         self.scale_controller.setVisible(has_rails)
-        self._scale_overlay.setVisible(has_rails)
-        if has_rails:
-            self._position_scale_overlay()
+        # The strip also waits for a solve (an unsolved stub has rails but
+        # no heatmap).
+        self._sync_scale_overlay_visible()
 
         if (self.metadata or {}).get("mesh_failures"):
             _activate_mesh_failure_layer(self)

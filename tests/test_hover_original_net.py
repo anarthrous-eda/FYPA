@@ -1,4 +1,4 @@
-"""Hover over merged copper names its original net: "Net = +12V (HS_SNS)".
+"""Hover over merged copper names its original net: "Net: HS_SNS → +12V".
 
 The low-Ω merge folds a net into another before the solve, after which every
 primitive reports the surviving name, so copper that was HS_SNS looks like
@@ -153,7 +153,7 @@ def _label(v, net, phys, x, y=0.0):
 
 
 def test_hover_on_merged_copper_names_the_original_net(viewer):
-    assert _label(viewer, "+12V", "Top", 5.0) == "+12V (HS_SNS)"
+    assert _label(viewer, "+12V", "Top", 5.0) == "HS_SNS → +12V"
 
 
 def test_hover_on_the_canonical_nets_own_copper_is_unchanged(viewer):
@@ -161,7 +161,7 @@ def test_hover_on_the_canonical_nets_own_copper_is_unchanged(viewer):
 
 
 def test_hover_on_a_plane_flooded_by_the_merged_net(viewer):
-    assert _label(viewer, "+12V", "PWR", 40.0) == "+12V (HS_SNS)"
+    assert _label(viewer, "+12V", "PWR", 40.0) == "HS_SNS → +12V"
     # Another net's copper in that plane layer is not the plane.
     assert _label(viewer, "GND", "PWR", 40.0) == "GND"
 
@@ -170,7 +170,7 @@ def test_bare_copper_hit_carries_its_layer_id(viewer):
     import fypa.altium_viewer as V
     out = V.PdnViewer._with_original_net(
         viewer, {"net": "+12V", "layer_id": 1}, 5.0, 0.0)
-    assert out["net"] == "+12V (HS_SNS)"
+    assert out["net"] == "HS_SNS → +12V"
 
 
 def test_the_cached_probe_is_not_modified(viewer):
@@ -178,6 +178,15 @@ def test_the_cached_probe_is_not_modified(viewer):
     lp = {"net": "+12V", "physical": "Top"}
     out = V.PdnViewer._with_original_net(viewer, lp, 5.0, 0.0)
     assert lp["net"] == "+12V" and out is not lp
+
+
+def test_copper_properties_name_the_original_net(viewer):
+    """The Properties panel uses the same "original → solved" wording."""
+    def hit(x):
+        return {"kind": "region", "record": {"net": "+12V"}, "layer_id": 1,
+                "net": "+12V", "click_xy": (x, 0.0)}
+    assert viewer._display_net_for_hit(hit(5.0)) == "HS_SNS → +12V"
+    assert viewer._display_net_for_hit(hit(0.0)) == "+12V"
 
 
 def test_metadata_without_the_records_leaves_names_alone(viewer):

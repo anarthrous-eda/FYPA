@@ -145,6 +145,18 @@ class _ProbeMixin:
         bar.move(margin, max(margin, y))
         bar.raise_()
 
+    def _sync_scale_overlay_visible(self) -> None:
+        """Show the colour-scale strip only when there is a heatmap to read:
+        the design has rails AND has been solved. An unsolved stub has rails
+        but no results, so a 0-1 scale there would read as one that isn't."""
+        bar = getattr(self, "_scale_overlay", None)
+        if bar is None:
+            return
+        show = bool(self._rails) and self._has_solve_results()
+        bar.setVisible(show)
+        if show:
+            self._position_scale_overlay()
+
     def _apply_view_mode_tag_theme(self) -> None:
         """Pin the 3D view tag's colours to the active theme (re-run on a
         theme switch by :meth:`_refresh_inline_theme`)."""
@@ -490,8 +502,15 @@ class _ProbeMixin:
     # The low-Ω merge folds a net into another before the solve (HS_SNS into
     # +12V through R80, R1, R2), after which all its copper reports the
     # surviving name. ``metadata["premerged_copper"]`` keeps that copper's
-    # outline under the original name; the hover uses it to say
-    # "Net = +12V (HS_SNS)" so a shorted rail is not mistaken for its own.
+    # outline under the original name; the hover, probe bar and copper
+    # properties use it to say "HS_SNS → +12V" so a shorted rail is not
+    # mistaken for its own.
+
+    @staticmethod
+    def _merged_net_label(net, orig: str | None) -> str:
+        """``"HS_SNS → +12V"`` for copper merged into ``net`` from ``orig``
+        (which may list several, "A, B"); just ``net`` when it was not."""
+        return f"{orig} → {net}" if orig else str(net)
 
     def _premerged_index(self):
         """``({layer_id: (STRtree, [(polygon, CANONICAL, original)])},
@@ -566,8 +585,9 @@ class _ProbeMixin:
         """``info`` with its net label annotated for what the bare net name
         hides:
 
-        * "+12V (HS_SNS)" when the copper at (x, y) belonged to a net the
-          low-Ω merge folded away;
+        * "HS_SNS → +12V" when the copper at (x, y) belonged to a net the
+          low-Ω merge folded away (its own name first, then the net it was
+          solved as);
         * "… joined to +12V via Q4 (unsolved)" when a part set up as SERIES
           (e.g. a FET modelled as on) joins this net to another but no solve
           has included it yet.
@@ -585,7 +605,7 @@ class _ProbeMixin:
             joined = ""
         if not orig and not joined:
             return info
-        label = f"{net} ({orig})" if orig else str(net)
+        label = self._merged_net_label(net, orig)
         out = dict(info)
         out["net"] = label + joined
         return out

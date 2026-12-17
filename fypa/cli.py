@@ -1789,8 +1789,8 @@ def _try_load_cached_design_info(
         return None
     log = logging.getLogger(__name__)
     # Reusing the design extract = unpickling this cached LoadedProject.
-    # On a big board (e.g. corvette) that single pickle.load runs well
-    # over a minute, so time it explicitly - file size + duration give a
+    # On a big board (thousands of pads, many layers) that single pickle.load
+    # can run well over a minute, so time it explicitly - file size + duration give a
     # reportable number independent of the GUI's stage breakdown.
     from fypa.altium.extract import paused_gc
     try:

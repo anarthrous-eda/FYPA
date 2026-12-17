@@ -64,8 +64,8 @@ class _LayerPanelMixin:
     def _layer_color_for(self, phys: str) -> str:
         # Colour is keyed purely on the layer's position in the stackup
         # ordering - not its name or id. Board layer names vary ("Top Layer"
-        # vs "L1"), so a name check mis-colours designs like Corvette whose
-        # layers are "L1".."L16". Ordering is reliable: the first layer in
+        # vs "L1"), so a name check mis-colours designs whose layers are
+        # named "L1".."Ln". Ordering is reliable: the first layer in
         # the stackup is always red, the last always blue.
         rank = self._phys_stackup_rank.get(phys, 0)
         if rank == 0:

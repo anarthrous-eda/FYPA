@@ -107,7 +107,7 @@ layer facing return copper on another. Candidates must be *reachable* (rule 2
 above) and must look like a **sheet** locally - measured as the fraction of a
 2 mm disc around the via cluster that the net's copper fills. This is
 deliberately shape-based rather than keyed on Altium's `is_plane` flag,
-because plenty of boards (including `ExampleDesigns/Imperial`) build their
+because plenty of boards build their
 power and ground references as pours on signal layers, which Altium never
 marks as internal planes. The mounting layer itself is excluded: the loop
 leaves the pads and goes *down*.

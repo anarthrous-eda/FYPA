@@ -4977,6 +4977,87 @@ def test_duplicate_sch_designator_with_sheet_symbols_not_multiplied():
     assert len(sinks) == 1
     assert sinks[0].current == pytest.approx(1.5)
 
+
+_DUAL_OPAMP_SINK = {
+    "PDN_ROLE": "SINK", "PDN_I": "2.8mA",
+    "PDN_P_NET": "+5V", "PDN_N_NET": "GND",
+}
+
+
+def _multipart_proj(*part_rows: tuple[str, dict[str, str]]) -> ExtractedProject:
+    """U4 as one schematic row per part (sheet, params), one PCB placement."""
+    return _minimal_proj(
+        nets=(RawNet("GND"), RawNet("+5V")),
+        sch_components=tuple(
+            RawSchComponent(
+                designator="U4", schdoc_name=sheet, parameters=params,
+                pin_designators=("1", "2"),
+            )
+            for sheet, params in part_rows
+        ),
+        pcb_components=(
+            RawPcbComponent(
+                designator="U4", center=Pt2D(0, 0), rotation_deg=0.0,
+                layer_name="TOP", footprint="SOIC8",
+            ),
+        ),
+        pads=(_pad(0, "1", 1), _pad(0, "2", 0, 1)),
+    )
+
+
+def _duplicate_warnings(result) -> list[str]:
+    return [
+        w for w in result.warnings
+        if "appears in multiple schdocs" in w or "multi-part symbol" in w
+    ]
+
+
+def test_multipart_symbol_identical_parts_no_duplicate_warning():
+    """Altium keeps parameters on every part: identical copies are one part."""
+    proj = _multipart_proj(
+        ("TIA.SchDoc", dict(_DUAL_OPAMP_SINK)),
+        ("TIA.SchDoc", {k.lower() + " ": v + " " for k, v in _DUAL_OPAMP_SINK.items()}),
+    )
+    result = parse_annotations(proj, enabled_layers=[1])
+    assert result.ok, result.errors
+    assert _duplicate_warnings(result) == []
+    sinks = [d for d in result.directives if isinstance(d, SinkSpec)]
+    assert len(sinks) == 1
+    assert sinks[0].current == pytest.approx(2.8e-3)
+
+
+def test_multipart_symbol_differing_parts_warns_with_keys():
+    """Parts disagreeing on PDN_* keys: first part used, conflict named."""
+    proj = _multipart_proj(
+        ("TIA.SchDoc", dict(_DUAL_OPAMP_SINK)),
+        ("TIA.SchDoc", {**_DUAL_OPAMP_SINK, "PDN_I": "9mA"}),
+    )
+    result = parse_annotations(proj, enabled_layers=[1])
+    assert result.ok, result.errors
+    warnings = _duplicate_warnings(result)
+    assert len(warnings) == 1
+    assert "multi-part symbol" in warnings[0] and "PDN_I" in warnings[0]
+    assert "appears in multiple schdocs" not in warnings[0]
+    sinks = [d for d in result.directives if isinstance(d, SinkSpec)]
+    assert len(sinks) == 1
+    assert sinks[0].current == pytest.approx(2.8e-3)
+
+
+def test_same_designator_on_two_schdocs_still_warns():
+    """Without sheet symbols, a designator on two sheets is still flagged."""
+    proj = _multipart_proj(
+        ("TIA.SchDoc", dict(_DUAL_OPAMP_SINK)),
+        ("Other.SchDoc", dict(_DUAL_OPAMP_SINK)),
+    )
+    result = parse_annotations(proj, enabled_layers=[1])
+    assert any(
+        "appears in multiple schdocs with PDN_ROLE" in w
+        for w in result.warnings
+    )
+    sinks = [d for d in result.directives if isinstance(d, SinkSpec)]
+    assert len(sinks) == 1
+
+
 def test_hierpath_bound_override_no_orphan_warning():
     """Hierpath-only binding must not emit UniqueID orphan warnings."""
     proj = _minimal_proj(
@@ -8530,8 +8611,8 @@ def test_instance_key_sets_value_per_sheet():
 
 
 def test_instance_key_regulator_voltage_gain_and_net():
-    """The Methuselah Plus case: one regulator sheet placed per rail, each
-    copy with its own voltage, gain and output net."""
+    """One regulator sheet placed once per rail, each copy with its own
+    voltage, gain and output net."""
     # Nets: 0=GND, 1=+12V, 2=VOUT_1V0D, 3=VOUT_3V3D
     proj = _minimal_proj(
         nets=(RawNet("GND"), RawNet("+12V"), RawNet("VOUT_1V0D"),

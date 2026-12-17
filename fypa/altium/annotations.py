@@ -1783,6 +1783,17 @@ def _has_instance_keys(params: dict[str, str]) -> bool:
     return any(_INSTANCE_KEY_RE.match(str(k).strip()) for k in params)
 
 
+def _pdn_param_values(params: dict[str, str]) -> dict[str, str]:
+    """``PDN_*`` / ``PDN<n>_*`` / ``PDN[<sheet>]_*`` keys of ``params``,
+    upper-cased and trimmed with trimmed values, for comparing two parts."""
+    out: dict[str, str] = {}
+    for k, v in params.items():
+        name = str(k).strip()
+        if _INDEXED_KEY_RE.match(name) or _INSTANCE_KEY_RE.match(name):
+            out[name.upper()] = str(v).strip()
+    return out
+
+
 def _strip_instance_keys(params: dict[str, str]) -> dict[str, str]:
     return {
         k: v for k, v in params.items()
@@ -2471,10 +2482,36 @@ def _iter_pdn_parameter_sources(
     sources: list[PdnParameterSource] = []
     sch_with_role: set[str] = set()
     occupied_pcb_indices: set[int] = set()
+    # First annotated row per (designator, sheet): a multi-part symbol
+    # contributes one row per part, all on the same sheet.
+    first_part: dict[tuple[str, str], dict[str, str]] = {}
 
     for comp in proj.sch_components:
         if not _is_pdn_annotated(comp.parameters):
             continue
+        part_key = (
+            comp.designator.upper(), Path(comp.schdoc_name).name.lower(),
+        )
+        pdn = _pdn_param_values(comp.parameters)
+        if part_key in first_part:
+            # Another part of the same symbol. Altium keeps component
+            # parameters on every part, so identical copies are expected and
+            # dropped quietly; the duplicate-designator checks downstream are
+            # for the same designator on different sheets.
+            if result is not None and pdn != first_part[part_key]:
+                first = first_part[part_key]
+                keys = sorted(
+                    k for k in set(first) | set(pdn)
+                    if first.get(k) != pdn.get(k)
+                )
+                _append_warning_once(
+                    result,
+                    f"{comp.designator} ({comp.schdoc_name}): parts of this "
+                    f"multi-part symbol carry different PDN_* parameters "
+                    f"({', '.join(keys)}) - only the first part's are used",
+                )
+            continue
+        first_part[part_key] = pdn
         sch_with_role.add(comp.designator.upper())
         sources.append(PdnParameterSource(
             designator=comp.designator,

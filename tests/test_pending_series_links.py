@@ -123,12 +123,12 @@ def test_hover_note_stops_once_solved(viewer):
 
 
 def test_hover_note_combines_with_the_original_net(viewer):
-    """Merged copper keeps its "(original)" tag ahead of the note."""
+    """Merged copper keeps its "original →" prefix ahead of the note."""
     import fypa.altium_viewer as V
     viewer._original_net_at = lambda *a, **k: "+12V_MEZZ"
     out = V.PdnViewer._with_original_net(
         viewer, {"net": "+12V", "physical": "Top"}, 0.0, 0.0)["net"]
-    assert out == "+12V (+12V_MEZZ)   joined to HS_SNS via Q4 (unsolved)"
+    assert out == "+12V_MEZZ → +12V   joined to HS_SNS via Q4 (unsolved)"
 
 
 # --- the overlay itself ------------------------------------------------------

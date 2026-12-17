@@ -554,7 +554,7 @@ class LoadedProject:
         )
         # ``{"tracks": {index: original net}, ..., "planes": {layer_id: net}}``
         # for every primitive (and internal plane) the merge moved onto a
-        # canonical net. Lets the viewer's hover say "Net = +12V (HS_SNS)"
+        # canonical net. Lets the viewer's hover say "Net: HS_SNS → +12V"
         # over copper that only became +12V because of the merge.
         self.premerge_primitive_nets: dict[str, dict[int, int]] = (
             premerge_primitive_nets or {}
@@ -3872,7 +3872,7 @@ def build_solve_metadata(
         "stubs": stubs,
         "all_copper": all_copper,
         # Copper of nets the low-Ω merge folded into another, under the
-        # ORIGINAL name - the hover's "Net = +12V (HS_SNS)".
+        # ORIGINAL name - the hover's "Net: HS_SNS → +12V".
         "premerged_copper": build_premerged_copper_records(loaded),
         "primitives": primitives,
         # Overlays-control geometry (Board tab): silkscreen lines,
@@ -6459,7 +6459,7 @@ def _premerge_primitive_nets(
 
 def build_premerged_copper_records(loaded: LoadedProject) -> list[dict]:
     """Copper outlines of every net the low-Ω merge folded away, under its
-    ORIGINAL name, for the viewer's hover ("Net = +12V (HS_SNS)").
+    ORIGINAL name, for the viewer's hover ("Net: HS_SNS → +12V").
 
     After the merge each primitive carries only the canonical net, so the
     copper that used to be HS_SNS is indistinguishable from +12V's own. This

@@ -434,13 +434,22 @@ class _CopperPickMixin:
         :class:`~fypa.project_file.CopperName` - or that touches a real
         net - shows that name instead, with "[pending solve]" on a rename
         the solution hasn't been rebuilt against yet (matching the hover
-        probe). Lookup failures fall back to the raw net."""
+        probe). Copper the low-Ω merge folded into another net shows
+        "HS_SNS → +12V", as the hover does. Lookup failures fall back to
+        the raw net."""
         rec = hit.get("record") or {}
         net = str(hit.get("net") or rec.get("net") or "")
-        if net and net != "(none)":
-            return net
         xy = hit.get("click_xy") or hit.get("pour_xy")
         lid = hit.get("layer_id")
+        if net and net != "(none)":
+            if xy is None or lid is None:
+                return net
+            try:
+                orig = self._original_net_at(
+                    net, None, float(xy[0]), float(xy[1]), int(lid))
+            except Exception:
+                orig = None
+            return self._merged_net_label(net, orig)
         if xy is None or lid is None:
             return net
         x, y = float(xy[0]), float(xy[1])
