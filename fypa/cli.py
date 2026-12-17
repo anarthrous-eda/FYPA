@@ -210,6 +210,13 @@ def _build_parser() -> argparse.ArgumentParser:
                  "faces combined (default 20; 50-100 with forced air)",
         )
         sp_.add_argument(
+            "--micro-scale", dest="micro_scale", action="store_true",
+            default=False,
+            help="Micro-scale geometry: snap copper to 0.1 um instead of "
+                 "1 um and keep each terminal within 0.1 um of its pad, for "
+                 "thin-film features a few microns wide",
+        )
+        sp_.add_argument(
             "--thermal-local", dest="thermal_local", action="store_true",
             default=False,
             help="With --electrothermal, shed each piece of copper's heat on "
@@ -465,6 +472,11 @@ def _solve_loaded(loaded, args) -> tuple[LeanSolution, dict]:
         settings.heat_transfer_w_per_m2k = float(args.heat_transfer_w_per_m2k)
     if getattr(args, "thermal_local", False):
         settings.thermal_spreading = False
+    if getattr(args, "micro_scale", False):
+        settings.micro_scale = True
+        # Only the tolerances: a caller may have set physics constants of
+        # its own (apply_to_modules would reset them to the defaults).
+        settings.apply_geometry_tolerances()
     mesher_config = _pdn_mesh.Mesher.Config(
         minimum_angle=settings.mesh_min_angle_deg,
         maximum_size=settings.mesh_max_size_mm,
@@ -1018,7 +1030,15 @@ def _per_net_geometry_fingerprint(extracted) -> dict | None:
         "pcb": pcb_fp,
         "post_extract_state": h.hexdigest(),
         "tool_source_hashes": _tool_source_hashes(_DESIGN_TOOL_SOURCES),
+        # The union's snap grid (Settings > Micro-scale geometry) changes
+        # every vertex, so copper built on the other grid must not be reused.
+        "union_snap_grid_mm": _union_snap_grid_mm(),
     }
+
+
+def _union_snap_grid_mm() -> float:
+    import fypa.altium_geometry as _g
+    return float(_g._UNION_SNAP_GRID_MM)
 
 
 def _per_net_net_state(extracted) -> dict:

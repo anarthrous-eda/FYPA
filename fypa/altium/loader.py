@@ -184,6 +184,10 @@ CONDUCTIVE_FILL_MODE: str = "auto"
 # current to ~50 mA per 5 mV pad-voltage spread, which is negligible
 # relative to typical sink currents.
 COUPLING_RESISTANCE_OHM: float = 100.0e-3
+# Snap grid and terminal reach used by SolveSettings.micro_scale (mm): the
+# mesher's own vertex-weld tolerance. A finer snap grid leaves vertices closer
+# than Triangle's weld, which can send it out of memory.
+MICRO_SCALE_TOLERANCE_MM: float = 1.0e-4
 
 # Coupling resistance for VOLTAGE-forcing terminals (SOURCE P/N, REGULATOR
 # OUT_P/OUT_N). These represent an ideal voltage source whose internal
@@ -280,6 +284,11 @@ class SolveSettings:
     # coarse in plane interiors. Off by default - it helps boards with
     # large quiet copper but gives little benefit on via-stitched planes.
     adaptive_mesh: bool = False
+    # Micro-scale geometry: copper snaps to a 0.1 µm grid instead of 1 µm,
+    # and a terminal's equipotential patch reaches 0.1 µm past its pad
+    # instead of 5 µm. For thin-film resistors and heaters a few µm wide;
+    # PCB copper keeps the coarser defaults, which absorb more float noise.
+    micro_scale: bool = False
     # --- Coupled electro-thermal solve ---------------------------------
     # Off by default: with it off the solve is bit-identical to an
     # isothermal run. On, the solver iterates self-heating (copper gets
@@ -358,6 +367,7 @@ class SolveSettings:
         import fypa.altium_geometry as _g
         _g.COPPER_CONDUCTIVITY_S_PER_MM = self.copper_conductivity_s_per_mm
         _g.LAYER_CONDUCTIVITY_S_PER_MM = self.layer_conductivity_s_per_mm
+        self.apply_geometry_tolerances()
         # Keep loader-side constants in sync. Functions that reference them
         # via the bare module-global name (e.g. _barrel_segment_resistance_ohm)
         # will pick the new values up automatically on the next call.
@@ -375,6 +385,21 @@ class SolveSettings:
         globals()["AREA_WEIGHTED_PIN_COUPLING"] = bool(
             self.area_weighted_pin_coupling
         )
+
+    def apply_geometry_tolerances(self) -> None:
+        """Set the copper snap grid and terminal reach for ``micro_scale``
+        (on: :data:`MICRO_SCALE_TOLERANCE_MM` for both; off: the PCB
+        defaults). Part of :meth:`apply_to_modules`; on its own it leaves
+        every physics constant alone."""
+        import fypa.altium_geometry as _g
+        import pdnsolver.solver as _pdn_solver
+        micro = bool(self.micro_scale)
+        _g._UNION_SNAP_GRID_MM = (
+            MICRO_SCALE_TOLERANCE_MM if micro
+            else _g.UNION_SNAP_GRID_MM_DEFAULT)
+        _pdn_solver._PAD_MEMBERSHIP_EPS_MM = (
+            MICRO_SCALE_TOLERANCE_MM if micro
+            else _pdn_solver.PAD_MEMBERSHIP_EPS_MM_DEFAULT)
 
     @classmethod
     def from_metadata(cls, metadata: dict | None) -> SolveSettings:
@@ -446,6 +471,8 @@ class SolveSettings:
             s.mesh_max_size_mm = float(mesher["maximum_size_mm"])
         if "adaptive_mesh" in mesher:
             s.adaptive_mesh = bool(mesher["adaptive_mesh"])
+        if "micro_scale" in mesher:
+            s.micro_scale = bool(mesher["micro_scale"])
         thermal = metadata.get("thermal_config") or {}
         if "enabled" in thermal:
             s.electrothermal = bool(thermal["enabled"])
@@ -3895,6 +3922,7 @@ def build_solve_metadata(
                 "minimum_angle_deg": mesher_config.minimum_angle,
                 "maximum_size_mm": mesher_config.maximum_size,
                 "adaptive_mesh": mesher_config.is_variable_density,
+                "micro_scale": bool(getattr(settings, "micro_scale", False)),
             } if mesher_config is not None else None
         ),
         # Electro-thermal settings actually used, so reopening a cached

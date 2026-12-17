@@ -93,6 +93,8 @@ def _show_about_dialog(parent: QWidget) -> None:
         f"<h2 style='color:{t['fg']}; margin:6px 0 0 0;'>FYPA</h2>"
         f"<p style='color:{t['accent']}; margin:2px 0;'>{product_title_html(t)}</p>"
         f"<p style='color:{t['fg_muted']}; margin:2px 0;'>Version {fypa_version}</p>"
+        f"<p style='color:{t['fg_muted']}; margin:2px 0;'>"
+        f"altium-monkey {altium_monkey_version()}</p>"
         f"<p style='margin:12px 0 2px 0;'>"
         f"<a href='{_GITHUB_URL}' style='color:{t['accent']};'>{_GITHUB_URL}</a>"
         "</p>"
@@ -118,6 +120,29 @@ def _show_about_dialog(parent: QWidget) -> None:
     hint = dlg.sizeHint()
     dlg.resize(hint.width() * 2, hint.height())
     dlg.exec()
+
+
+
+
+def altium_monkey_version() -> str:
+    """The installed altium-monkey version, for the About dialog.
+
+    The package's own ``__version__`` comes first because it survives a
+    PyInstaller build, which drops dist-info metadata unless the spec copies
+    it. Package metadata is the fallback, then ``"not installed"``.
+    """
+    try:
+        import altium_monkey
+        version = getattr(altium_monkey, "__version__", None)
+        if version:
+            return str(version)
+    except Exception:
+        return "not installed"
+    try:
+        from importlib.metadata import version as _dist_version
+        return _dist_version("altium-monkey")
+    except Exception:
+        return "unknown"
 
 
 

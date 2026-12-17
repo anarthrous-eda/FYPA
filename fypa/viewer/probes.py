@@ -2384,6 +2384,9 @@ class _ProbeMixin:
         chk = getattr(self, "_settings_adaptive_check", None)
         if chk is not None:
             kwargs["adaptive_mesh"] = chk.isChecked()
+        ms = getattr(self, "_settings_micro_scale_check", None)
+        if ms is not None:
+            kwargs["micro_scale"] = ms.isChecked()
         aw = getattr(self, "_settings_area_weighted_check", None)
         if aw is not None:
             kwargs["area_weighted_pin_coupling"] = aw.isChecked()

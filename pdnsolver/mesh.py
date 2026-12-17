@@ -858,6 +858,18 @@ class TwoForm:
 _MESH_VERTEX_SIMPLIFY_TOL_MM = 1e-4
 
 
+def _area_switch(max_area: float) -> str:
+    """Triangle's ``a<area>`` switch, written as a plain decimal.
+
+    Triangle's switch parser reads only digits and ``.`` after ``a``, so
+    ``a1.08e-07`` caps the area at 1.08 mm² and takes ``e`` as a separate
+    switch: every triangle cap under 1e-4 mm² (size under ~15 µm) was lost.
+    """
+    return "a" + np.format_float_positional(
+        float(max_area), precision=6, unique=False, fractional=False,
+        trim="-")
+
+
 class MeshingException(RuntimeError):
     """Raised when Triangle cannot mesh a copper polygon.
 
@@ -1281,7 +1293,7 @@ class Mesher:
                     else self.config.maximum_size)
         if max_size > 0:
             max_area = (math.sqrt(3.0) / 4.0) * (max_size ** 2)
-            parts.append(f"a{max_area:.6g}")
+            parts.append(_area_switch(max_area))
         parts.append("Q")  # quiet
         return "".join(parts)
 
@@ -1667,7 +1679,7 @@ def _triangulate_adaptive(
         p1_in["holes"] = holes
     try:
         p1 = _triangle.triangulate(
-            p1_in, f"p{q}a{_AREA * coarse_size * coarse_size:.6g}Q")
+            p1_in, f"p{q}{_area_switch(_AREA * coarse_size * coarse_size)}Q")
     except Exception as e:
         raise MeshingException(f"adaptive mesh pass 1 failed: {e}") from e
     p1_v, p1_t = p1.get("vertices"), p1.get("triangles")

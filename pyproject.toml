@@ -20,8 +20,14 @@ description = "FEM Y-parameter Power Analyser - PDN analysis for Altium and Gerb
 # altium_monkey pins `>=3.12,<3.13`; FYPA tracks the same window.
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    # --- Altium project parser (PyPI release; bump version + uv lock) ---
-    "altium-monkey==2026.8.1",
+    # --- Altium project parser (PyPI release) ---
+    # Pinned on purpose: a new release is taken only when someone chooses it.
+    # To move to a newer one: edit the version below, then run
+    #   uv lock --upgrade-package altium-monkey
+    #   uv sync
+    # run the tests, and commit pyproject.toml and uv.lock together.
+    # Help > About shows the version a running FYPA has loaded.
+    "altium-monkey==2026.11.26",
     # --- Qt + GUI ---
     "PySide6==6.11.1",
     # --- Custom OpenGL viewer ---

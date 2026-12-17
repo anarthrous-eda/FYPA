@@ -242,11 +242,11 @@ def _track_polygon(t: RawTrack) -> shapely.geometry.Polygon:
     # loses a connection. Buffer the endpoint as a disc instead.
     if t.a.x == t.b.x and t.a.y == t.b.y:
         return shapely.geometry.Point(t.a.x, t.a.y).buffer(
-            t.width_mm / 2.0, resolution=CIRCLE_RESOLUTION // 4)
+            t.width_mm / 2.0, quad_segs=CIRCLE_RESOLUTION // 4)
     line = shapely.geometry.LineString([(t.a.x, t.a.y), (t.b.x, t.b.y)])
     # cap_style=1 → round, join_style=1 → round (Shapely 2.x constants).
     return line.buffer(t.width_mm / 2.0, cap_style=1, join_style=1,
-                       resolution=CIRCLE_RESOLUTION // 4)
+                       quad_segs=CIRCLE_RESOLUTION // 4)
 
 
 def _arc_polyline_points(a: RawArc) -> list[tuple[float, float]]:
@@ -289,7 +289,7 @@ def _arc_polygon(a: RawArc) -> shapely.geometry.Polygon:
         return shapely.geometry.Polygon()
     line = shapely.geometry.LineString(pts)
     return line.buffer(a.width_mm / 2.0, cap_style=1, join_style=1,
-                       resolution=CIRCLE_RESOLUTION // 4)
+                       quad_segs=CIRCLE_RESOLUTION // 4)
 
 
 def _shape_based_polygon_indices(proj: ExtractedProject) -> frozenset[int]:
@@ -700,7 +700,7 @@ def _pad_outer_shape(p: RawPad, layer_id: int | None = None
         r = min(w, h) / 2.0
         s = shapely.geometry.box(cx - w / 2.0 + r, cy - h / 2.0 + r,
                                  cx + w / 2.0 - r, cy + h / 2.0 - r).buffer(
-            r, resolution=CIRCLE_RESOLUTION // 4)
+            r, quad_segs=CIRCLE_RESOLUTION // 4)
         if p.rotation_deg:
             s = shapely.affinity.rotate(s, p.rotation_deg, origin=(cx, cy))
         return s
@@ -739,7 +739,7 @@ def _pad_outer_shape(p: RawPad, layer_id: int | None = None
         r = min(r, min(w, h) / 2.0)
         s = shapely.geometry.box(cx - w / 2.0 + r, cy - h / 2.0 + r,
                                  cx + w / 2.0 - r, cy + h / 2.0 - r).buffer(
-            r, resolution=CIRCLE_RESOLUTION // 4)
+            r, quad_segs=CIRCLE_RESOLUTION // 4)
         if p.rotation_deg:
             s = shapely.affinity.rotate(s, p.rotation_deg, origin=(cx, cy))
         return s
@@ -793,7 +793,7 @@ def _via_polygon(v: RawVia) -> shapely.geometry.Polygon | None:
     # purposes of in-plane FEM; the inter-layer coupling is added separately
     # as a small Resistor network whose ends are drill-circle patches.
     return shapely.geometry.Point(v.center.x, v.center.y).buffer(
-        v.diameter_mm / 2.0, resolution=CIRCLE_RESOLUTION // 4)
+        v.diameter_mm / 2.0, quad_segs=CIRCLE_RESOLUTION // 4)
 
 
 # --- layer assembly -----------------------------------------------------------
@@ -1223,7 +1223,7 @@ def _plane_sheet_polygon(
                 and getattr(p, "hole_mm", 0.0) > 0.0):
             extra_cuts.append(
                 shapely.geometry.Point(p.center.x, p.center.y).buffer(
-                    p.hole_mm / 2.0, resolution=CIRCLE_RESOLUTION // 4))
+                    p.hole_mm / 2.0, quad_segs=CIRCLE_RESOLUTION // 4))
 
     # Split-plane detection: a plane layer carrying *copper* regions on a net
     # other than its own means the artwork splits the layer between multiple
@@ -2404,7 +2404,10 @@ def _parallel_union_buckets(
 # track widths are ~75 μm; via drill ≥ 150 μm) but coarse enough to absorb
 # float-rounding jitter that produces vertices "almost but not quite the
 # same" - the exact pathology that makes ``triangle.triangulate`` fail.
-_UNION_SNAP_GRID_MM: float = 1.0e-3
+# Settings > "Micro-scale geometry" lowers it (SolveSettings.apply_to_modules)
+# for thin-film work, where 1 µm is a large fraction of a feature.
+UNION_SNAP_GRID_MM_DEFAULT: float = 1.0e-3
+_UNION_SNAP_GRID_MM: float = UNION_SNAP_GRID_MM_DEFAULT
 
 
 def _sanitise_unioned_shape(

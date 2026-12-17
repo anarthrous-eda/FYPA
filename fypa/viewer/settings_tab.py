@@ -1096,9 +1096,25 @@ class _SettingsTabMixin:
         )
         self._settings_adaptive_check.toggled.connect(
             self._on_settings_field_changed)
+        self._settings_micro_scale_check = QCheckBox(
+            "Micro-scale geometry (thin films)")
+        self._settings_micro_scale_check.setChecked(
+            bool(getattr(self._solve_settings, "micro_scale", False)))
+        self._settings_micro_scale_check.setToolTip(
+            "For copper (or a resistive film) only a few microns wide, such "
+            "as an on-chip heater. Copper snaps to a 0.1 µm grid instead of "
+            "1 µm, and each source or sink pad ties together only the copper "
+            "within 0.1 µm of it instead of 5 µm. At the PCB defaults a "
+            "3.8 µm strip meshes as 4 µm and each terminal shorts 5 µm of "
+            "it. Draw such geometry on a 0.1 µm grid. Off for PCBs (the "
+            "default): the coarser grid absorbs more float noise."
+        )
+        self._settings_micro_scale_check.toggled.connect(
+            self._on_settings_field_changed)
         _mesh_layout = mesh_box.layout()
         if _mesh_layout is not None:
             _mesh_layout.addRow(self._settings_adaptive_check)
+            _mesh_layout.addRow(self._settings_micro_scale_check)
         advanced_layout.addWidget(mesh_box)
 
         # ----- Capacitor loop-inductance group -----
@@ -1657,6 +1673,9 @@ class _SettingsTabMixin:
         chk = getattr(self, "_settings_adaptive_check", None)
         if chk is not None:
             chk.setChecked(bool(defaults.adaptive_mesh))
+        ms = getattr(self, "_settings_micro_scale_check", None)
+        if ms is not None:
+            ms.setChecked(bool(defaults.micro_scale))
         et = getattr(self, "_settings_electrothermal_check", None)
         if et is not None:
             et.setChecked(bool(defaults.electrothermal))
@@ -1728,6 +1747,13 @@ class _SettingsTabMixin:
             dirty = bool(chk.isChecked()) != bool(
                 getattr(self._solve_settings, "adaptive_mesh", False))
             mark(chk, dirty)
+            any_dirty = any_dirty or dirty
+
+        ms = getattr(self, "_settings_micro_scale_check", None)
+        if ms is not None:
+            dirty = bool(ms.isChecked()) != bool(
+                getattr(self._solve_settings, "micro_scale", False))
+            mark(ms, dirty)
             any_dirty = any_dirty or dirty
 
         aw = getattr(self, "_settings_area_weighted_check", None)

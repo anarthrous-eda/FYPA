@@ -73,7 +73,7 @@ class _CopperPickMixin:
                 # (altium_geometry._track_polygon uses cap_style=1).
                 shp = line.buffer(max(prim["width_mm"] * 0.5, 1e-6),
                                   cap_style=1, join_style=1,
-                                  resolution=8)
+                                  quad_segs=8)
             elif kind == "arc":
                 # Match altium_geometry._arc_polyline_points exactly so
                 # the buffered outline matches the copper polygon.
@@ -87,7 +87,7 @@ class _CopperPickMixin:
                 cx, cy, r = prim["cx"], prim["cy"], prim["radius_mm"]
                 half_w = max(prim["width_mm"] * 0.5, 1e-6)
                 if r <= 0.0:
-                    shp = _sg.Point(cx, cy).buffer(half_w, resolution=8)
+                    shp = _sg.Point(cx, cy).buffer(half_w, quad_segs=8)
                 else:
                     cos_arg = max(-1.0, 1.0 - ARC_CHORD_TOLERANCE_MM / r)
                     max_step_rad = 2.0 * math.acos(cos_arg)
@@ -106,7 +106,7 @@ class _CopperPickMixin:
                     # into the tube; flat / square caps would stick a
                     # radial sliver inside the ring.
                     shp = line.buffer(half_w, cap_style=1, join_style=1,
-                                      resolution=8)
+                                      quad_segs=8)
             elif kind == "fill":
                 import shapely.affinity as _sa
                 box = _sg.box(prim["x1_mm"], prim["y1_mm"],

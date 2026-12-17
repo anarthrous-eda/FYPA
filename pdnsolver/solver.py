@@ -252,8 +252,11 @@ _PAD_SEED_MAX_POINTS: int = 64
 # Tolerance for "is this mesh vertex under the pad". Pad-outline seed
 # vertices land exactly on the region boundary, where shapely's strict
 # ``contains`` is False - so the membership test runs against the region
-# buffered out by this epsilon. 5 µm is far below any pad/trace dimension.
-_PAD_MEMBERSHIP_EPS_MM: float = 0.005
+# buffered out by this epsilon. 5 µm is far below any PCB pad/trace
+# dimension; Settings > "Micro-scale geometry" lowers it for thin films,
+# where 5 µm past each terminal would short a measurable length of strip.
+PAD_MEMBERSHIP_EPS_MM_DEFAULT: float = 0.005
+_PAD_MEMBERSHIP_EPS_MM: float = PAD_MEMBERSHIP_EPS_MM_DEFAULT
 
 
 # Mesh grading around via-barrel patches. Outside a drill circle of radius r
