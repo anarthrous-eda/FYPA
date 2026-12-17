@@ -289,3 +289,112 @@ def test_sensitivity_not_skipped_on_a_good_solve():
     sol, _, _ = _solve(regulator=True)
     assert set(sol.sensitivity) == {"U1", "U2"}
     assert sol.solver_info.sensitivity_skipped == ""
+
+
+# --- Sharing, trimming, per-rail fields, batch size ---------------------------
+
+def _field_sum(sol, prob, key):
+    return sum(_layer_value_sum(sol, prob, L.name, key) for L in prob.layers)
+
+
+def test_loads_on_the_same_pads_share_one_solve(monkeypatch, caplog):
+    """A second key on the same load's terminals gets the same field from
+    the same solve (and the same arrays), and sharing off solves it twice
+    for the same answer."""
+    prob, _ = _board()
+    u1 = dict(prob.sensitivity_targets)["U1"]
+    prob = dataclasses.replace(
+        prob, sensitivity_targets=prob.sensitivity_targets + (("U1b", u1),))
+    caplog.set_level("INFO", logger="pdnsolver.solver")
+    monkeypatch.setattr(S, "_ADJOINT_SHARE_TERMINALS", True)
+    shared = S.solve(prob)
+    assert any("Solving 2 adjoint system(s)" in r.getMessage()
+               for r in caplog.records)
+    for ls in shared.layer_solutions:
+        assert all(a is b for a, b in zip(ls.adjoints["U1"],
+                                          ls.adjoints["U1b"]))
+    caplog.clear()
+    monkeypatch.setattr(S, "_ADJOINT_SHARE_TERMINALS", False)
+    apart = S.solve(prob)
+    assert any("Solving 3 adjoint system(s)" in r.getMessage()
+               for r in caplog.records)
+    assert (_field_sum(shared, prob, "U1b")
+            == pytest.approx(_field_sum(apart, prob, "U1b"), rel=1e-9))
+    assert _objective(shared, "U1b") == _objective(shared, "U1")
+
+
+@pytest.mark.parametrize("regulator", [False, True])
+def test_trimmed_fields_give_the_same_values(monkeypatch, regulator):
+    """Keeping a field only where it varies changes no layer's value."""
+    monkeypatch.setattr(S, "_ADJOINT_TRIM_FIELDS", False)
+    full, prob, _ = _solve(regulator=regulator)
+    monkeypatch.setattr(S, "_ADJOINT_TRIM_FIELDS", True)
+    trim, _, _ = _solve(regulator=regulator)
+    for key in ("U1", "U2"):
+        for L in prob.layers:
+            assert (_layer_value_sum(trim, prob, L.name, key)
+                    == pytest.approx(_layer_value_sum(full, prob, L.name, key),
+                                     rel=1e-6, abs=1e-12))
+    assert all(d is not None
+               for ls in full.layer_solutions for d in ls.adjoints["U1"])
+
+
+def test_flat_mesh_reads_as_its_constant():
+    """A trimmed (None) mesh reads back as its offset on every vertex."""
+    sol, prob, _ = _solve(regulator=True)
+    for ls in sol.layer_solutions:
+        for key, deltas in ls.adjoints.items():
+            for mi, d in enumerate(deltas):
+                lam = SENS.mesh_adjoint(ls, key, mi)
+                n = len(ls.potentials[mi].values)
+                assert lam is not None and lam.shape == (n,)
+                if d is None:
+                    assert np.all(lam == ls.adjoint_offsets[key][mi])
+
+
+@pytest.mark.parametrize("regulator", [False, True])
+def test_rail_field_is_the_current_weighted_mix(regulator):
+    """One field per rail: by linearity it is Σ wₖλₖ, wₖ = Iₖ/ΣI - so every
+    layer's value is the same mix of the per-load values. Each load keeps
+    its own objective."""
+    per_load, prob, _ = _solve(regulator=regulator)
+    grouped = S.solve(dataclasses.replace(
+        prob, sensitivity_groups=(("rail:R", ("U1", "U2")),)))
+    w1, w2 = 3.0 / 4.0, 1.0 / 4.0        # U1 draws 3 A, U2 1 A
+    for L in prob.layers:
+        want = (w1 * _layer_value_sum(per_load, prob, L.name, "U1")
+                + w2 * _layer_value_sum(per_load, prob, L.name, "U2"))
+        for key in ("U1", "U2"):
+            assert (_layer_value_sum(grouped, prob, L.name, key)
+                    == pytest.approx(want, rel=1e-6, abs=1e-10))
+    for key in ("U1", "U2"):
+        assert _objective(grouped, key) == _objective(per_load, key)
+        assert grouped.sensitivity[key]["field_group"] == "rail:R"
+
+
+def test_batch_size_does_not_change_the_answer(monkeypatch):
+    ref, prob, _ = _solve(regulator=True)
+    S.set_adjoint_options(batch=1)
+    try:
+        assert S._ADJOINT_BATCH == 1
+        alt, _, _ = _solve(regulator=True)
+    finally:
+        S.set_adjoint_options(batch=16)
+    for key in ("U1", "U2"):
+        assert (_field_sum(alt, prob, key)
+                == pytest.approx(_field_sum(ref, prob, key), rel=1e-9))
+
+
+def test_adjoint_units_weights_and_sharing():
+    class _E:
+        def __init__(self, amps):
+            self.current = amps
+    targets = [("A", _E(1.0), 0, 5), ("B", _E(1.0), 0, 5),
+               ("C", _E(3.0), 1, 5), ("D", _E(1.0), 2, 5)]
+    units = S._adjoint_units(targets, None, (("rail:X", ("C", "D")),),
+                             share=True)
+    assert units[0] == (((0, 1.0), (5, -1.0)), ["A", "B"])
+    rhs, keys = units[1]
+    assert keys == ["C", "D"]
+    assert dict(rhs) == pytest.approx({1: 0.75, 2: 0.25, 5: -1.0})
+    assert len(S._adjoint_units(targets, None, share=False)) == 4

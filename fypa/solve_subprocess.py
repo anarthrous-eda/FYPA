@@ -31,9 +31,11 @@ Crossing the process boundary is kept cheap in both directions:
   instead and the parent sends only what the edits changed (see
   :func:`_slim_job`). Otherwise the whole ``LoadedProject`` is pickled across,
   as before.
-* **Out** - the result is written to a temporary file and read back by the
-  parent rather than pushed through the queue's pipe (see
-  :func:`_send_result`).
+* **Out** - the result is written to a file and read back by the parent
+  rather than pushed through the queue's pipe (see :func:`_send_result`).
+  The file's folder is FYPA's own by default, not the system temp folder,
+  which temp cleaners may empty during an hour-long solve (see
+  :func:`result_root`).
 """
 from __future__ import annotations
 
@@ -287,31 +289,143 @@ def _materialise_loaded(job: SolveJob) -> None:
 
 # --- sending the result back: a file, not the pipe ------------------------------
 
+# Where the parent makes the folder the child leaves its result in. Set by the
+# GUI's Settings > Experimental > "Solve result folder":
+#   "app" (or unset) - FYPA's own folder (see default_result_root);
+#   "temp"           - the system temp folder;
+#   anything else    - that folder.
+_RESULT_DIR_ENV = "FYPA_SOLVE_RESULT_DIR"
+
+# The pipe is the last resort for a result no file could take. Past this size
+# it is refused with a clear message rather than risked: the queue pickles on
+# a background thread, and a failure there (out of memory, a pipe write over
+# Windows' 4 GB limit) is lost - the child then exits 0 with no result.
+_QUEUE_RESULT_MAX_BYTES = 1 << 30
+
+
+def default_result_root() -> str:
+    """FYPA's own folder for solve result files: under %LOCALAPPDATA% on
+    Windows, ~/.cache elsewhere. Unlike the system temp folder, temp-file
+    cleaners (Storage Sense and the like) leave it alone during a long
+    solve."""
+    base = os.environ.get("LOCALAPPDATA")
+    if base:
+        return os.path.join(base, "FYPA", "solve-results")
+    xdg = os.environ.get("XDG_CACHE_HOME") or os.path.join(
+        os.path.expanduser("~"), ".cache")
+    return os.path.join(xdg, "fypa", "solve-results")
+
+
+def result_root() -> str | None:
+    """The folder to put result folders in, ``None`` for the system temp
+    folder (see :data:`_RESULT_DIR_ENV`)."""
+    raw = (os.environ.get(_RESULT_DIR_ENV) or "").strip()
+    if not raw or raw.lower() == "app":
+        return default_result_root()
+    if raw.lower() == "temp":
+        return None
+    return os.path.expanduser(raw)
+
+
+def _fallback_result_dirs(first: str | None) -> list[str]:
+    """Other folders to try when ``first`` (the result file's folder) can't
+    take it: FYPA's own folder and the system temp folder, whichever ``first``
+    is not in."""
+    out = []
+    first_n = os.path.normcase(os.path.abspath(first)) if first else ""
+    for d in (default_result_root(), tempfile.gettempdir()):
+        d_n = os.path.normcase(os.path.abspath(d))
+        if first_n and (first_n == d_n or first_n.startswith(d_n + os.sep)):
+            continue
+        out.append(d)
+    return out
+
+
+def _write_result_file(path: str, lean, metadata) -> None:
+    from fypa.altium.extract import paused_gc
+    # The folder may have gone while the solve ran (a temp cleaner):
+    # recreate it rather than lose an hour's solve.
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "wb") as f, paused_gc():
+        pickle.dump((lean, metadata), f, protocol=pickle.HIGHEST_PROTOCOL)
+
+
 def _send_result(q: mp.Queue, lean, metadata, result_path: str | None) -> None:
     """Hand the finished ``(lean, metadata)`` to the parent.
 
     A big board's result is over a gigabyte. Through the queue it is pickled
     to one bytes object, pushed down a pipe and unpickled; written straight
-    to ``result_path`` and read back it takes about half as long. Falls back
-    to the queue if the file cannot be written (no ``result_path``, disk
-    full, ...)."""
-    if result_path is not None:
+    to ``result_path`` and read back it takes about half as long - and it
+    can't be lost on the queue's background thread.
+
+    If ``result_path`` can't be written (its folder removed, disk full, ...)
+    the result goes to a new file in another folder (:func:`
+    _fallback_result_dirs`; the parent deletes it after reading). Only if no
+    file can take it does it go through the queue, pickled here first so a
+    failure is reported, and refused past :data:`_QUEUE_RESULT_MAX_BYTES`.
+    Without a ``result_path`` it goes through the queue directly."""
+    if result_path is None:
+        q.put(("ok", lean, metadata))
+        return
+    errors: list[str] = []
+    try:
+        _write_result_file(result_path, lean, metadata)
+        q.put(("ok_file", result_path))
+        return
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"{result_path}: {type(e).__name__}: {e}")
+        log.warning("Could not write the solve result to %s (%s: %s); "
+                    "trying another folder.", result_path,
+                    type(e).__name__, e)
         try:
-            from fypa.altium.extract import paused_gc
-            with open(result_path, "wb") as f, paused_gc():
-                pickle.dump((lean, metadata), f,
-                            protocol=pickle.HIGHEST_PROTOCOL)
-            q.put(("ok_file", result_path))
+            os.unlink(result_path)
+        except OSError:
+            pass
+    for folder in _fallback_result_dirs(os.path.dirname(result_path)):
+        path = None
+        try:
+            os.makedirs(folder, exist_ok=True)
+            fd, path = tempfile.mkstemp(prefix="fypa-result-", suffix=".pkl",
+                                        dir=folder)
+            os.close(fd)
+            _write_result_file(path, lean, metadata)
+            log.warning("Solve result written to %s instead.", path)
+            q.put(("ok_file", path))
             return
         except Exception as e:  # noqa: BLE001
-            log.warning("Could not write the solve result to %s (%s: %s); "
-                        "sending it through the queue.", result_path,
-                        type(e).__name__, e)
-            try:
-                os.unlink(result_path)
-            except OSError:
-                pass
-    q.put(("ok", lean, metadata))
+            errors.append(f"{path or folder}: {type(e).__name__}: {e}")
+            if path:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+    where = "; ".join(errors)
+    try:
+        blob = pickle.dumps((lean, metadata), protocol=pickle.HIGHEST_PROTOCOL)
+    except Exception as e:  # noqa: BLE001
+        q.put(("fail", f"The solve finished but its result could not be "
+                       f"handed back. No file could take it ({where}), and "
+                       f"packing it for the pipe failed too "
+                       f"({type(e).__name__}: {e})."))
+        return
+    if len(blob) > _QUEUE_RESULT_MAX_BYTES:
+        q.put(("fail", f"The solve finished but its result "
+                       f"({len(blob) / 2**30:.1f} GB) could not be handed "
+                       f"back: no file could take it ({where}), and it is "
+                       f"too big for the pipe. Check the solve result folder "
+                       f"in Settings > Experimental, or turn copper "
+                       f"sensitivity down in Settings > Copper sensitivity "
+                       f"to shrink the result."))
+        return
+    q.put(("ok_bytes", blob))
+
+
+def _is_inside(path: str, folder: str | None) -> bool:
+    if not folder:
+        return False
+    p = os.path.normcase(os.path.abspath(path))
+    f = os.path.normcase(os.path.abspath(folder))
+    return p.startswith(f + os.sep)
 
 
 def _read_result(result_path: str) -> tuple[object, object]:
@@ -514,11 +628,20 @@ def _run_child(job, on_stage, on_substage, is_cancelled, register_process):
     # directory, removed below whatever happens to the child.
     result_dir: str | None = None
     result_path: str | None = None
-    try:
-        result_dir = tempfile.mkdtemp(prefix="fypa-solve-")
-        result_path = os.path.join(result_dir, "result.pkl")
-    except OSError:
-        result_dir = result_path = None
+    root = result_root()
+    for parent_dir in ([root] if root else []) + [None]:
+        try:
+            if parent_dir:
+                os.makedirs(parent_dir, exist_ok=True)
+            result_dir = tempfile.mkdtemp(prefix="fypa-solve-",
+                                          dir=parent_dir)
+            result_path = os.path.join(result_dir, "result.pkl")
+            break
+        except OSError as e:
+            log.info("Could not make a solve result folder in %s (%s); "
+                     "trying the next place.",
+                     parent_dir or "the system temp folder", e)
+            result_dir = result_path = None
 
     # NOT daemon: the solve itself spawns a ProcessPoolExecutor for meshing, and
     # daemonic processes may not have children. We terminate the child
@@ -583,6 +706,10 @@ def _run_child(job, on_stage, on_substage, is_cancelled, register_process):
             elif kind == "ok":
                 proc.join(5.0)
                 return msg[1], msg[2]
+            elif kind == "ok_bytes":
+                proc.join(5.0)
+                lean, metadata = pickle.loads(msg[1])
+                return lean, metadata
             elif kind == "ok_file":
                 _t_read = time.monotonic()
                 try:
@@ -591,6 +718,14 @@ def _run_child(job, on_stage, on_substage, is_cancelled, register_process):
                     raise SolveSubprocessError(
                         f"could not read the solve result from {msg[1]}: "
                         f"{type(e).__name__}: {e}") from e
+                finally:
+                    # A file the child had to put elsewhere (its folder
+                    # was gone) is not under result_dir: remove it here.
+                    if not _is_inside(msg[1], result_dir):
+                        try:
+                            os.unlink(msg[1])
+                        except OSError:
+                            pass
                 log.info("Solve result read back in %.2fs.",
                          time.monotonic() - _t_read)
                 proc.join(5.0)

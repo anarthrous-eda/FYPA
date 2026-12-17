@@ -556,14 +556,22 @@ class _AttachedPdnMixin:
             enabled, up_to_date, tip = self._solve_button_state()
         except Exception:  # noqa: BLE001 - a window without editor state
             enabled, up_to_date, tip = False, False, ""
+        from fypa.viewer.prefs import load_run_ask_loads
+        choose = bool(load_run_ask_loads())
+        btn.choose_on_click = choose
+        if choose and enabled:
+            tip += ("\nOpens the Run chooser first: which loads to solve, "
+                    "and which get Copper ROI.")
         btn.setEnabled(enabled)
         btn.set_up_to_date(up_to_date)
         btn.setToolTip(tip)
         # As FYTA's Analysis > Run: File > Run and F5 are off while the
-        # result is up to date (the button's Ctrl+click still solves).
+        # result is up to date (the button's Ctrl+click still solves) -
+        # unless the Run chooser is on, where another choice of loads is a
+        # new solve.
         act = getattr(self, "_act_solve", None)
         if act is not None:
-            act.setEnabled(not up_to_date)
+            act.setEnabled(not up_to_date or (choose and enabled))
 
     def _on_solve_requested(self, forced: bool = False) -> None:
         """The Run button, File > Run and F5. *forced*: a Ctrl+click on
@@ -572,12 +580,73 @@ class _AttachedPdnMixin:
         if (self.tabs.currentIndex() == getattr(self, "_topology_tab_index", -1)
                 and hasattr(self, "_topology_close_sidebar")):
             self._topology_close_sidebar()
+        chosen = self._ask_run_choice()
+        if chosen is False:
+            return                         # Cancel in the chooser
+        if chosen == "changed":
+            forced = True                  # a new choice is a new solve
+        elif (chosen == "same" and not forced
+              and getattr(getattr(self, "_solve_btn", None), "up_to_date",
+                          False)):
+            try:
+                self.statusBar().showMessage(
+                    "The result is up to date for these loads. Ctrl+click "
+                    "Run to solve again anyway.", 8000)
+            except RuntimeError:
+                pass
+            return
         if forced:
-            logging.getLogger(__name__).info(
-                "Run: Ctrl+click, solving again though nothing has changed")
+            if chosen != "changed":
+                logging.getLogger(__name__).info(
+                    "Run: Ctrl+click, solving again though nothing has "
+                    "changed")
             self._on_resolve_clicked(force=True)
         else:
             self._on_resolve_clicked()
+
+    def _ask_run_choice(self):
+        """The Run chooser, while Settings has it on and the design has
+        loads to choose from. Returns False on Cancel, ``"changed"`` /
+        ``"same"`` against the choice the shown result was solved with, or
+        None when no chooser was shown."""
+        from fypa.viewer import prefs
+        if not prefs.load_run_ask_loads():
+            return None
+        from fypa.viewer import run_chooser as RC
+        try:
+            loads = RC.run_loads(self)
+        except Exception:  # noqa: BLE001 - never block Run on the list
+            logging.getLogger(__name__).debug(
+                "Run chooser: no load list", exc_info=True)
+            loads = []
+        if not loads:
+            return None
+        design = str((self.metadata or {}).get("prjpcb_path") or "")
+        prev = getattr(self, "_run_choice", None)
+        if prev is None or prev.design != design:
+            prev = RC.RunChoice(design)
+        answer = RC.ask_run_choice(self, loads, prev,
+                                   prefs.load_sensitivity_enabled())
+        if answer is None:
+            return False
+        choice, dont_ask = answer
+        self._run_choice = choice
+        if dont_ask:
+            prefs.save_run_ask_loads(False)
+            box = getattr(self, "_settings_run_ask_check", None)
+            if box is not None:
+                from PySide6.QtCore import QSignalBlocker
+                with QSignalBlocker(box):
+                    box.setChecked(False)
+            self._refresh_solve_button()
+        want = RC.wanted_choice(choice, prefs.load_sensitivity_enabled(),
+                                prefs.load_sensitivity_per_rail())
+        if want == RC.solved_choice(self.metadata):
+            return "same"
+        logging.getLogger(__name__).info(
+            "Run: %d load(s) left out, %d without Copper ROI - a new choice, "
+            "so solving", len(choice.loads_off), len(choice.sensitivity_off))
+        return "changed"
 
     def _mark_project_dirty(self) -> None:
         """Record that an editor edit happened: the project file is now

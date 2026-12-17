@@ -315,3 +315,82 @@ def test_subprocess_solve_via_cache_file_matches_full_pickle(tmp_path):
     assert sorted(full_meta) == sorted(slim_meta)
     assert edited.extracted is loaded.extracted      # parent objects untouched
     assert not glob.glob(os.path.join(tempfile.gettempdir(), "fypa-solve-*"))
+
+
+# --- Handing the result back when its folder is gone --------------------------
+
+class _ListQ:
+    def __init__(self):
+        self.msgs: list = []
+
+    def put(self, msg) -> None:
+        self.msgs.append(msg)
+
+
+def test_result_folder_removed_during_the_solve_is_recreated(tmp_path):
+    """A temp cleaner emptying the result folder mid-solve no longer loses
+    the result: the folder is made again and the file written."""
+    path = tmp_path / "gone" / "result.pkl"
+    q = _ListQ()
+    S._send_result(q, {"lean": 1}, {"meta": 2}, str(path))
+    assert q.msgs == [("ok_file", str(path))]
+    assert S._read_result(str(path)) == ({"lean": 1}, {"meta": 2})
+
+
+def test_unwritable_result_path_falls_back_to_another_folder(
+        tmp_path, monkeypatch):
+    blocker = tmp_path / "a-file"
+    blocker.write_text("not a folder")
+    other = tmp_path / "other"
+    monkeypatch.setattr(S, "_fallback_result_dirs", lambda first: [str(other)])
+    q = _ListQ()
+    S._send_result(q, "lean", "meta", str(blocker / "result.pkl"))
+    (kind, path), = q.msgs
+    assert kind == "ok_file" and path.startswith(str(other))
+    assert S._read_result(path) == ("lean", "meta")
+
+
+def test_no_file_and_too_big_for_the_pipe_is_a_clear_failure(
+        tmp_path, monkeypatch):
+    blocker = tmp_path / "a-file"
+    blocker.write_text("not a folder")
+    monkeypatch.setattr(S, "_fallback_result_dirs",
+                        lambda first: [str(blocker / "x")])
+    monkeypatch.setattr(S, "_QUEUE_RESULT_MAX_BYTES", 10)
+    q = _ListQ()
+    S._send_result(q, "x" * 100, {}, str(blocker / "result.pkl"))
+    (kind, text), = q.msgs
+    assert kind == "fail" and "too big for the pipe" in text
+
+
+def test_no_file_but_small_goes_through_the_pipe(tmp_path, monkeypatch):
+    blocker = tmp_path / "a-file"
+    blocker.write_text("not a folder")
+    monkeypatch.setattr(S, "_fallback_result_dirs",
+                        lambda first: [str(blocker / "x")])
+    q = _ListQ()
+    S._send_result(q, "lean", "meta", str(blocker / "result.pkl"))
+    (kind, blob), = q.msgs
+    import pickle
+    assert kind == "ok_bytes" and pickle.loads(blob) == ("lean", "meta")
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("", "app"), ("app", "app"), ("temp", None), ("C:/somewhere", "path")])
+def test_result_root_setting(monkeypatch, raw, want):
+    monkeypatch.setenv("FYPA_SOLVE_RESULT_DIR", raw)
+    got = S.result_root()
+    if want == "app":
+        assert got == S.default_result_root()
+    elif want is None:
+        assert got is None
+    else:
+        assert got == raw
+
+
+def test_fallback_dirs_skip_the_folder_already_tried(tmp_path, monkeypatch):
+    monkeypatch.setattr(S, "default_result_root", lambda: str(tmp_path / "app"))
+    first = str(tmp_path / "app" / "fypa-solve-x")
+    dirs = S._fallback_result_dirs(first)
+    assert str(tmp_path / "app") not in dirs
+    assert dirs == [__import__("tempfile").gettempdir()]

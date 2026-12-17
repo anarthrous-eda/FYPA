@@ -2423,6 +2423,19 @@ class _ProbeMixin:
                 kwargs["conductive_fill_mode"] = data
         kwargs["layer_copper_resistivity_20c_microohm_cm"] = (
             self._gather_layer_resistivities())
+        # This run's loads and copper sensitivity: Settings > Run and copper
+        # sensitivity, and the Run chooser's last choice while it is on.
+        from fypa.viewer import prefs as _prefs
+        kwargs["copper_sensitivity"] = _prefs.load_sensitivity_enabled()
+        kwargs["sensitivity_per_rail"] = _prefs.load_sensitivity_per_rail()
+        choice = getattr(self, "_run_choice", None)
+        design = str((getattr(self, "metadata", None) or {}).get(
+            "prjpcb_path") or "")
+        if (choice is not None and choice.design == design
+                and _prefs.load_run_ask_loads()):
+            kwargs["loads_off"] = tuple(sorted(choice.loads_off))
+            kwargs["sensitivity_loads_off"] = tuple(
+                sorted(choice.sensitivity_off))
         new_settings = _SolveSettings(**kwargs)
 
         def _read_display(key: str, label: str) -> float:

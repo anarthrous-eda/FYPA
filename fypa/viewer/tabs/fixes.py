@@ -240,6 +240,17 @@ class _FixesTabMixin:
             skipped = (info.get("sensitivity_skipped")
                        if isinstance(info, dict) else
                        getattr(info, "sensitivity_skipped", ""))
+            rc = (getattr(self, "metadata", None) or {}).get("run_choice")
+            if isinstance(rc, dict) and not rc.get("copper_sensitivity", True):
+                return ("Copper sensitivity was off",
+                        "This run skipped copper sensitivity (Settings > Run "
+                        "and copper sensitivity). Turn it on and run again to "
+                        f"show {shows}.", ACTION_SOLVE)
+            if isinstance(rc, dict) and rc.get("sensitivity_loads_off"):
+                return ("No load had Copper ROI ticked",
+                        "No load solved in this run had Copper ROI ticked in "
+                        "the Run chooser. Tick some and run again to show "
+                        f"{shows}.", ACTION_SOLVE)
             if skipped:
                 return ("Copper fixes not ranked",
                         f"Copper fixes were not ranked because {skipped}. "
@@ -371,10 +382,17 @@ class _FixesTabMixin:
             self.fixes_summary.setText("")
             return
         status = "over budget" if s.used > 1 else "within budget"
-        self.fixes_summary.setText(
-            f"<b>{s.label}</b> on {s.rail} sees {s.drop_v * 1e3:.3g} mV of "
-            f"drop against a {s.budget_v * 1e3:.3g} mV budget "
-            f"({s.basis_text}) - {s.used:.0%}, {status}.")
+        text = (f"<b>{s.label}</b> on {s.rail} sees {s.drop_v * 1e3:.3g} mV "
+                f"of drop against a {s.budget_v * 1e3:.3g} mV budget "
+                f"({s.basis_text}) - {s.used:.0%}, {status}.")
+        sens = (getattr(getattr(self, "solution", None), "sensitivity", None)
+                or {}).get(s.label) or {}
+        group = sens.get("field_group") if isinstance(sens, dict) else None
+        if group:
+            rail = str(group).split(":", 1)[-1]
+            text += (f" The fixes are for {rail}'s loads together (one field "
+                     "per rail, Settings > Run and copper sensitivity).")
+        self.fixes_summary.setText(text)
 
     def _fill_fixes_table(self) -> None:
         tbl = self.fixes_table

@@ -217,6 +217,24 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("performance", "fuse_backend", "Performance: fusion backend",
             prefs.load_fuse_backend, prefs.save_fuse_backend,
             _choice(*prefs._FUSE_BACKENDS_UI), applies=NEXT_SOLVE),
+    _flag("solve", "ask_loads", "Solve: choose loads when Run is pressed",
+          prefs.load_run_ask_loads, prefs.save_run_ask_loads, NEXT_SOLVE),
+    # The batch size and the result folder stay out: they are tuned to one
+    # machine's memory and disks.
+    _flag("sensitivity", "enabled", "Copper sensitivity: compute it",
+          prefs.load_sensitivity_enabled, prefs.save_sensitivity_enabled,
+          NEXT_SOLVE),
+    _flag("sensitivity", "per_rail", "Copper sensitivity: one field per rail",
+          prefs.load_sensitivity_per_rail, prefs.save_sensitivity_per_rail,
+          NEXT_SOLVE),
+    _flag("sensitivity", "share_same_pads",
+          "Copper sensitivity: share fields between loads on the same pads",
+          prefs.load_sensitivity_share, prefs.save_sensitivity_share,
+          NEXT_SOLVE),
+    _flag("sensitivity", "trim_flat_meshes",
+          "Copper sensitivity: keep fields only where they vary",
+          prefs.load_sensitivity_trim, prefs.save_sensitivity_trim,
+          NEXT_SOLVE),
 )
 
 

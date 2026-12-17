@@ -31,8 +31,21 @@ class SolveButton(QPushButton):
         self.setFixedWidth(round(self.sizeHint().width() * 1.5))
         self.setEnabled(False)
         self._up_to_date = False
-        self.clicked.connect(
-            lambda _checked=False: self.solveRequested.emit(self._up_to_date))
+        # While the Run chooser is on, a plain click on an up-to-date result
+        # still goes through: it opens the chooser, where a different choice
+        # of loads is a new solve. ``solveRequested`` then says True only
+        # for a Ctrl+click.
+        self.choose_on_click = False
+        self.clicked.connect(self._on_clicked)
+
+    def _on_clicked(self, _checked: bool = False) -> None:
+        if self.choose_on_click:
+            from PySide6.QtWidgets import QApplication
+            ctrl = bool(QApplication.keyboardModifiers()
+                        & Qt.KeyboardModifier.ControlModifier)
+            self.solveRequested.emit(self._up_to_date and ctrl)
+        else:
+            self.solveRequested.emit(self._up_to_date)
 
     @property
     def up_to_date(self) -> bool:
@@ -57,7 +70,8 @@ class SolveButton(QPushButton):
 
     def mousePressEvent(self, e) -> None:  # noqa: N802 - Qt override
         # Grey: only a Ctrl+click goes through (no press, no click otherwise).
-        if (self._up_to_date and e.button() == Qt.MouseButton.LeftButton
+        if (self._up_to_date and not self.choose_on_click
+                and e.button() == Qt.MouseButton.LeftButton
                 and not e.modifiers() & Qt.KeyboardModifier.ControlModifier):
             e.accept()
             return

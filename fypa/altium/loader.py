@@ -209,6 +209,16 @@ SOURCE_COUPLING_RESISTANCE_OHM: float = 1.0e-6
 # Off by default - equal R per pin matches historical behaviour.
 AREA_WEIGHTED_PIN_COUPLING: bool = False
 
+# This run's choice of loads and copper sensitivity (SolveSettings'
+# ``loads_off`` / ``copper_sensitivity`` / ``sensitivity_loads_off`` /
+# ``sensitivity_per_rail``, set by apply_to_modules). Labels are
+# directive_label's ("U5", "U7#1"), upper-cased. The defaults solve every
+# load and compute a copper-sensitivity field per load, as FYPA always has.
+RUN_LOADS_OFF: frozenset[str] = frozenset()
+COPPER_SENSITIVITY: bool = True
+SENSITIVITY_LOADS_OFF: frozenset[str] = frozenset()
+SENSITIVITY_PER_RAIL: bool = False
+
 
 log = logging.getLogger(__name__)
 
@@ -306,6 +316,20 @@ class SolveSettings:
     # faces) rather than shedding each triangle's heat on the spot. On by
     # default with the coupled solve; off reproduces the local model.
     thermal_spreading: bool = True
+    # --- This run's loads and copper sensitivity ------------------------
+    # Set by the Run chooser and Settings > Copper sensitivity, not the
+    # Properties tab. Part of the solve fingerprint like everything here, so
+    # a cached solve is only served for the same choice.
+    # Loads (SINK labels "U5", "U7#1") left out of this run: they draw no
+    # current. A rail left without a load is then left out as open-loop.
+    loads_off: tuple[str, ...] = ()
+    # Copper sensitivity (the Fixes tab's Copper ROI): compute it at all,
+    copper_sensitivity: bool = True
+    # not for these loads,
+    sensitivity_loads_off: tuple[str, ...] = ()
+    # and one shared field per rail (the net a load's + pin is on) instead of
+    # one per load - far fewer solves on a board with many loads per rail.
+    sensitivity_per_rail: bool = False
 
     def thermal_config(self):
         """Build the solver's :class:`~pdnsolver.solver.ThermalConfig` from
@@ -385,6 +409,12 @@ class SolveSettings:
         globals()["AREA_WEIGHTED_PIN_COUPLING"] = bool(
             self.area_weighted_pin_coupling
         )
+        globals()["RUN_LOADS_OFF"] = frozenset(
+            str(k).upper() for k in (self.loads_off or ()))
+        globals()["COPPER_SENSITIVITY"] = bool(self.copper_sensitivity)
+        globals()["SENSITIVITY_LOADS_OFF"] = frozenset(
+            str(k).upper() for k in (self.sensitivity_loads_off or ()))
+        globals()["SENSITIVITY_PER_RAIL"] = bool(self.sensitivity_per_rail)
 
     def apply_geometry_tolerances(self) -> None:
         """Set the copper snap grid and terminal reach for ``micro_scale``
@@ -1035,6 +1065,16 @@ def directive_label(d) -> str:
     an indexed multi-channel directive ("U5", "U7#1")."""
     ch_idx = getattr(d, "channel_index", None)
     return d.designator if ch_idx is None else f"{d.designator}#{ch_idx}"
+
+
+def _sink_rail_name(d, nets) -> str:
+    """The rail a SINK's copper-sensitivity field is shared on, per rail:
+    the net its + terminal's pins are on (the first, if several)."""
+    for pin in getattr(getattr(d, "p", None), "pins", ()) or ():
+        idx = getattr(pin, "net_index", NO_NET)
+        if idx != NO_NET and 0 <= idx < len(nets):
+            return str(nets[idx].name)
+    return "?"
 
 
 def _directive_to_network(
@@ -3778,6 +3818,15 @@ def build_solve_metadata(
         "plane_clearance_mm": float(getattr(proj, "plane_clearance_mm", 0.0)
                                     or 0.0),
         "stackup": stackup_rows,
+        # This run's choice of loads and copper sensitivity (Run chooser,
+        # Settings > Copper sensitivity), so the viewer can say why a load
+        # has no Copper ROI field or wasn't solved.
+        "run_choice": {
+            "loads_off": sorted(RUN_LOADS_OFF),
+            "copper_sensitivity": bool(COPPER_SENSITIVITY),
+            "sensitivity_loads_off": sorted(SENSITIVITY_LOADS_OFF),
+            "sensitivity_per_rail": bool(SENSITIVITY_PER_RAIL),
+        },
         "physics_constants": {
             # Read the *current* module-level values so a Settings-tab
             # override is faithfully recorded in the saved pickle.
@@ -5305,9 +5354,43 @@ def _flag_open_loop_rails(loaded: LoadedProject) -> list[str]:
     if not hasattr(loaded.annotations, "open_loop_rails"):
         loaded.annotations.open_loop_rails = []
 
-    excluded_idx, warnings = _analyze_open_loop_rails(
-        directives, nets, extracted=loaded.extracted,
-    )
+    # Loads left out of this run (the Run chooser): analyse the rails as if
+    # they weren't there, so a rail left with no load is left out too - its
+    # source, and a regulator feeding it, then draw nothing either.
+    off_idx = {i for i, d in enumerate(directives)
+               if isinstance(d, SinkSpec)
+               and directive_label(d).upper() in RUN_LOADS_OFF}
+    if off_idx:
+        kept = [i for i in range(len(directives)) if i not in off_idx]
+        sub_excluded, sub_warnings = _analyze_open_loop_rails(
+            [directives[i] for i in kept], nets, extracted=loaded.extracted,
+        )
+        excluded_idx = {kept[j] for j in sub_excluded} | off_idx
+        # A rail emptied by the choice is no design fault: keep only the
+        # warnings a full run would give too.
+        _full_excluded, full_warnings = _analyze_open_loop_rails(
+            directives, nets, extracted=loaded.extracted,
+        )
+        warnings = [w for w in sub_warnings if w in set(full_warnings)]
+        emptied = sorted({directive_label(directives[i])
+                          for i in excluded_idx - off_idx - _full_excluded})
+        off_labels = sorted(directive_label(directives[i]) for i in off_idx)
+        log.info("This run leaves out %d load(s) unticked in the Run "
+                 "chooser: %s", len(off_labels), ", ".join(off_labels))
+        if emptied:
+            log.info("…and with them, nothing left to supply: %s",
+                     ", ".join(emptied))
+        if not any(i not in excluded_idx
+                   and isinstance(d, (SourceSpec, RegulatorSpec))
+                   for i, d in enumerate(directives)):
+            raise ValueError(
+                "The loads ticked for this run leave no rail with both a "
+                "supply and a load, so there is nothing to solve. Tick at "
+                "least one load on a supplied rail in the Run chooser.")
+    else:
+        excluded_idx, warnings = _analyze_open_loop_rails(
+            directives, nets, extracted=loaded.extracted,
+        )
 
     # Reconcile (don't accumulate). The GUI hands the worker its in-memory
     # LoadedProject back for every Solve, so this can run repeatedly on the
@@ -5964,8 +6047,12 @@ def build_problem(
 
     networks: list[_pp.Network] = []
     # Every SINK is a copper-sensitivity target, keyed by the same label the
-    # solve metadata gives it ("U5", "U7#1") so the viewer can match them.
+    # solve metadata gives it ("U5", "U7#1") so the viewer can match them -
+    # unless Settings > Copper sensitivity turns it off, or leaves the load
+    # out (COPPER_SENSITIVITY / SENSITIVITY_LOADS_OFF). Per rail, a rail's
+    # loads share one field (SENSITIVITY_PER_RAIL).
     sensitivity_targets: list[tuple[str, _pp.BaseLumped]] = []
+    sensitivity_rails: dict[str, list[str]] = {}
     # Each diode with a curve's network, so the solve can move it onto its curve.
     diode_networks: dict[str, _pp.Network] = {}
     for d in loaded.annotations.directives:
@@ -5979,9 +6066,14 @@ def build_problem(
                         type(d).__name__, d.designator)
             continue
         networks.append(net)
-        if isinstance(d, SinkSpec) and isinstance(
-                net.elements[0], _pp.CurrentSource):
+        if (COPPER_SENSITIVITY and isinstance(d, SinkSpec)
+                and isinstance(net.elements[0], _pp.CurrentSource)
+                and directive_label(d).upper() not in SENSITIVITY_LOADS_OFF):
             sensitivity_targets.append((directive_label(d), net.elements[0]))
+            if SENSITIVITY_PER_RAIL:
+                rail = _sink_rail_name(d, loaded.extracted.nets)
+                sensitivity_rails.setdefault(rail, []).append(
+                    directive_label(d))
         if _diode_curve.is_diode(d):
             diode_networks[_channel_label(d.designator, d.channel_index)] = net
     loaded.diode_networks = diode_networks
@@ -6138,6 +6230,9 @@ def build_problem(
         networks=networks,
         project_name=loaded.project_name,
         sensitivity_targets=tuple(sensitivity_targets),
+        sensitivity_groups=tuple(
+            (f"rail:{rail}", tuple(keys))
+            for rail, keys in sorted(sensitivity_rails.items())),
     )
     # Join the backgrounded non-active-net union - it has been running while
     # the FEM assembly above ran. per_net_layers must carry every net: the

@@ -105,7 +105,12 @@ def test_the_corner_widget_can_be_replaced_and_removed(qapp):
 # --- the button -------------------------------------------------------------
 
 @pytest.fixture
-def viewer(qapp):
+def viewer(qapp, monkeypatch):
+    # The Run chooser off (the saved preference on this machine must not
+    # decide): these tests are the button without it; see the chooser
+    # tests at the end.
+    from fypa.viewer import prefs
+    monkeypatch.setattr(prefs, "load_run_ask_loads", lambda: False)
     v = av.PdnViewer.__new__(av.PdnViewer)
     QMainWindow.__init__(v)
     v.state = SimpleNamespace(design=True, enabled=True, solveable=True)
@@ -239,3 +244,51 @@ def test_there_is_no_solve_button_left_on_the_board_or_topology():
     for gone in ("_sync_resolve_label", "_topology_refresh_resolve_btn",
                  "_on_topology_resolve"):
         assert not hasattr(av.PdnViewer, gone)
+
+
+# --- with the Run chooser on ----------------------------------------------------
+
+@pytest.fixture
+def choosing(viewer, monkeypatch):
+    from fypa.viewer import prefs
+    monkeypatch.setattr(prefs, "load_run_ask_loads", lambda: True)
+    return viewer
+
+
+def test_with_the_chooser_the_tooltip_says_so(choosing):
+    choosing._refresh_solve_button()
+    assert "Run chooser" in choosing._solve_btn.toolTip()
+
+
+def test_with_the_chooser_an_up_to_date_click_still_opens_it(choosing):
+    """Another choice of loads is a new solve, so a plain click on an
+    up-to-date result reaches the handler (not forced), and F5 stays on."""
+    asked = []
+    choosing._ask_run_choice = lambda: asked.append(1) or "changed"
+    calls = _wire(choosing)
+    choosing.state.enabled = False
+    choosing._refresh_solve_button()
+    btn = choosing._solve_btn
+    assert btn.up_to_date and choosing._act_solve.isEnabled()
+    QTest.mouseClick(btn, Qt.LeftButton, Qt.NoModifier, QPoint(5, 5))
+    assert asked == [1] and calls == [True]     # a changed choice solves
+
+
+def test_with_the_chooser_the_same_choice_on_an_up_to_date_result_does_nothing(
+        choosing):
+    choosing._ask_run_choice = lambda: "same"
+    calls = _wire(choosing)
+    choosing.state.enabled = False
+    choosing._refresh_solve_button()
+    QTest.mouseClick(choosing._solve_btn, Qt.LeftButton, Qt.NoModifier,
+                     QPoint(5, 5))
+    assert calls == []
+
+
+def test_cancel_in_the_chooser_runs_nothing(choosing):
+    choosing._ask_run_choice = lambda: False
+    calls = _wire(choosing)
+    choosing._refresh_solve_button()
+    QTest.mouseClick(choosing._solve_btn, Qt.LeftButton, Qt.NoModifier,
+                     QPoint(5, 5))
+    assert calls == []

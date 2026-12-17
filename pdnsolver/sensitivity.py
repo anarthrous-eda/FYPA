@@ -37,14 +37,33 @@ def mesh_adjoint(layer_solution, key: str, mesh_i: int) -> np.ndarray | None:
 
     Works on a solver ``LayerSolution`` and on the viewer's lean form alike:
     both store float32 deltas in ``adjoints[key][i]`` and the per-mesh
-    float64 offset in ``adjoint_offsets[key][i]``.
+    float64 offset in ``adjoint_offsets[key][i]``. A ``None`` delta is a
+    mesh where the field is flat (the solver kept only its offset): it reads
+    as that constant on every vertex.
     """
     deltas = (getattr(layer_solution, "adjoints", None) or {}).get(key)
     if deltas is None or mesh_i >= len(deltas):
         return None
     offsets = (getattr(layer_solution, "adjoint_offsets", None) or {}).get(key)
     off = float(offsets[mesh_i]) if offsets and mesh_i < len(offsets) else 0.0
-    return np.asarray(deltas[mesh_i], dtype=np.float64) + off
+    delta = deltas[mesh_i]
+    if delta is None:
+        n = _mesh_vertex_count(layer_solution, mesh_i)
+        return None if n is None else np.full(n, off, dtype=np.float64)
+    return np.asarray(delta, dtype=np.float64) + off
+
+
+def _mesh_vertex_count(layer_solution, mesh_i: int) -> int | None:
+    """Vertices of mesh ``mesh_i``: from its potentials (a solver ZeroForm
+    or the lean form's array), else its vertex coordinates."""
+    pots = getattr(layer_solution, "potentials", None)
+    if pots is not None and mesh_i < len(pots):
+        p = pots[mesh_i]
+        return len(getattr(p, "values", p))
+    xys = getattr(layer_solution, "vertex_xys", None)
+    if xys is not None and mesh_i < len(xys):
+        return len(xys[mesh_i])
+    return None
 
 
 def triangle_areas(xys: np.ndarray, tris: np.ndarray) -> np.ndarray:

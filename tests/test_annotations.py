@@ -8905,3 +8905,78 @@ def test_regulator_local_vout_resolves_through_comma_pin():
     assert sorted(p.pad_designator for p in reg.out_p.pins) == ["7", "8", "9"]
     assert {p.net_index for p in reg.out_p.pins} == {2}
     assert [p.pad_designator for p in reg.in_p.pins] == ["16"]
+
+
+# --- Loads left out of a run (the Run chooser: SolveSettings.loads_off) -------
+
+import fypa.altium.loader as _loader  # noqa: E402
+
+
+def _two_rail_board():
+    # +3V3 (net 0) fed by J1 with loads U1, U2; +5V (net 5) fed by J2, load U3.
+    return _fake_loaded([
+        SourceSpec(designator="J1", schdoc_name="s.SchDoc", voltage=3.3,
+                   p=_term(0), n=_term(1)),
+        _two_terminal_sink(0, 1, des="U1"),
+        _two_terminal_sink(0, 1, des="U2"),
+        SourceSpec(designator="J2", schdoc_name="s.SchDoc", voltage=5.0,
+                   p=_term(5), n=_term(1)),
+        _two_terminal_sink(5, 1, des="U3"),
+    ], ["+3V3", "GND", "n2", "n3", "n4", "+5V"])
+
+
+@pytest.fixture
+def _loads_off(monkeypatch):
+    def _set(*labels):
+        monkeypatch.setattr(_loader, "RUN_LOADS_OFF",
+                            frozenset(x.upper() for x in labels))
+    return _set
+
+
+def test_unticked_load_is_left_out_without_a_warning(_loads_off):
+    _loads_off("U1")
+    loaded = _two_rail_board()
+    assert _flag_open_loop_rails(loaded) == []
+    excluded = {d.designator for d in loaded.annotations.directives
+                if d.solve_excluded}
+    assert excluded == {"U1"}
+
+
+def test_rail_with_every_load_unticked_is_left_out_quietly(_loads_off):
+    _loads_off("U3")
+    loaded = _two_rail_board()
+    assert _flag_open_loop_rails(loaded) == []    # no design fault to report
+    excluded = {d.designator for d in loaded.annotations.directives
+                if d.solve_excluded}
+    assert excluded == {"U3", "J2"}               # its source goes too
+
+
+def test_nothing_left_to_solve_says_so(_loads_off):
+    _loads_off("U1", "U2", "U3")
+    with pytest.raises(ValueError, match="nothing to solve"):
+        _flag_open_loop_rails(_two_rail_board())
+
+
+def test_choice_is_reconciled_on_the_next_run(_loads_off):
+    loaded = _two_rail_board()
+    _loads_off("U3")
+    _flag_open_loop_rails(loaded)
+    _loads_off()
+    _flag_open_loop_rails(loaded)
+    assert not any(d.solve_excluded for d in loaded.annotations.directives)
+
+
+def test_solve_settings_carry_the_run_choice():
+    s = _loader.SolveSettings(loads_off=("u1",), copper_sensitivity=False,
+                              sensitivity_loads_off=("U2",),
+                              sensitivity_per_rail=True)
+    try:
+        s.apply_to_modules()
+        assert _loader.RUN_LOADS_OFF == frozenset({"U1"})
+        assert _loader.COPPER_SENSITIVITY is False
+        assert _loader.SENSITIVITY_LOADS_OFF == frozenset({"U2"})
+        assert _loader.SENSITIVITY_PER_RAIL is True
+    finally:
+        _loader.SolveSettings().apply_to_modules()
+    assert _loader.RUN_LOADS_OFF == frozenset()
+    assert _loader.COPPER_SENSITIVITY is True

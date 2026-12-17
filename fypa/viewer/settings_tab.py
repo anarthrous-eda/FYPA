@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -321,7 +321,8 @@ class _SettingsTabMixin:
 
         intro = QLabel(
             "Application preferences: how FYPA looks and behaves. They "
-            "persist across launches and never change a solve result."
+            "persist across launches and, apart from Run and copper "
+            "sensitivity, never change a solve result."
             + ("" if launcher else
                " The design's base properties (physics, via fill, stackup, "
                "mesh) are on the <b>Properties</b> tab; to try a change without "
@@ -550,6 +551,9 @@ class _SettingsTabMixin:
         perf_form.addRow("Iterative-solver timeout", self._settings_minres_spin)
         outer.addWidget(perf_box)
 
+        # ----- Run and copper sensitivity group -----
+        outer.addWidget(self._build_run_sensitivity_box())
+
         # ----- Experimental group -----
         # Settings here are persisted immediately (not part of the re-solve
         # field schema) and take effect on the NEXT solve.
@@ -568,6 +572,7 @@ class _SettingsTabMixin:
         self._settings_subprocess_check.toggled.connect(
             lambda checked: save_solve_in_subprocess(bool(checked)))
         exp_layout.addWidget(self._settings_subprocess_check)
+        exp_layout.addLayout(self._build_result_dir_row())
         outer.addWidget(exp_box)
 
         # ----- Status line + reset -----
@@ -592,6 +597,183 @@ class _SettingsTabMixin:
         outer.addLayout(button_row)
         outer.addStretch(1)
         return self._settings_page(inner)
+
+    # --- Run and copper sensitivity -----------------------------------------------
+
+    def _build_run_sensitivity_box(self) -> QGroupBox:
+        """Settings > Run and copper sensitivity: the Run chooser, and how
+        much copper-sensitivity work (the Fixes tab's Copper ROI) a solve
+        does. Persisted at once; they act from the next solve."""
+        from fypa.viewer import prefs
+
+        box = QGroupBox("Run and copper sensitivity")
+        form = QFormLayout(box)
+
+        def _check(attr: str, text: str, on: bool, tip: str, save) -> QCheckBox:
+            chk = QCheckBox(text)
+            chk.setChecked(on)
+            chk.setToolTip(tip)
+
+            def _toggled(checked: bool) -> None:
+                save(bool(checked))
+                _apply_performance_prefs()
+                self._sync_sensitivity_controls()
+            chk.toggled.connect(_toggled)
+            setattr(self, attr, chk)
+            form.addRow(chk)
+            return chk
+
+        _check(
+            "_settings_run_ask_check",
+            "Choose which loads to solve when Run is pressed",
+            prefs.load_run_ask_loads(),
+            "When checked, Run (and F5) first lists the design's loads by "
+            "rail. Untick a load to leave it out of that run: it draws no "
+            "current, and a rail left with no load is left out too, so the "
+            "mesh and the solve shrink. The Copper ROI column picks which "
+            "loads get a copper-sensitivity field. Select all / Select none "
+            "are there; with nothing ticked nothing runs. Unchecked, Run "
+            "solves every load at once, as before. Persists across launches.",
+            prefs.save_run_ask_loads)
+        _check(
+            "_settings_sens_enabled_check",
+            "Compute copper sensitivity (Fixes tab, Copper ROI)",
+            prefs.load_sensitivity_enabled(),
+            "One extra solve per load (or per rail, below) ranks where more "
+            "copper would raise that load's voltage the most: the Fixes tab "
+            "and the Copper ROI map. On a large board with hundreds of loads "
+            "it is most of the solve time and most of the result's size. "
+            "Unchecked, the solve skips it and the Fixes tab has nothing to "
+            "rank. Applies to the next solve; persists across launches.",
+            prefs.save_sensitivity_enabled)
+        _check(
+            "_settings_sens_per_rail_check",
+            "One field per rail instead of per load",
+            prefs.load_sensitivity_per_rail(),
+            "Unchecked (as before): each load gets its own field - where "
+            "copper helps that load. Checked: the loads on one rail (the "
+            "net a load's + pin is on) share one field - where copper helps "
+            "the rail's loads together, weighted by their current. Far "
+            "fewer solves on a board with many loads per rail; the Fixes "
+            "tab then shows the rail's field for each of its loads.",
+            prefs.save_sensitivity_per_rail)
+        _check(
+            "_settings_sens_share_check",
+            "Share fields between loads on the same pads",
+            prefs.load_sensitivity_share(),
+            "Loads whose terminals land on the same pads (channels of one "
+            "part, say) have exactly the same field: solve it once and give "
+            "it to each of them. Exact - unchecking it only repeats the "
+            "same solves. On by default.",
+            prefs.save_sensitivity_share)
+        _check(
+            "_settings_sens_trim_check",
+            "Keep fields only where they vary",
+            prefs.load_sensitivity_trim(),
+            "A load's field is flat on copper its current never reaches "
+            "(other rails), and the Copper ROI there is zero. Checked, only "
+            "that copper's constant is kept, which can shrink the result "
+            "several times on a board with many rails. Unchecked keeps every "
+            "vertex of every field, as before. On by default.",
+            prefs.save_sensitivity_trim)
+
+        self._settings_sens_batch_spin = QSpinBox()
+        self._settings_sens_batch_spin.setRange(1, prefs.SENS_BATCH_MAX)
+        self._settings_sens_batch_spin.setValue(prefs.load_sensitivity_batch())
+        self._settings_sens_batch_spin.setToolTip(
+            "Copper-sensitivity systems solved together in one pass over the "
+            "factorised matrix. Larger is faster, but each one takes "
+            "2 × 8 bytes per unknown: 64 on a 12-million-unknown board is "
+            "about 12 GB. Default 16. Applies to the next solve; persists "
+            "across launches (not shared in a settings file: it depends on "
+            "this computer's memory).")
+        self._fit_field_width(self._settings_sens_batch_spin)
+
+        def _on_batch(val: int) -> None:
+            prefs.save_sensitivity_batch(int(val))
+            _apply_performance_prefs()
+        self._settings_sens_batch_spin.valueChanged.connect(_on_batch)
+        form.addRow("Systems solved together", self._settings_sens_batch_spin)
+        self._sync_sensitivity_controls()
+        return box
+
+    def _sync_sensitivity_controls(self) -> None:
+        """Grey the copper-sensitivity details while it is off."""
+        on_box = getattr(self, "_settings_sens_enabled_check", None)
+        on = on_box is None or on_box.isChecked()
+        for name in ("_settings_sens_per_rail_check",
+                     "_settings_sens_share_check",
+                     "_settings_sens_trim_check",
+                     "_settings_sens_batch_spin"):
+            w = getattr(self, name, None)
+            if w is not None:
+                w.setEnabled(on)
+        # The Run button's click and tooltip follow the chooser setting.
+        refresh = getattr(self, "_refresh_solve_button", None)
+        if callable(refresh):
+            refresh()
+
+    def _build_result_dir_row(self) -> QHBoxLayout:
+        """Settings > Experimental: where a subprocess solve leaves its
+        result for the window to read (fypa.solve_subprocess)."""
+        from fypa.solve_subprocess import default_result_root
+        from fypa.viewer import prefs
+
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Solve result folder"))
+        row.addSpacing(8)
+        combo = QComboBox()
+        combo.addItem("FYPA's own folder (recommended)", "app")
+        combo.addItem("System temp folder", "temp")
+        combo.addItem("Another folder…", "custom")
+        idx = combo.findData(prefs.load_result_dir_mode())
+        combo.setCurrentIndex(max(0, idx))
+        path_label = QLabel()
+        path_label.setStyleSheet(f"QLabel {{ color: {_T()['fg_label']}; }}")
+        combo.setToolTip(
+            "Where a solve run in a subprocess writes its result for this "
+            "window to read back. FYPA's own folder (" + default_result_root()
+            + ") is the default: temp-file cleaners can empty the system "
+            "temp folder during a long solve, which loses the result. If "
+            "the folder can't be written the result goes to the other one. "
+            "Applies to the next solve; persists across launches.")
+        self._fit_combo_width(combo)
+        self._settings_result_dir_combo = combo
+
+        def _show() -> None:
+            mode = combo.currentData()
+            if mode == "custom":
+                path_label.setText(prefs.load_result_dir_custom() or "(none)")
+            elif mode == "temp":
+                import tempfile
+                path_label.setText(tempfile.gettempdir())
+            else:
+                path_label.setText(default_result_root())
+
+        def _on_mode(_i: int) -> None:
+            mode = combo.currentData()
+            if mode == "custom":
+                from PySide6.QtWidgets import QFileDialog
+                start = prefs.load_result_dir_custom() or default_result_root()
+                chosen = QFileDialog.getExistingDirectory(
+                    self, "Solve result folder", start)
+                if not chosen:
+                    with QSignalBlocker(combo):
+                        combo.setCurrentIndex(
+                            max(0, combo.findData(prefs.load_result_dir_mode())))
+                    _show()
+                    return
+                prefs.save_result_dir_custom(chosen)
+            prefs.save_result_dir_mode(mode)
+            _apply_performance_prefs()
+            _show()
+
+        combo.currentIndexChanged.connect(_on_mode)
+        _show()
+        row.addWidget(combo)
+        row.addSpacing(8)
+        row.addWidget(path_label, 1)
+        return row
 
     # --- Share settings: Export Settings / Import Settings ---------------------
 
@@ -766,6 +948,12 @@ class _SettingsTabMixin:
         # Solve and performance choices (they act from the next solve).
         _check("_adaptive_gain_check", prefs.load_adaptive_regulator_gain())
         _check("_settings_subprocess_check", prefs.load_solve_in_subprocess())
+        _check("_settings_run_ask_check", prefs.load_run_ask_loads())
+        _check("_settings_sens_enabled_check", prefs.load_sensitivity_enabled())
+        _check("_settings_sens_per_rail_check",
+               prefs.load_sensitivity_per_rail())
+        _check("_settings_sens_share_check", prefs.load_sensitivity_share())
+        _check("_settings_sens_trim_check", prefs.load_sensitivity_trim())
         combo = getattr(self, "_settings_fuse_combo", None)
         if combo is not None:
             idx = combo.findData(prefs.load_fuse_backend())

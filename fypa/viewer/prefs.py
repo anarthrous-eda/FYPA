@@ -1472,6 +1472,145 @@ def save_minres_budget_s(seconds: int) -> None:
 
 
 
+def _load_bool_pref(key: str, default: bool) -> bool:
+    try:
+        from PySide6.QtCore import QSettings
+        val = QSettings(_THEME_QS_ORG, _THEME_QS_APP).value(key, default)
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, str):
+            return val.strip().lower() in ("1", "true", "yes", "on")
+        return bool(int(val))
+    except Exception as e:
+        logging.getLogger(__name__).debug(
+            "Could not read preference %s (%s); using default.", key, e)
+    return default
+
+
+def _save_pref(key: str, value) -> None:
+    try:
+        from PySide6.QtCore import QSettings
+        QSettings(_THEME_QS_ORG, _THEME_QS_APP).setValue(key, value)
+    except Exception as e:
+        logging.getLogger(__name__).debug(
+            "Could not persist preference %s (%s); ignoring.", key, e)
+
+
+# --- Run chooser + copper sensitivity ----------------------------------------
+
+# Ask which loads to solve (and rank copper for) each time Run is pressed.
+_RUN_ASK_LOADS_QS_KEY = "run/ask_loads"
+# Copper sensitivity (the Fixes tab's Copper ROI): on at all; one field per
+# rail instead of per load; share fields between loads on the same pads; keep
+# fields only where they vary; adjoint right-hand sides per batch.
+_SENS_ENABLED_QS_KEY = "sens/enabled"
+_SENS_PER_RAIL_QS_KEY = "sens/per_rail"
+_SENS_SHARE_QS_KEY = "sens/share_same_pads"
+_SENS_TRIM_QS_KEY = "sens/trim_flat_meshes"
+_SENS_BATCH_QS_KEY = "sens/batch"
+SENS_BATCH_DEFAULT = 16
+SENS_BATCH_MAX = 256
+# Where a subprocess solve leaves its result: "app" (FYPA's own folder),
+# "temp" (the system temp folder) or "custom" (_RESULT_DIR_CUSTOM_QS_KEY).
+_RESULT_DIR_MODE_QS_KEY = "solve/result_dir_mode"
+_RESULT_DIR_CUSTOM_QS_KEY = "solve/result_dir_custom"
+RESULT_DIR_MODES = ("app", "temp", "custom")
+
+
+def load_run_ask_loads() -> bool:
+    """Show the Run chooser (which loads to solve) when Run is pressed. On
+    by default."""
+    return _load_bool_pref(_RUN_ASK_LOADS_QS_KEY, True)
+
+
+def save_run_ask_loads(enabled: bool) -> None:
+    _save_pref(_RUN_ASK_LOADS_QS_KEY, bool(enabled))
+
+
+def load_sensitivity_enabled() -> bool:
+    """Compute copper sensitivity (Copper ROI) at all. On by default, as
+    FYPA always has."""
+    return _load_bool_pref(_SENS_ENABLED_QS_KEY, True)
+
+
+def save_sensitivity_enabled(enabled: bool) -> None:
+    _save_pref(_SENS_ENABLED_QS_KEY, bool(enabled))
+
+
+def load_sensitivity_per_rail() -> bool:
+    """One copper-sensitivity field per rail instead of per load. Off by
+    default (per load, as before)."""
+    return _load_bool_pref(_SENS_PER_RAIL_QS_KEY, False)
+
+
+def save_sensitivity_per_rail(enabled: bool) -> None:
+    _save_pref(_SENS_PER_RAIL_QS_KEY, bool(enabled))
+
+
+def load_sensitivity_share() -> bool:
+    return _load_bool_pref(_SENS_SHARE_QS_KEY, True)
+
+
+def save_sensitivity_share(enabled: bool) -> None:
+    _save_pref(_SENS_SHARE_QS_KEY, bool(enabled))
+
+
+def load_sensitivity_trim() -> bool:
+    return _load_bool_pref(_SENS_TRIM_QS_KEY, True)
+
+
+def save_sensitivity_trim(enabled: bool) -> None:
+    _save_pref(_SENS_TRIM_QS_KEY, bool(enabled))
+
+
+def load_sensitivity_batch() -> int:
+    try:
+        from PySide6.QtCore import QSettings
+        val = int(QSettings(_THEME_QS_ORG, _THEME_QS_APP).value(
+            _SENS_BATCH_QS_KEY, SENS_BATCH_DEFAULT))
+        if 1 <= val <= SENS_BATCH_MAX:
+            return val
+    except Exception as e:
+        logging.getLogger(__name__).debug(
+            "Could not read sensitivity batch preference (%s); using "
+            "default.", e)
+    return SENS_BATCH_DEFAULT
+
+
+def save_sensitivity_batch(n: int) -> None:
+    _save_pref(_SENS_BATCH_QS_KEY, int(n))
+
+
+def load_result_dir_mode() -> str:
+    try:
+        from PySide6.QtCore import QSettings
+        val = str(QSettings(_THEME_QS_ORG, _THEME_QS_APP).value(
+            _RESULT_DIR_MODE_QS_KEY, "app")).strip().lower()
+        if val in RESULT_DIR_MODES:
+            return val
+    except Exception as e:
+        logging.getLogger(__name__).debug(
+            "Could not read result folder preference (%s); using default.", e)
+    return "app"
+
+
+def save_result_dir_mode(mode: str) -> None:
+    _save_pref(_RESULT_DIR_MODE_QS_KEY, str(mode))
+
+
+def load_result_dir_custom() -> str:
+    try:
+        from PySide6.QtCore import QSettings
+        return str(QSettings(_THEME_QS_ORG, _THEME_QS_APP).value(
+            _RESULT_DIR_CUSTOM_QS_KEY, "") or "")
+    except Exception:
+        return ""
+
+
+def save_result_dir_custom(path: str) -> None:
+    _save_pref(_RESULT_DIR_CUSTOM_QS_KEY, str(path or ""))
+
+
 def _apply_performance_prefs() -> None:
     """Apply the persisted Performance preferences to both execution paths:
 
@@ -1490,10 +1629,25 @@ def _apply_performance_prefs() -> None:
     mb = load_minres_budget_s()
     os.environ["PDNSOLVER_MINRES_BUDGET_S"] = str(mb)
 
+    # Copper-sensitivity solver knobs (Settings > Copper sensitivity).
+    sb, sh, tr = (load_sensitivity_batch(), load_sensitivity_share(),
+                  load_sensitivity_trim())
+    os.environ["PDNSOLVER_ADJOINT_BATCH"] = str(sb)
+    os.environ["PDNSOLVER_ADJOINT_SHARE"] = "1" if sh else "0"
+    os.environ["PDNSOLVER_ADJOINT_TRIM"] = "1" if tr else "0"
+
+    # Where a subprocess solve leaves its result (fypa.solve_subprocess).
+    mode = load_result_dir_mode()
+    custom = load_result_dir_custom().strip()
+    os.environ["FYPA_SOLVE_RESULT_DIR"] = (
+        custom if mode == "custom" and custom
+        else ("temp" if mode == "temp" else "app"))
+
     try:
         from pdnsolver import solver as _solver
         _solver.set_mesh_max_workers(mw)
         _solver.set_minres_time_budget(mb)
+        _solver.set_adjoint_options(batch=sb, share=sh, trim=tr)
     except Exception as e:
         logging.getLogger(__name__).debug(
             "Could not apply performance prefs to pdnsolver (%s); ignoring.", e)

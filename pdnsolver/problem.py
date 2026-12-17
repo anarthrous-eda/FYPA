@@ -268,3 +268,8 @@ class Problem:
     # the solve also returns the adjoint field that ranks where extra copper
     # would raise V(f) - V(t) the most. Empty by default: no extra work.
     sensitivity_targets: tuple[tuple[str, BaseLumped], ...] = ()
+    # Targets that share one field: ``(group name, (key, ...))``. The group
+    # is solved as one adjoint whose objective is its loads' current-
+    # weighted mean voltage, and every member key gets that field (each
+    # keeps its own ``objective_v``). A target in no group gets its own.
+    sensitivity_groups: tuple[tuple[str, tuple[str, ...]], ...] = ()

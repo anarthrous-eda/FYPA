@@ -2812,7 +2812,7 @@ def produce_layer_solutions(layers: list[problem.Layer],
                             disconnected_meshes_by_layer: list[list[mesh.Mesh]],
                             tri_temperature_rise: np.ndarray | None = None,
                             tri_conductance: np.ndarray | None = None,
-                            adjoints: dict[str, tuple[np.ndarray, np.ndarray]]
+                            adjoints: dict[str, tuple[list, np.ndarray]]
                             | None = None,
                             ) -> list[LayerSolution]:
     """Pack the flat solution vector ``v`` back into per-layer LayerSolution
@@ -2832,8 +2832,10 @@ def produce_layer_solutions(layers: list[problem.Layer],
     viewer can render it exactly like the power density it parallels.
     ``tri_conductance`` (same order) is sliced the same way into
     ``LayerSolution.tri_conductances``, and each ``adjoints`` entry - a
-    (float32 per-vertex delta in global vertex order, float64 per-mesh
-    offset) pair - into ``LayerSolution.adjoints`` / ``adjoint_offsets``.
+    (per-mesh float32 deltas in global mesh order, ``None`` for a flat mesh;
+    float64 per-mesh offsets) pair, see :func:`_split_adjoint` - into
+    ``LayerSolution.adjoints`` / ``adjoint_offsets``. Loads that share a
+    field share its arrays here too.
     """
     # Bucket mesh indices by layer once - replaces the O(L × M) inner
     # filter ``if mesh_index_to_layer_index[mesh_i] != layer_i``.
@@ -2905,8 +2907,8 @@ def produce_layer_solutions(layers: list[problem.Layer],
                     np.asarray(tri_conductance[span[0]:span[1]], dtype=DTYPE)
                     if span is not None else np.zeros(0, dtype=DTYPE))
 
-            for key, (delta, means) in (adjoints or {}).items():
-                layer_adjoints[key].append(delta[base:base + n_v].copy())
+            for key, (per_mesh, means) in (adjoints or {}).items():
+                layer_adjoints[key].append(per_mesh[mesh_i])
                 layer_adjoint_offsets[key].append(float(means[mesh_i]))
 
         layer_solutions.append(LayerSolution(
@@ -4092,9 +4094,133 @@ def _solve_transposed_multi(
     return lam
 
 
+def _env_flag(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.environ.get(name, default)))
+    except (TypeError, ValueError):
+        return default
+
+
 # Adjoint right-hand sides solved per batch. Bounds the dense (DOF × batch)
-# float64 work arrays: 16 columns of a 2M-DOF board is ~256 MB.
-_ADJOINT_BATCH: int = 16
+# float64 work arrays: 16 columns of a 2M-DOF board is ~256 MB, of a 12M-DOF
+# board ~1.5 GB (twice: the right-hand sides and the answers). Larger batches
+# let PARDISO's solve phase work on more columns per pass over the factor.
+# The GUI's Settings > Copper sensitivity sets it (PDNSOLVER_ADJOINT_BATCH).
+_ADJOINT_BATCH: int = _env_int("PDNSOLVER_ADJOINT_BATCH", 16)
+
+# Loads whose terminals land on the same rows of the solved (contracted)
+# system have the same adjoint field: solve it once and share it. Exact - the
+# right-hand sides are identical. PDNSOLVER_ADJOINT_SHARE=0 turns it off.
+_ADJOINT_SHARE_TERMINALS: bool = _env_flag("PDNSOLVER_ADJOINT_SHARE", True)
+
+# Keep a load's adjoint field only on the meshes where it varies. Where it
+# doesn't (copper the load's current never reaches - other rails) only the
+# mesh's constant is kept, which is all the copper ROI reads there: its
+# gradient is zero. A mesh counts as flat when its largest deviation from
+# its own mean is below _ADJOINT_TRIM_REL of the field's largest anywhere.
+# PDNSOLVER_ADJOINT_TRIM=0 keeps every mesh, as before.
+_ADJOINT_TRIM_FIELDS: bool = _env_flag("PDNSOLVER_ADJOINT_TRIM", True)
+_ADJOINT_TRIM_REL: float = 1e-6
+
+
+def set_adjoint_options(batch=None, share=None, trim=None) -> None:
+    """Override the copper-sensitivity knobs above for subsequent solves (the
+    GUI's Settings mirror the PDNSOLVER_ADJOINT_* env vars for the
+    in-process path). ``None`` leaves a knob as it is."""
+    global _ADJOINT_BATCH, _ADJOINT_SHARE_TERMINALS, _ADJOINT_TRIM_FIELDS
+    if batch is not None:
+        try:
+            if int(batch) >= 1:
+                _ADJOINT_BATCH = int(batch)
+        except (TypeError, ValueError):
+            pass
+    if share is not None:
+        _ADJOINT_SHARE_TERMINALS = bool(share)
+    if trim is not None:
+        _ADJOINT_TRIM_FIELDS = bool(trim)
+
+
+def _adjoint_units(targets, inverse, groups=(), share: bool = True,
+                   ) -> list[tuple[tuple[tuple[int, float], ...], list[str]]]:
+    """The adjoint systems to solve for ``targets`` (``(key, elem, i_f,
+    i_t)``): ``[(rhs, member keys)]``, ``rhs`` the right-hand side as
+    sorted ``(row, weight)`` pairs on the solved (contracted) system.
+
+    A load in one of ``groups`` (``(name, keys)``) shares its group's single
+    system, whose objective is the group's current-weighted mean load
+    voltage Σ wₖ·(V(fₖ) - V(tₖ)), wₖ = |Iₖ| / Σ|I|. Any other load gets its
+    own e_f - e_t. With ``share``, systems with the same right-hand side are
+    solved once for all their members."""
+    def row(i: int) -> int:
+        return int(inverse[i]) if inverse is not None else int(i)
+
+    group_of: dict[str, str] = {}
+    for name, keys in groups or ():
+        for k in keys:
+            group_of.setdefault(k, name)
+    units: list[tuple[dict[int, float], list[str]]] = []
+    grouped: dict[str, list[tuple[str, int, int, float]]] = {}
+    for key, elem, i_f, i_t in targets:
+        rf, rt = row(i_f), row(i_t)
+        g = group_of.get(key)
+        if g is None:
+            rhs: dict[int, float] = {}
+            rhs[rf] = rhs.get(rf, 0.0) + 1.0
+            rhs[rt] = rhs.get(rt, 0.0) - 1.0
+            units.append((rhs, [key]))
+        else:
+            grouped.setdefault(g, []).append(
+                (key, rf, rt, abs(float(getattr(elem, "current", 0.0)))))
+    for members in grouped.values():
+        total = sum(m[3] for m in members)
+        rhs = {}
+        for _key, rf, rt, amps in members:
+            w = amps / total if total > 0 else 1.0 / len(members)
+            rhs[rf] = rhs.get(rf, 0.0) + w
+            rhs[rt] = rhs.get(rt, 0.0) - w
+        units.append((rhs, [m[0] for m in members]))
+    out: list[tuple[tuple[tuple[int, float], ...], list[str]]] = []
+    seen: dict[tuple, int] = {}
+    for rhs, keys in units:
+        sig = tuple(sorted(rhs.items()))
+        if share and sig in seen:
+            out[seen[sig]][1].extend(keys)
+            continue
+        seen[sig] = len(out)
+        out.append((sig, list(keys)))
+    return out
+
+
+def _split_adjoint(full: np.ndarray, offs: np.ndarray, counts: np.ndarray,
+                   trim: bool) -> tuple[list[np.ndarray | None], np.ndarray]:
+    """One adjoint field (float64, global vertex order) as per-mesh float32
+    deltas from a float64 per-mesh mean - the ROI reads differences between
+    neighbouring vertices, which a plain float32 of a large absolute λ would
+    round away. With ``trim``, a mesh where the field is flat keeps only its
+    mean (its delta is ``None``)."""
+    sums = np.zeros(len(counts), dtype=DTYPE)
+    nz = counts > 0
+    if full.size:
+        sums[nz] = np.add.reduceat(full, offs[:-1][nz])
+    means = np.divide(sums, np.maximum(counts, 1))
+    delta = full - np.repeat(means, counts)
+    peak = float(np.max(np.abs(delta))) if delta.size else 0.0
+    floor = _ADJOINT_TRIM_REL * peak
+    per_mesh: list[np.ndarray | None] = []
+    for m in range(len(counts)):
+        seg = delta[offs[m]:offs[m + 1]]
+        if trim and (seg.size == 0 or float(np.max(np.abs(seg))) <= floor):
+            per_mesh.append(None)
+        else:
+            per_mesh.append(seg.astype(np.float32))
+    return per_mesh, means
 
 
 def solve(prob: problem.Problem,
@@ -4695,17 +4821,32 @@ def solve(prob: problem.Problem,
             len(targets), sensitivity_skipped)
     elif targets:
         _t0 = time.monotonic()
-        n_batches = -(-len(targets) // _ADJOINT_BATCH)
+        groups = tuple(getattr(prob, "sensitivity_groups", ()) or ())
+        units = _adjoint_units(targets, inverse, groups,
+                               share=_ADJOINT_SHARE_TERMINALS)
+        group_of = {k: name for name, keys in groups for k in keys}
+        batch_size = max(1, int(_ADJOINT_BATCH))
+        n_batches = -(-len(units) // batch_size)
         log.info("Solving %d adjoint system(s) for copper sensitivity "
-                 "(%d batch(es))", len(targets), n_batches)
+                 "(%d load(s), %d batch(es) of up to %d)", len(units),
+                 len(targets), n_batches, batch_size)
         n_vert = vindex.n_vertices
+        offs = vindex.mesh_vertex_offsets
+        counts = np.diff(offs)
+        for key, elem, i_f, i_t in targets:
+            sensitivity[key] = {
+                "objective_v": float(v[i_f] - v[i_t]),
+                "current_a": float(elem.current),
+            }
+            if key in group_of:
+                sensitivity[key]["field_group"] = group_of[key]
         # An unsymmetric Lᵀ is factorised once here and every batch below
         # runs only PARDISO's solve phase against it (the symmetric path
         # already reuses the forward solve's cached factorisation). If the
         # factorisation fails, each batch falls back to its own as before.
         held: _HeldUnsymFactor | None = None
         if (not matrix_is_symmetric and _HAVE_PARDISO
-                and len(targets) > _ADJOINT_BATCH):
+                and len(units) > batch_size):
             _configure_mkl_threads()
             try:
                 held = _HeldUnsymFactor(L_csc.T)
@@ -4713,51 +4854,52 @@ def solve(prob: problem.Problem,
                 log.warning("Could not factorise Lᵀ once for the adjoint "
                             "solves (%s) - factorising per batch.", e)
         try:
-            for b0 in range(0, len(targets), _ADJOINT_BATCH):
-                batch = targets[b0:b0 + _ADJOINT_BATCH]
-                G = np.zeros((M, len(batch)), dtype=DTYPE)
-                for j, (_key, _elem, i_f, i_t) in enumerate(batch):
-                    # The contraction sums rows the same way it sums r.
-                    rf = inverse[i_f] if inverse is not None else i_f
-                    rt = inverse[i_t] if inverse is not None else i_t
-                    G[rf, j] += 1.0
-                    G[rt, j] -= 1.0
+            for b0 in range(0, len(units), batch_size):
+                chunk = units[b0:b0 + batch_size]
+                G = np.zeros((M, len(chunk)), dtype=DTYPE)
+                for j, (rhs, _keys) in enumerate(chunk):
+                    # Rows of the solved system: the contraction sums rows
+                    # the same way it sums r.
+                    for row, weight in rhs:
+                        G[row, j] += weight
                 lam_red = _solve_transposed_multi(
                     L_csc, G, matrix_is_symmetric,
                     row_describer=_describe_solver_row,
                     factor=held,
                 )
+                del G
                 log.info("Copper sensitivity: batch %d/%d done (%d/%d "
-                         "loads, %.0fs elapsed)", b0 // _ADJOINT_BATCH + 1,
-                         n_batches, b0 + len(batch), len(targets),
+                         "systems, %.0fs elapsed)", b0 // batch_size + 1,
+                         n_batches, b0 + len(chunk), len(units),
                          time.monotonic() - _t0)
-                offs = vindex.mesh_vertex_offsets
-                counts = np.diff(offs)
-                for j, (key, elem, i_f, i_t) in enumerate(batch):
+                for j, (_rhs, keys) in enumerate(chunk):
                     col = lam_red[:, j]
                     full = (col[inverse] if inverse is not None
                             else col)[:n_vert]
-                    # Store float32 deltas from a float64 per-mesh mean: the
-                    # ROI reads differences between neighbouring vertices,
-                    # which a plain float32 of a large absolute λ would
-                    # round away.
-                    sums = np.zeros(len(counts), dtype=DTYPE)
-                    nz = counts > 0
-                    if n_vert:
-                        sums[nz] = np.add.reduceat(full, offs[:-1][nz])
-                    means = np.divide(sums, np.maximum(counts, 1))
-                    delta = (full - np.repeat(means, counts)).astype(
-                        np.float32)
-                    adjoint_fields[key] = (delta, means)
-                    sensitivity[key] = {
-                        "objective_v": float(v[i_f] - v[i_t]),
-                        "current_a": float(elem.current),
-                    }
+                    # One field object per system: every load sharing it
+                    # points at the same arrays (pickled once).
+                    field_ = _split_adjoint(full, offs, counts,
+                                            _ADJOINT_TRIM_FIELDS)
+                    for key in keys:
+                        adjoint_fields[key] = field_
+                del lam_red
         finally:
             if held is not None:
                 held.free()
+        if _ADJOINT_TRIM_FIELDS and adjoint_fields:
+            seen_ids: set[int] = set()
+            kept = total = 0
+            for per_mesh, _means in adjoint_fields.values():
+                if id(per_mesh) in seen_ids:
+                    continue
+                seen_ids.add(id(per_mesh))
+                total += len(per_mesh)
+                kept += sum(1 for d in per_mesh if d is not None)
+            log.info("Copper sensitivity: fields kept on %d of %d mesh "
+                     "slot(s); the rest are flat", kept, total)
         _record_stage(timings, "Adjoint (sensitivity) solves", _t0,
-                      f" ({len(targets)} target(s))")
+                      f" ({len(units)} system(s) for {len(targets)} "
+                      f"load(s))")
 
     # --- Solver diagnostics ----------------------------------------------
     # The residual is measured against the system actually solved (reduced
