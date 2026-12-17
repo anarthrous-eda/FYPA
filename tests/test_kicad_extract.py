@@ -557,7 +557,8 @@ def test_polygon_points_may_contain_arcs():
     assert math.isclose(max(v.pos.x for v in r.outline), 15.0, abs_tol=1e-6)
 
 
-def test_custom_pad_primitives_are_copper_on_the_pad_net():
+@pytest.mark.parametrize("stroke_width", [0, 0.2])
+def test_custom_pad_primitives_are_copper_on_the_pad_net(stroke_width):
     board = (
         '(kicad_pcb (version 20241229) (net 0 "") (net 1 "GND")' + _STACKUP +
         ' (footprint "test:custom" (layer "F.Cu") (at 0 0)'
@@ -565,11 +566,13 @@ def test_custom_pad_primitives_are_copper_on_the_pad_net():
         '   (pad "1" smd custom (at 5 5) (size 1 1) (layers "F.Cu")'
         '     (options (clearance outline) (anchor circle))'
         '     (primitives (gr_poly (pts (xy 0 0) (xy 4 0) (xy 4 2) (xy 0 2))'
-        '       (width 0) (fill yes)))'
+        f'       (width {stroke_width}) (fill yes)))'
         '     (net 1 "GND"))))'
     )
     proj = _extract_from_string(board)
     assert proj.pads[0].shape == 1                    # circular anchor
+    assert proj.pads[0].width_mm == 1
+    assert [t.width_mm for t in proj.tracks] == ([stroke_width] * 4 if stroke_width else [])
     (r,) = proj.shape_based_regions
     assert (r.layer_id, r.net_index) == (1, 1)
     xs = [v.pos.x for v in r.outline]

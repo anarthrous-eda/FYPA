@@ -982,10 +982,10 @@ def _parse_footprint(
             pad_layer = _CopperShapes.ALL if is_tht else lid
             for kind, tag in zip(_SHAPE_KINDS, _BOARD_SHAPES):
                 for g in prims.nodes(tag):
-                    rings, segs, w = _shape_geometry(g, kind)
+                    rings, segs, stroke_width = _shape_geometry(g, kind)
                     shapes.add(pad_layer, pad_net,
                                [[pad_xf(q) for q in r] for r in rings],
-                               [(pad_xf(a), pad_xf(b)) for a, b in segs], w,
+                               [(pad_xf(a), pad_xf(b)) for a, b in segs], stroke_width,
                                comp_index)
         pad_dicts.append({
             "center": center,
