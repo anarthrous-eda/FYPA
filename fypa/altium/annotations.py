@@ -324,14 +324,14 @@ NET_TIE_COMPONENT_KINDS: frozenset[int] = frozenset({
     COMPONENT_KIND_NET_TIE_NO_BOM,
 })
 # Synthetic SERIES resistance for auto-detected Net Ties. Must stay below
-# ``fypa.altium.loader.NET_MERGE_RESISTANCE_THRESHOLD_OHM`` (0.9 mΩ) so the
+# ``fypa.altium.loader.NET_MERGE_RESISTANCE_THRESHOLD_OHM`` (0.6 mΩ) so the
 # loader merges the two nets instead of inserting a fragile lumped short.
 NET_TIE_BRIDGE_RESISTANCE_OHM: float = 0.5e-3
 
 # Unannotated resistors whose value is at or below this are modelled as SERIES
 # with their own value as PDN_R (current-sense shunts, mostly), instead of
 # being left open at DC. Unlike the 0 Ω bridge this keeps the two nets apart
-# unless the value is also under the loader's 0.9 mΩ merge threshold. Per
+# unless the value is also under the loader's 0.6 mΩ merge threshold. Per
 # project (``ProjectFile.auto_series_max_ohm``); 0 turns it off.
 DEFAULT_AUTO_SERIES_MAX_OHM: float = 0.1
 OPEN_SERIES_OHMS: float = 1e8

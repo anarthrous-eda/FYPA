@@ -58,7 +58,7 @@ input voltage through it.
 - The limit is per project: **Bridges** tab, *Auto-SERIES resistors up to
   … Ω*, saved in the `.fypa`. Set it to `0` to turn the feature off.
   *Disable auto-bridge* on a row turns it off for that one part.
-- A value below 0.9 mΩ still merges the two nets, the same as a `0R`
+- A value at or below 0.6 mΩ still merges the two nets, the same as a `0R`
   link.
 - Every auto-SERIES part is logged in **Properties -> Annotation log** as
   `auto-modelled as SERIES`.

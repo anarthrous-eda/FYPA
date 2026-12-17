@@ -49,6 +49,24 @@ def has_control_token(name: str) -> bool:
     return any(t in _NON_RAIL_TOKENS or _FUSED_CONTROL.match(t) for t in toks)
 
 
+# Altium's name for a net nobody labelled: "Net" + the designator of one of
+# its pins + "_" + that pin's number (NetR65_2, NetU1_A3, NetC5_1V2A_1).
+# The designator starts with a letter and holds a digit; a repeated sheet's
+# channel suffix can add underscores to it (C5_1V2A, CH1_C5).
+_AUTO_NET = re.compile(r"^Net(?=[A-Z])[A-Za-z_]*\d\w*_[A-Za-z0-9]+$")
+
+
+def is_auto_net_name(name: str) -> bool:
+    """True for a net name Altium made up (``NetR65_2``, ``NetC5_1V2A_1``).
+
+    Such a name says which pin the net touches, not what the net carries:
+    the ``1V2A`` in ``NetC5_1V2A_1`` is capacitor C5_1V2A's channel
+    suffix, not a +1.2 V rail. Case-sensitive, as Altium writes it, so a
+    designer's ``NETWORK_3V3`` is still read.
+    """
+    return bool(name) and bool(_AUTO_NET.match(name.strip()))
+
+
 _V_SPLIT = re.compile(r"(?<![A-Z0-9])P?(\d{1,3})V(\d{1,3})(?!\d)")       # 1V8, 3V3, P1V8, 12V0
 _P_SPLIT = re.compile(r"(?<![A-Z0-9])(\d{1,3})P(\d{1,3})V?(?![0-9])")       # 12P0V, 1P8
 _PLAIN_V = re.compile(r"(?<![A-Z0-9.])(\d{1,3}(?:\.\d{1,3})?)V(?![A-Z0-9])")  # +12V, 5V, 3.3V
@@ -60,8 +78,9 @@ def rail_voltage(name: str) -> float | None:
     ``None`` when the name carries no voltage, or when it is a control /
     switching net that merely mentions one (``SW_P3V3``, ``1V8D_REG_EN``).
     A leading ``-`` or ``N`` before the number gives a negative rail.
+    ``None`` too for a name Altium generated (:func:`is_auto_net_name`).
     """
-    if not name or has_control_token(name):
+    if not name or has_control_token(name) or is_auto_net_name(name):
         return None
     up = name.upper().strip()
     sign = -1.0 if up.startswith("-") or re.match(r"^[N]\d", up) else 1.0
@@ -87,8 +106,10 @@ _RAILISH = re.compile(
 
 def looks_like_rail(name: str) -> bool:
     """A name a designer would give a supply rail (has a voltage, or reads
-    like VCC / VDD / VIN / VBUS …) and not a control or switching net."""
-    if not name or has_control_token(name) or is_ground(name):
+    like VCC / VDD / VIN / VBUS …) and not a control or switching net, nor
+    a name Altium generated (``NetU5_VCC`` names U5's VCC pin, not a rail)."""
+    if (not name or has_control_token(name) or is_ground(name)
+            or is_auto_net_name(name)):
         return False
     if rail_voltage(name) is not None:
         return True

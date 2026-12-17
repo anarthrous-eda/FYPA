@@ -41,9 +41,11 @@ class _SolveProgressUpdater(QObject):
 
     The dialog starts as an indeterminate barber-pole (the caller builds
     it with range 0-0) and is upgraded to a determinate bar as soon as
-    the worker emits ``total_stages``. Each subsequent ``stage_changed``
-    ticks the bar one step; if the worker overruns its forecast, the
-    maximum is extended so progress is always monotonic.
+    the worker emits ``total_stages``. The bar counts *finished* stages:
+    when stage k starts, k-1 are done, so the bar never reads 100% while
+    a stage is still running. If the worker overruns its forecast, the
+    maximum is extended so progress is always monotonic and stays short
+    of full until the dialog closes.
     """
 
     def __init__(self, dlg: QProgressDialog, worker: _SolveWorker,
@@ -87,14 +89,18 @@ class _SolveProgressUpdater(QObject):
     def _on_total_stages(self, n: int) -> None:
         if n <= 0:
             return
-        self._stage_max = n
         # setRange(0, N) flips QProgressDialog out of barber-pole mode
         # into a determinate bar. Reflect whatever stages have already
         # fired (rare in practice - total_stages is emitted at the top
         # of run(), before any stage_changed) so the bar starts at the
         # right position rather than snapping back to 0.
-        self._dlg.setRange(0, n)
-        self._dlg.setValue(min(self._stage_count, n))
+        self._stage_max = max(n, self._stage_count)
+        self._dlg.setRange(0, self._stage_max)
+        self._dlg.setValue(self._stages_done())
+
+    def _stages_done(self) -> int:
+        """Stages finished so far: all but the one running now."""
+        return max(self._stage_count - 1, 0)
 
     @staticmethod
     def _make_elapsed_label(dlg: QProgressDialog) -> QLabel:
@@ -137,7 +143,7 @@ class _SolveProgressUpdater(QObject):
             if self._stage_count > self._stage_max:
                 self._stage_max = self._stage_count
                 self._dlg.setMaximum(self._stage_max)
-            self._dlg.setValue(self._stage_count)
+            self._dlg.setValue(self._stages_done())
         self._render()
 
     def _on_substage(self, text: str) -> None:
@@ -335,7 +341,8 @@ class _SolveWorker(QThread):
                                           # under the main stage label (e.g.
                                           # pdnsolver's per-step log records
                                           # during meshing + solving)
-    total_stages = Signal(int)            # emitted once at run() start so the
+    total_stages = Signal(int)            # emitted once early in run() (before
+                                          # any stage) so the
                                           # QProgressDialog can switch from
                                           # indeterminate barber-pole to a
                                           # determinate bar that ticks per
@@ -771,19 +778,27 @@ class _SolveWorker(QThread):
                               and not self._sink_overrides
                               and not self._editor_directives)
         n = 1 if fast_path_eligible else 0
-        # Design-info: exactly one stage emitted in every variant
-        # (loaded reuse / cache hit message / "Checking…" / "Loading from disk…").
-        n += 1
+        # Design-info: one stage when the LoadedProject is handed over in
+        # memory or a clean load goes straight to disk; two through the
+        # design-info cache ("Checking…" then "cache hit" or "Loading
+        # project from disk…").
+        n += (1 if self._loaded_project is not None
+              or not self._use_design_cache else 2)
         # (The design-info cache is saved on a background thread and emits
         # no stage.)
+        if self._saved_setup is not None:
+            n += 1                          # "Restoring the saved setup…"
         # One stage per override / directive application.
         for opt in (self._stackup_overrides, self._sink_overrides,
-                    self._copper_names, self._editor_directives):
+                    self._copper_names, self._added_vias,
+                    self._editor_directives):
             if opt:
                 n += 1
         if self._load_only:
-            # Build stub metadata + open viewer.
-            n += 1
+            # "Opening design…", then the copper for the stub: a clean load
+            # builds it ("Building copper geometry…"); otherwise the miss
+            # path checks the cache, tries the changed nets, then builds.
+            n += 2 if not self._use_design_cache else 4
             return n
         # Assemble FEM + mesh+solve + package metadata + package convert
         # + opening viewer.
@@ -816,7 +831,6 @@ class _SolveWorker(QThread):
         # thread starves, the QProgressDialog barber-pole pauses, and
         # Windows flags the window "Not Responding" on large boards.
         self.setPriority(QThread.LowPriority)
-        self.total_stages.emit(self._expected_stage_count())
         try:
             from fypa.altium.loader import (
                 clone_loaded_for_edit,
@@ -867,6 +881,10 @@ class _SolveWorker(QThread):
                     self._saved_setup = saved
                     from fypa.setup_sidecar import setup_hash
                     self._setup_hash = setup_hash(saved)
+
+            # Forecast once the saved setup is known (its restore is a stage
+            # of its own); no stage has been announced before this point.
+            self.total_stages.emit(self._expected_stage_count())
 
             # Solve-cache fast path: pickle.load can take 5-10 s on large
             # boards and blocks until the file is fully read, so doing it
@@ -1082,11 +1100,11 @@ class _SolveWorker(QThread):
                             "Couldn't write design-info cache (%s); ignoring.",
                             e,
                         )
-            else:
+            elif self._loaded_project is None and not _is_resolve:
+                # (In-memory reuse and a resolve already said "Reusing loaded
+                # design info…" above.)
                 self.stage_changed.emit(
-                    "Reusing loaded design info…" if _is_resolve
-                    else "Design-info cache hit - reusing extract."
-                )
+                    "Design-info cache hit - reusing extract.")
 
             # The design info exactly as loaded - before any stackup / sink
             # override or editor directive is applied. Emitted to the new

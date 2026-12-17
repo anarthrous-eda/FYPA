@@ -423,8 +423,8 @@ class GerberImportWizard(QDialog):
 
     def _on_total_stages(self, n: int) -> None:
         if n > 0:
-            self.progress_bar.setRange(0, n)
-            self.progress_bar.setValue(min(self._stage_count, n))
+            self.progress_bar.setRange(0, max(n, self._stage_count))
+            self.progress_bar.setValue(max(self._stage_count - 1, 0))
 
     def _on_stage(self, text: str) -> None:
         self._stage_text = text
@@ -434,7 +434,8 @@ class GerberImportWizard(QDialog):
         if self.progress_bar.maximum() > 0:
             if self._stage_count > self.progress_bar.maximum():
                 self.progress_bar.setMaximum(self._stage_count)
-            self.progress_bar.setValue(self._stage_count)
+            # Finished stages: never full while one is still running.
+            self.progress_bar.setValue(self._stage_count - 1)
         self._render_progress()
 
     def _on_substage(self, text: str) -> None:

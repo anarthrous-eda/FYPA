@@ -796,7 +796,7 @@ class TomachiePdn:
                 r = mx if self.corner == "max" and mx is not None else (typ if typ is not None else mx)
                 if r is not None and r > 0:
                     return r, ""
-            return 0.001, f"{des}: DC resistance not in the file; bridged at 1 mOhm (above the 0.9 mOhm net-merge threshold)"
+            return 0.001, f"{des}: DC resistance not in the file; bridged at 1 mOhm (above the 0.6 mOhm net-merge threshold)"
 
         def add(des: str, values: dict[str, str]):
             ch = params.setdefault(des, {})

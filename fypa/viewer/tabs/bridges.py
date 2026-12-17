@@ -65,7 +65,7 @@ class _BridgesTabMixin:
     # lumped resistor - mirrors loader.NET_MERGE_RESISTANCE_THRESHOLD_OHM.
     # Surfaced in the UI because the merge renames nets, which is startling
     # if you typed a small number and watched a rail disappear.
-    _BRIDGE_MERGE_THRESHOLD_OHM: float = 0.9e-3
+    _BRIDGE_MERGE_THRESHOLD_OHM: float = 0.6e-3
 
     def _build_bridges_tab(self) -> QWidget:
         widget = QWidget(self.tabs)

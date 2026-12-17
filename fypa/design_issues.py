@@ -31,13 +31,47 @@ NOTE = "note"
 
 _SEVERITY_ORDER = {ERROR: 0, WARNING: 1, NOTE: 2}
 
-# Annotation warnings that only say what FYPA worked out by itself. Listed
-# under Notes: nothing is wrong and there is nothing to do. A board with many
-# channels carries hundreds of them.
-_NOTE_PATTERNS = re.compile(
-    r"resolved local net|expanding to \d+ multi-channel|auto-bridged as "
-    r"SERIES|auto-inferred|ignoring pin\(s\)|^.*: Vin=.* was inferred",
-    re.IGNORECASE)
+# The annotation warnings, sorted into kinds by what they say: (pattern,
+# kind, label for the panel's Issue column, severity). First match wins, so
+# a Net Tie that could not be bridged is "Bridge not made", not "Net Tie".
+#
+# Notes are what FYPA worked out by itself - a 0 Ω link or Net Tie it
+# bridged, a low-value resistor it modelled, a local net it matched. Nothing
+# is wrong and there is nothing to do; the Bridges tab lists every bridge
+# for review. A board with many channels carries hundreds of them.
+_ANNOTATION_KINDS: tuple[tuple[re.Pattern, str, str, str], ...] = tuple(
+    (re.compile(p, re.IGNORECASE), kind, label, sev)
+    for p, kind, label, sev in (
+        # Copper that may really be joined, left open at DC: worth a look.
+        (r"skipped auto-bridge|cannot auto-bridge|\(auto-bridge skipped\)"
+         r"|\(auto-SERIES skipped\)|auto-SERIES limit but not modelled"
+         r"|would short .* left open at DC",
+         "bridge-not-made", "Bridge not made", WARNING),
+        (r"auto-(?:bridge|SERIES) disabled by the user",
+         "bridge-disabled", "Bridge disabled", NOTE),
+        (r"^NetTie on .*: auto-bridged ", "auto-net-tie", "Net Tie", NOTE),
+        (r"^0R link on .*: auto-bridged ", "auto-0r-link", "0R link", NOTE),
+        (r": auto-modelled as SERIES ", "auto-low-ohm", "Low-Ω series", NOTE),
+        (r"auto-bridged ", "auto-bridge", "Auto-bridge", NOTE),
+        (r"resolved local net", "local-net", "Local net", NOTE),
+        (r"expanding to \d+ multi-channel", "multi-channel", "Multi-channel",
+         NOTE),
+        (r"auto-inferred", "nets-inferred", "Nets inferred", NOTE),
+        (r"ignoring pin\(s\)", "pins-ignored", "Pins ignored", NOTE),
+        (r"^.*: Vin=.* was inferred", "vin-inferred", "Vin inferred", NOTE),
+        # Anything else said about an auto-bridged part: it did not resolve
+        # cleanly, so it stays a warning, under the part's kind.
+        (r"^NetTie on ", "net-tie", "Net Tie", WARNING),
+        (r"^0R link on ", "0r-link", "0R link", WARNING),
+    ))
+
+
+def classify_annotation_warning(text: str) -> tuple[str, str, str]:
+    """``(kind, label, severity)`` of one annotation warning."""
+    for pattern, kind, label, severity in _ANNOTATION_KINDS:
+        if pattern.search(text):
+            return kind, label, severity
+    return "annotation-warning", "Setup warning", WARNING
 
 
 @dataclass(frozen=True)
@@ -243,10 +277,8 @@ def collect_design_issues(metadata: dict | None, *,
         text = str(msg or "").strip()
         if any(text == i.message for i in out):
             continue
-        if _NOTE_PATTERNS.search(text):
-            add(NOTE, "annotation-note", "Setup note", text)
-        else:
-            add(WARNING, "annotation-warning", "Setup warning", text)
+        kind, label, severity = classify_annotation_warning(text)
+        add(severity, kind, label, text)
 
     out.sort(key=lambda i: _SEVERITY_ORDER.get(i.severity, 9))
     return out
@@ -352,6 +384,7 @@ def apply_to_topology(model, issues, directives) -> int:
 
 __all__ = [
     "ERROR", "WARNING", "NOTE", "DesignIssue", "apply_to_topology",
-    "collect_design_issues", "count_by_severity", "issues_by_designator",
+    "classify_annotation_warning", "collect_design_issues",
+    "count_by_severity", "issues_by_designator",
     "known_designators", "known_nets", "summary_text",
 ]

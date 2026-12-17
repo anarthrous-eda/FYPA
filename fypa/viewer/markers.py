@@ -51,7 +51,7 @@ class _MarkerOverlayMixin:
         "REGULATOR_IN":  {"symbol": "tri_down", "color": "#ff66ff", "size": 14,
                           "label": "REG IN"},
         # A link FYPA shorted on its own (Net Tie, 0 Ω resistor, jumper, or
-        # anything under the 0.9 mΩ merge threshold). The two nets are merged
+        # anything under the 0.6 mΩ merge threshold). The two nets are merged
         # into one, so it is not a SERIES element: same name and grey as the
         # Topology tab's BRIDGE chip, the square shape because it still sits
         # between two pads, and its own legend row so it can be toggled.

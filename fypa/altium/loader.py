@@ -223,7 +223,7 @@ log = logging.getLogger(__name__)
 # circuit (its resistance is absorbed). This eliminates the fragile two-net
 # topology that creates large ground-balancing currents in the solver when
 # the bridge resistance is tiny relative to the FEM matrix's natural scale.
-NET_MERGE_RESISTANCE_THRESHOLD_OHM: float = 0.9e-3  # 0.9 mΩ
+NET_MERGE_RESISTANCE_THRESHOLD_OHM: float = 0.6e-3  # 0.6 mΩ
 
 # An unmodelled bridge at or above this resistance is not an advisory: next to
 # copper measured in milliohms it carries a negligible share of the rail's
@@ -4009,11 +4009,21 @@ def _terminal_summary(term, nets) -> dict:
 
 def _collect_pin_xys_per_layer_net(
     directives,
+    absorbed_bridges=(),
 ) -> dict[tuple[int, int], list[tuple[float, float]]]:
     """Index every directive pin by (layer_id, net_index) → list of (x, y).
 
     Used by :func:`_filter_stub_pieces` to decide which disjoint copper
     sub-pieces are anchored by a SOURCE/SINK/REGULATOR/SERIES pin.
+
+    The two pads of every absorbed low-Ω link count too, on its canonical
+    net. The merge drops the part's directive, but build_problem re-emits it
+    as a coupling resistor at those pads - so copper reached only through
+    such parts is anchored by them. A hot-swap sense node is the usual case:
+    the copper between the sense resistor and the FET has no via, and both
+    parts merge, so without this the stub filter dropped it as floating and
+    the re-emitted links snapped to whatever copper was nearest, leaving the
+    input side cut off from the rail it feeds.
     """
     out: dict[tuple[int, int], list[tuple[float, float]]] = {}
     for d in directives:
@@ -4022,6 +4032,11 @@ def _collect_pin_xys_per_layer_net(
                 out.setdefault((pin.layer_id, pin.net_index), []).append(
                     (pin.point.x, pin.point.y),
                 )
+    for b in absorbed_bridges or ():
+        for layer_id, x, y in ((b.p_layer_id, b.p_x_mm, b.p_y_mm),
+                               (b.n_layer_id, b.n_x_mm, b.n_y_mm)):
+            out.setdefault((layer_id, b.canonical_net_index), []).append(
+                (x, y))
     return out
 
 
@@ -5083,7 +5098,7 @@ def collect_bridge_candidates(loaded: LoadedProject) -> list[dict]:
                 and getattr(series, "auto_reason", None)):
             # A low-value resistor FYPA modelled on its own: "auto", so the
             # Bridges tab offers "Disable auto-bridge" for it like a 0 Ω link.
-            # One the merge absorbed (sub-0.9 mΩ) is explained by the absorbed
+            # One the merge absorbed (sub-0.6 mΩ) is explained by the absorbed
             # branch instead - its nets really were merged.
             state = "auto"
             resistance = float(series.resistance)
@@ -5518,6 +5533,7 @@ def build_problem(
     # Build the (layer, net) → pin/via XY indexes used by the stub filter.
     pin_xys_by_pair = _collect_pin_xys_per_layer_net(
         loaded.annotations.directives,
+        getattr(loaded, "absorbed_bridges", ()) or (),
     )
     via_xys_by_pair = _collect_via_xys_per_layer_net(active_sites)
 

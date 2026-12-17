@@ -673,6 +673,22 @@ def test_net_merge_refuses_option_straps_that_short_rails():
     assert any(w.startswith("R2:") and "to ground" in w for w in first.absorbed_notes)
 
 
+def test_net_merge_reads_no_voltage_from_altium_auto_net_names():
+    # A -1.2 V LDO's output is unlabelled, so Altium names it after a
+    # decoupling cap on a repeated sheet: NetC5_1V2A_1. A 0 Ω link joins it
+    # to the labelled rail. The "1V2A" is the cap's channel suffix, not
+    # +1.2 V, so the link must merge rather than be refused as a short
+    # between two rails of different voltage.
+    nets = ["NetC5_1V2A_1", "-1V2A"]
+    proj = _strap_proj([("R7", 0, 1)], nets)
+    first = parse_annotations(proj, enabled_layers=[1])
+    remap, skipped, bridges = _build_net_merge_map(first, proj)
+    assert nets[remap.get(0, 0)] == nets[remap.get(1, 1)]
+    assert {b.designator for b in bridges} == {"R7"}
+    assert not any("different voltage" in w for w in first.absorbed_notes), \
+        first.absorbed_notes
+
+
 def test_net_merge_still_joins_same_voltage_rails_and_ground_signals():
     nets = ["+12V", "+12V_MEZZ", "GND", "ADDR0", "VOUT_1V8", "+1V8"]
     proj = _strap_proj([("R81", 0, 1), ("R62", 3, 2), ("R101", 4, 5)], nets)

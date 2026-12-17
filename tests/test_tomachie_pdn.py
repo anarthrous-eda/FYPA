@@ -83,7 +83,7 @@ def test_switcher_regulates_on_its_switch_node_with_the_inductor_in_series():
     l1 = p["L1"]
     assert (l1["PDN1_ROLE"], l1["PDN1_P_NET"], l1["PDN1_N_NET"]) == ("SERIES", "SW", "+3V3")
     # The output inductor is inside U2's regulation loop (feedback after it), so
-    # it is bridged at 1 mOhm - above the 0.9 mOhm net-merge threshold - and its
+    # it is bridged at 1 mOhm - above the 0.6 mOhm net-merge threshold - and its
     # DCR (64 mOhm) is not a rail drop; its loss is in the efficiency.
     assert float(l1["PDN1_R"]) == pytest.approx(0.001)
     assert any("L1: inside U2's regulation loop; bridged" in n for n in notes)

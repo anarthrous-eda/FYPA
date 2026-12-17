@@ -16,6 +16,7 @@ from fypa.autosetup.datasheets import (
 )
 from fypa.autosetup.design import DesignView, Part, Pin
 from fypa.autosetup.nets import (
+    is_auto_net_name,
     is_ground,
     is_supply_pin,
     looks_like_rail,
@@ -33,9 +34,29 @@ from fypa.autosetup.nets import (
     ("VDD_1V0", 1.0), ("+VDD", None), ("GND", None),
     ("SW_P3V3", None), ("FB_P1V8", None), ("1V8D_REG_EN", None), ("NetR65_2", None),
     ("+3V3_SW", 3.3),   # a switched rail, not a switch node
+    # Altium's own names for unlabelled nets: the "voltage" is in a designator.
+    ("NetC5_1V2A_1", None), ("NetR12_3V3_2", None), ("NetCH1_C5_1V8_1", None),
+    ("NETWORK_3V3", 3.3),
 ])
 def test_rail_voltage(name, volts) -> None:
     assert rail_voltage(name) == volts
+
+
+@pytest.mark.parametrize("name, auto", [
+    ("NetR65_2", True), ("NetU1_A3", True), ("NetC5_1V2A_1", True),
+    ("NetCH1_C5_1", True), ("NetC9A_12", True), (" NetR65_2 ", True),
+    ("Net3V3", False),          # no designator: starts with a digit
+    ("NetPHY_3V3", False),      # "PHY" holds no digit, so is no designator
+    ("NETWORK_3V3", False), ("Network_3V3", False), ("NetR65", False),
+    ("+3V3", False), ("", False),
+])
+def test_is_auto_net_name(name, auto) -> None:
+    assert is_auto_net_name(name) is auto
+
+
+def test_auto_net_name_is_not_a_rail() -> None:
+    assert not looks_like_rail("NetU5_VCC")     # U5's VCC pin, unlabelled
+    assert looks_like_rail("U5_VCC")
 
 
 @pytest.mark.parametrize("name, styles, gnd", [

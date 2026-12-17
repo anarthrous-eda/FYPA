@@ -110,9 +110,12 @@ the bottom of the window that stays there whichever tab is open:
   it; drag its top edge to resize it.
 - The three counts are also filters. **Errors** and **Warnings** start
   on. **Notes** are what FYPA worked out by itself (a local net it
-  matched, a 0 Ω link it bridged) and start off.
-- Each row says what kind of issue it is, the part or rail it is about,
-  and the full message.
+  matched, a 0 Ω link or Net Tie it bridged, a low-value resistor it
+  modelled as SERIES) and start off. The Bridges tab lists every bridge
+  for review.
+- Each row says what kind of issue it is (*Net Tie*, *0R link*,
+  *Low-Ω series*, *Bridge not made*, *Local net*, *Setup warning* and so
+  on), the part or rail it is about, and the full message.
 - **Double-click** a row to go to that part or rail: on the Topology
   diagram when that tab is open, otherwise on the Board. A mesh failure
   goes to its marker; an unapplied saved setup opens the review.
@@ -122,7 +125,7 @@ the bottom of the window that stays there whichever tab is open:
 | Shown as | Means |
 |---|---|
 | **Error** | Part of the design was left out of the solve, or a result can't be trusted: a skipped directive, disconnected copper, a failed mesh. |
-| **Warning** | Worth checking, the solve is otherwise sound: a rail with a source but no sink, an unknown `PDN_*` parameter, a saved setup entry that could not be applied, an unannotated bridge. |
+| **Warning** | Worth checking, the solve is otherwise sound: a rail with a source but no sink, an unknown `PDN_*` parameter, a saved setup entry that could not be applied, an unannotated bridge, a Net Tie or 0 Ω link that could not be bridged (*Bridge not made*). |
 | **Note** | For information only. |
 
 After a load, one pop-up says how many errors and warnings there are and

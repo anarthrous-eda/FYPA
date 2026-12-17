@@ -141,7 +141,14 @@ def test_import_success_closes_with_output(qapp, tmp_path, fake_run):
     run.total_stages.emit(9)
     run.stage_changed.emit("Rendering layers…")
     assert "Rendering layers" in wiz.stage_label.text()
+    # The bar counts finished stages: the first is still running.
+    assert wiz.progress_bar.value() == 0
+    run.stage_changed.emit("Meshing…")
     assert wiz.progress_bar.value() == 1
+    # Overrunning the forecast never shows a full bar mid-stage.
+    for i in range(10):
+        run.stage_changed.emit(f"Extra {i}…")
+    assert wiz.progress_bar.value() < wiz.progress_bar.maximum()
 
     run.succeeded.emit(("stub", {}, None, None))
     assert wiz.result() == QDialog.Accepted
