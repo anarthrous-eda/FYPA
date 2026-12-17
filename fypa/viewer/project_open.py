@@ -200,8 +200,8 @@ def _resolve_project_solution_path(proj) -> str | None:
         sol_path = None
         if proj.prjpcb_path:
             try:
-                from fypa.cli import _solve_cache_path
-                cand = _solve_cache_path(
+                from fypa.cli import _recover_solve_path
+                cand = _recover_solve_path(
                     Path(proj.prjpcb_path),
                     Path(proj.pcbdoc_path) if proj.pcbdoc_path else None,
                 )
@@ -259,6 +259,15 @@ def _open_project_file_at(window, path: Path, *, from_recent: bool = False) -> N
         from fypa.cli import _load_solution_pickle
         return _load_solution_pickle(Path(sol_path))
 
+    def _opened(viewer, metadata):
+        record_recent_project({"kind": "fypa", "path": str(path)})
+        warning = proj.recovered_solve_warning(sol_path, metadata)
+        if warning:
+            viewer._set_solve_stale(True)
+            logging.getLogger(__name__).warning("%s", warning)
+            if not _headless_platform():
+                QMessageBox.warning(viewer, "Recovered cached solution", warning)
+
     def _ok(result):
         solution, metadata = result
         if hasattr(window, "_open_viewer_and_close"):
@@ -266,19 +275,18 @@ def _open_project_file_at(window, path: Path, *, from_recent: bool = False) -> N
                 solution, metadata, project=proj, project_path=path,
             )
             if new_win is not None:
-                record_recent_project({"kind": "fypa", "path": str(path)})
-            if new_win is not None:
+                _opened(new_win, metadata)
                 new_win._refresh_design_issues(announce=True,
                                                new_design=True)
             return
         ok = window._apply_solve_result(
             solution, metadata, None,
-            window._solve_settings,
+            _opened_mesh_settings(window, metadata),
             window._via_current_warn_a, window._display_percentile_high,
             project=proj, project_path=path,
         )
         if ok:
-            record_recent_project({"kind": "fypa", "path": str(path)})
+            _opened(window, metadata)
 
     def _err(exc_type, message):
         QMessageBox.critical(
@@ -334,7 +342,7 @@ def _open_solution_at(window, path: Path, *, from_recent: bool = False) -> None:
             return
         ok = window._apply_solve_result(
             solution, metadata, None,
-            window._solve_settings,
+            _opened_mesh_settings(window, metadata),
             window._via_current_warn_a, window._display_percentile_high,
             is_import=True,
             status_done="Solution loaded.",
@@ -466,6 +474,24 @@ def _start_launcher_altium_solve(
 
 
 
+def _opened_mesh_settings(window, metadata):
+    """Restore the recorded mesh when reusing a window for a saved solve."""
+    from dataclasses import replace
+    from fypa.altium.loader import SolveSettings
+
+    saved = SolveSettings.from_metadata(metadata)
+    return replace(window._solve_settings, quality=saved.quality,
+                   mesh_min_angle_deg=saved.mesh_min_angle_deg,
+                   mesh_max_size_mm=saved.mesh_max_size_mm,
+                   adaptive_mesh=saved.adaptive_mesh,
+                   micro_scale=saved.micro_scale,
+                   electrothermal=saved.electrothermal,
+                   thermal_spreading=saved.thermal_spreading,
+                   heat_transfer_w_per_m2k=saved.heat_transfer_w_per_m2k,
+                   electrothermal_max_iterations=saved.electrothermal_max_iterations,
+                   electrothermal_tolerance_c=saved.electrothermal_tolerance_c)
+
+
 def _resync_settings_fields(window, values: dict) -> None:
     """Push ``{settings_attr: value}`` into the matching Settings-tab edits."""
     for key, value in values.items():
@@ -488,6 +514,25 @@ def _schedule_cli_altium_import(window, target: dict) -> None:
         for key in ("mesh_min_angle_deg", "mesh_max_size_mm")
         if target.get(key) is not None
     }
+    # Only the two manual mesh fields select Standard. Geometry precision
+    # and thermal options are independent of the chosen mesh preset.
+    quality = target.get("quality") or ("standard" if overrides else None)
+    if target.get("heat_transfer_w_per_m2k") is not None:
+        overrides["heat_transfer_w_per_m2k"] = target["heat_transfer_w_per_m2k"]
+    if settings is not None:
+        for key in ("micro_scale", "electrothermal", "thermal_spreading"):
+            if target.get(key) is None:
+                continue
+            value = bool(target[key])
+            setattr(settings, key, value)
+            box = getattr(window, f"_settings_{key}_check", None)
+            if box is not None:
+                box.setChecked(value)
+    if quality and settings is not None:
+        settings.quality = quality
+        combo = getattr(window, "_solve_quality_combo", None)
+        if combo is not None:
+            combo.setCurrentIndex(combo.findData(quality))
     if overrides and settings is None:
         logging.getLogger(__name__).warning(
             "Ignoring CLI mesh override(s) %s: this window has no solve "
@@ -606,7 +651,13 @@ def _open_altium_project_at(
     if not _confirm_replace_project(window):
         return
 
-    window._solve_settings.apply_to_modules()
+    from dataclasses import replace
+    try:
+        settings = replace(window._solve_settings, **window._mesh_form_values())
+    except ValueError as exc:
+        QMessageBox.warning(window, "Check mesh settings", str(exc))
+        return
+    settings.apply_to_modules()
     imp = _altium_import_worker_options(
         prjpcb_path.name, clean=clean,
         auto_solve=True if force_solve else load_auto_solve_on_import(),
@@ -617,7 +668,7 @@ def _open_altium_project_at(
         from fypa.viewer.setup_restore import flush_setup_save
         flush_setup_save(window)
     window._start_solve_worker(
-        prjpcb_path, window._solve_settings,
+        prjpcb_path, settings,
         window._via_current_warn_a, window._display_percentile_high,
         pcbdoc_selector=str(selected_pcbdoc) if selected_pcbdoc else None,
         use_design_cache=imp["use_design_cache"],

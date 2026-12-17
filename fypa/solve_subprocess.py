@@ -343,11 +343,14 @@ def _fallback_result_dirs(first: str | None) -> list[str]:
 
 def _write_result_file(path: str, lean, metadata) -> None:
     from fypa.altium.extract import paused_gc
+    from fypa.lean_solution import dump_with_copper, metadata_for_write
+
     # The folder may have gone while the solve ran (a temp cleaner):
     # recreate it rather than lose an hour's solve.
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     with open(path, "wb") as f, paused_gc():
-        pickle.dump((lean, metadata), f, protocol=pickle.HIGHEST_PROTOCOL)
+        layers = metadata.get("all_copper") if isinstance(metadata, dict) else None
+        dump_with_copper(f, (lean, metadata_for_write(metadata)), layers)
 
 
 def _send_result(q: mp.Queue, lean, metadata, result_path: str | None) -> None:
@@ -533,6 +536,7 @@ def _child_entry(job: SolveJob, q: mp.Queue,
         q.put(("stage", "Packaging solution: building metadata…"))
         metadata = build_solve_metadata(
             job.loaded, problem,
+            compact_primitives=True,
             mesher_config=job.mesher_config,
             solver_info=padne_solution.solver_info,
             via_segment_records=via_segment_records,

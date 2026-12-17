@@ -19,9 +19,13 @@ and converts them on the fly for backward compatibility.
 """
 from __future__ import annotations
 
+import copyreg
+import operator
+import pickle
 import time
 from dataclasses import asdict, dataclass, field, is_dataclass
-from typing import Any
+from itertools import chain
+from typing import Any, cast
 
 import numpy as np
 
@@ -65,8 +69,10 @@ class LeanLayerSolution:
     # the per-mesh float64 offsets (pdnsolver.sensitivity.mesh_adjoint).
     # Pickles from before these existed lack the attributes entirely - read
     # them with getattr(..., None).
-    adjoints: dict[str, list[np.ndarray]] = field(default_factory=dict)
+    adjoints: dict[str, list[np.ndarray | None]] = field(default_factory=dict)
     adjoint_offsets: dict[str, list[float]] = field(default_factory=dict)
+    # Keep the solved maximum for reporting without copying every triangle.
+    max_temperature_rise_c: float | None = None
 
 
 @dataclass
@@ -86,6 +92,172 @@ class LeanSolution:
     # key -> {"objective_v", "current_a"} per solved sensitivity target (see
     # pdnsolver.solver.Solution.sensitivity). Absent on older pickles.
     sensitivity: dict = field(default_factory=dict)
+
+
+@dataclass
+class _XYRows:
+    coordinates: np.ndarray
+
+    def __reduce__(self):
+        # Old readers already have NumPy. Recreate ordinary [float, float]
+        # lists once, with no FYPA-specific decoder in the pickle.
+        return np.ndarray.tolist, (self.coordinates,)
+
+
+@dataclass(eq=False)
+class _PackedRings:
+    """Compact primitive holes for read-only picking and ordinary pickle readers."""
+
+    rows: _XYRows
+    lengths: list[int]
+
+    def __len__(self):
+        return len(self.lengths)
+
+    def __iter__(self):
+        start = 0
+        for length in self.lengths:
+            yield self.rows.coordinates[start:start + length]
+            start += length
+
+    def __reduce__(self):
+        # Equivalent to [rows[span] for span in spans] on load. The pickle
+        # memo stores the shared coordinates once. Each slice produces a
+        # separate, writable list, including any empty rings.
+        spans = []
+        start = 0
+        for length in self.lengths:
+            spans.append(slice(start, start + length))
+            start += length
+        # Pickle consumes the map only after rebuilding the ordinary list.
+        rows = cast(list, self.rows)
+        return list, (map(operator.getitem, [rows] * len(spans), spans),)
+
+
+def primitive_holes(rings, blocks: dict | None):
+    """Build a viewer block or ordinary editable XY lists for the public API.
+
+    The reader interns repeated immutable rings across layers. Match only
+    the exact same rings in the same order, within one metadata build.
+    Keep source tuples alive until the local identity table is dropped.
+    """
+    if (blocks is not None and type(rings) is tuple and len(rings) >= 32
+            and all(type(ring) is tuple for ring in rings)):
+        try:
+            key = tuple(map(id, rings))
+            lengths = list(map(len, cast(tuple[tuple, ...], rings)))
+            if key not in blocks:
+                n = sum(lengths)
+                xy = np.empty((n, 2), dtype=np.float64)
+                for i, attr in enumerate(("x", "y")):
+                    values = map(operator.attrgetter(attr), chain.from_iterable(rings))
+                    xy[:, i] = np.fromiter(values, dtype=np.float64, count=n)
+                # Read-only even through a view. No reference back to the board.
+                blocks[key] = rings, np.frombuffer(xy.tobytes(), dtype=np.float64).reshape(-1, 2)
+            # Use a distinct reducer per record. Pickle can share the buffer,
+            # while each restored point must be a separate writable list.
+            return _PackedRings(_XYRows(blocks[key][1]), lengths)
+        except MemoryError:
+            pass
+    return [[[float(p.x), float(p.y)] for p in ring] for ring in rings]
+
+
+def metadata_for_write(metadata):
+    """Pack large primitive hole lists just for the writer.
+
+    Preserve the live metadata and the on-disk reader contract. The native
+    copy accepts only plain lists of Python float pairs. An older extension
+    or a different record layout uses the ordinary pickle representation.
+    """
+    primitives = metadata.get("primitives") if isinstance(metadata, dict) else None
+    if not isinstance(primitives, dict):
+        return metadata
+    from pdnsolver import solver
+
+    pack = getattr(solver._native, "ring_coordinates", None)
+    if pack is None:
+        return metadata
+    replacements = {}
+    for key in ("regions", "shape_based_regions", "planes"):
+        records = primitives.get(key)
+        if type(records) is not list:
+            continue
+        for i, record in enumerate(records):
+            if type(record) is not dict:
+                continue
+            holes = record.get("holes")
+            if type(holes) is not list or len(holes) < 32:
+                continue
+            try:
+                xy = pack(holes)
+            except MemoryError:
+                # A large coordinate block is an optional write optimisation.
+                # Drop earlier copies too and serialize the live records.
+                return metadata
+            if xy is NotImplemented:
+                continue
+            if key not in replacements:
+                replacements[key] = records.copy()
+            # The extension validated every ring before returning the buffer.
+            lengths = list(map(len, cast(list[list], holes)))
+            replacements[key][i] = {**record, "holes": _PackedRings(_XYRows(xy), lengths)}
+    if not replacements:
+        return metadata
+    return dict(metadata, primitives={**primitives, **replacements})
+
+
+def _copper_reducer(layers):
+    """Group adjacent float32 views for one write, if the layout is exact."""
+    if type(layers) is not list or not layers or np.ndarray in copyreg.dispatch_table:
+        return None
+    from pdnsolver import solver
+
+    span = getattr(solver._native, "copper_span", None)
+    if span is None:
+        return None
+    rings = []
+    for layer in layers:
+        if type(layer) is not dict or type(layer.get("polygons")) is not list:
+            return None
+        for polygon in layer["polygons"]:
+            if type(polygon) is not dict or type(polygon.get("holes")) is not list:
+                return None
+            rings.append(polygon.get("exterior"))
+            rings.extend(polygon["holes"])
+    if len(rings) < 128:
+        return None
+    block = span(rings)
+    if block is NotImplemented:
+        return None
+
+    # The writer may see unrelated arrays or skip an already memoized
+    # object. Only replace the exact views, in the verified order.
+    index = offset = 0
+
+    def reduce(array):
+        nonlocal index, offset
+        if index < len(rings) and array is rings[index]:
+            start = offset
+            index += 1
+            offset += array.nbytes
+            return np.ndarray, (array.shape, array.dtype, block, start)
+        return array.__reduce_ex__(pickle.HIGHEST_PROTOCOL)
+
+    return reduce
+
+
+def dump_with_copper(stream, data, layers):
+    """Dump an ordinary pickle with at most one coordinate block per chunk."""
+    try:
+        reduce = _copper_reducer(layers) if layers is not None else None
+    except MemoryError:
+        reduce = None
+    if reduce is None:
+        pickle.dump(data, stream, protocol=pickle.HIGHEST_PROTOCOL)
+        return
+    writer = pickle.Pickler(stream, protocol=pickle.HIGHEST_PROTOCOL)
+    writer.dispatch_table = {**copyreg.dispatch_table, np.ndarray: reduce}
+    writer.dump(data)
 
 
 def to_lean_solution(padne_solution) -> LeanSolution:
@@ -121,13 +293,19 @@ def to_lean_solution(padne_solution) -> LeanSolution:
     # Slow path (legacy/handbuilt meshes without those attributes) falls back
     # to the original iteration so we never lose data.
     lean_layer_solutions: list[LeanLayerSolution] = []
-    for layer_i, ls in enumerate(padne_solution.layer_solutions):
-        # Drop the GIL between layers so the GUI thread's progress-dialog
-        # timer can fire - without this, a large multi-layer board can
-        # monopolise the GIL through the whole flatten loop and trigger
-        # Windows' "Not Responding" watchdog.
-        if layer_i:
+    # The progress dialog needs regular GIL yields. Use the same 30 ms
+    # cadence as GilYieldingWriter, including inside a layer with many
+    # meshes. One Windows sleep per tiny layer can dwarf the conversion.
+    next_yield = time.monotonic() + 0.030
+
+    def _yield_if_due() -> None:
+        nonlocal next_yield
+        if time.monotonic() >= next_yield:
             time.sleep(0.001)
+            next_yield = time.monotonic() + 0.030
+
+    for ls in padne_solution.layer_solutions:
+        _yield_if_due()
         n_meshes = len(ls.meshes)
         pds_src = ls.power_densities if ls.power_densities else [None] * n_meshes
         xys_list: list[np.ndarray] = []
@@ -136,14 +314,16 @@ def to_lean_solution(padne_solution) -> LeanSolution:
         pds_list: list[np.ndarray | None] = []
         for mesh_i, (m, pot, pd) in enumerate(zip(ls.meshes, ls.potentials, pds_src)):
             if mesh_i and (mesh_i & 0x3F) == 0:
-                time.sleep(0.001)
+                _yield_if_due()
             n_v = len(m.vertices)
             src_xys = getattr(m, "_source_xys", None)
             src_tris = getattr(m, "_source_tris", None)
             if (src_xys is not None and src_tris is not None
                     and src_xys.shape[0] == n_v):
-                xys = np.asarray(src_xys, dtype=np.float64)
-                tris = np.asarray(src_tris, dtype=np.int32)
+                # The mesh may be reused by a later solve. The viewer and
+                # exports own writable arrays independent of that cache.
+                xys = np.array(src_xys, dtype=np.float64, copy=True)
+                tris = np.array(src_tris, dtype=np.int32, copy=True)
             else:
                 xys = np.empty((n_v, 2), dtype=np.float64)
                 for vt in m.vertices:
@@ -170,6 +350,9 @@ def to_lean_solution(padne_solution) -> LeanSolution:
             triangles=tris_list,
             potentials=pots_list,
             power_densities=pds_list,
+            max_temperature_rise_c=max(
+                (float(np.max(rise.values)) for rise in (getattr(ls, "temperature_rises", None) or ())
+                 if rise.values.size), default=None),
             tri_conductances=[np.asarray(c, dtype=np.float64) for c in
                               (getattr(ls, "tri_conductances", None) or [])],
             adjoints={k: list(v) for k, v in

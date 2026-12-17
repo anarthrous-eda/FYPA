@@ -26,6 +26,7 @@ from typing import Any
 import numpy as np
 
 from fypa.altium_geometry import solve_copper_conductivity, stackup_layer_name
+from fypa.solve_quality import QUALITY_NOTES, has_draft_result
 from pdnsolver.vtu_fields import (
     VTK_HEADER_TYPE,
     global_voltage_max,
@@ -119,11 +120,15 @@ def _write_piece(xys: np.ndarray, tris: np.ndarray,
     return piece
 
 
-def _write_vtu(root_children: list, out_path: Path) -> None:
+def _write_vtu(root_children: list, out_path: Path, *, draft: bool) -> None:
     import lxml.etree
     from lxml.etree import Element, SubElement
 
     root = Element("VTKFile")
+    if draft:
+        # An XML comment leaves every VTK element and numerical array intact.
+        root.addprevious(lxml.etree.Comment(
+            f"FYPA Draft quality. {QUALITY_NOTES['draft']}"))
     root.set("type", "UnstructuredGrid")
     root.set("version", "0.1")
     root.set("byte_order", "LittleEndian")
@@ -137,7 +142,7 @@ def _write_vtu(root_children: list, out_path: Path) -> None:
                pretty_print=True)
 
 
-def _export_via_points(via_rows: list[dict], output_dir: Path) -> bool:
+def _export_via_points(via_rows: list[dict], output_dir: Path, *, draft: bool) -> bool:
     """Write ``vias.vtu`` - one vertex per via with ``via_current`` (A)."""
     from lxml.etree import Element, SubElement
 
@@ -178,7 +183,7 @@ def _export_via_points(via_rows: list[dict], output_dir: Path) -> bool:
     _data_array(cells, "UInt8", np.full(n, _VTK_VERTEX, dtype=np.uint8),
                 name="types")
 
-    _write_vtu([piece], output_dir / "vias.vtu")
+    _write_vtu([piece], output_dir / "vias.vtu", draft=draft)
     return True
 
 
@@ -234,6 +239,7 @@ def export_lean_solution(
         ]
         voltage_drop_reference = global_voltage_max(all_pots)
 
+    draft = has_draft_result(metadata)
     used_names: set[str] = set()
     total_files = 0
     total_pieces = 0
@@ -267,11 +273,11 @@ def export_lean_solution(
             )
             pieces.append(_write_piece(xys, tris, fields))
 
-        _write_vtu(pieces, output_dir / f"{stem}.vtu")
+        _write_vtu(pieces, output_dir / f"{stem}.vtu", draft=draft)
         total_files += 1
         total_pieces += len(pieces)
 
-    if via_rows and _export_via_points(via_rows, output_dir):
+    if via_rows and _export_via_points(via_rows, output_dir, draft=draft):
         total_files += 1
 
     log.info("Exported %d mesh pieces across %d layer files to %s",

@@ -428,9 +428,18 @@ def viewer_table_export(viewer, table: QTableWidget, name: str,
     """A :class:`TableCsvExport` wired to the viewer window: files default
     to ``<project>-<table>.csv`` in the design's folder, and the outcome is
     reported on the status bar."""
+    from fypa.solve_quality import has_draft_result
+
+    def draft() -> bool:
+        comparison = (getattr(viewer, "_whatif_diff", None) or {}).get("metadata")
+        return has_draft_result(getattr(viewer, "metadata", None), comparison)
+
     def stem() -> str:
-        return str((getattr(viewer, "metadata", None) or {})
-                   .get("project_name") or "design")
+        # Keep machine-readable headers and rows intact. Only the suggested
+        # filename and the status message carry the approximation warning.
+        metadata = getattr(viewer, "metadata", None) or {}
+        name = str(metadata.get("project_name") or "design")
+        return name + ("-draft-approximate" if draft() else "")
 
     def start_dir() -> str:
         fn = getattr(viewer, "_menu_start_dir", None)
@@ -439,6 +448,8 @@ def viewer_table_export(viewer, table: QTableWidget, name: str,
     def notify(msg: str) -> None:
         bar = getattr(viewer, "statusBar", None)
         if bar is not None:
+            if draft():
+                msg = f"Draft solve (approximate). {msg}"
             bar().showMessage(msg, 6000)
 
     return TableCsvExport(table, name=name, file_stem=stem,

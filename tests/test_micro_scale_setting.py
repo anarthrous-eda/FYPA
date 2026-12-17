@@ -105,8 +105,7 @@ def _strip_resistance(board, micro):
     args = argparse.Namespace(mesh_angle=20.0, mesh_size=0.0005,
                               adaptive_regulator_gain=False,
                               micro_scale=micro)
-    if not micro:
-        SolveSettings().apply_geometry_tolerances()
+    # Successive in-process calls must set their own tolerances.
     loaded = load_project(board)
     solution, metadata = cli._solve_loaded(loaded, args)
     assert not metadata.get("mesh_failed")

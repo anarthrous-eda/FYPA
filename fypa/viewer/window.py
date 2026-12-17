@@ -11,6 +11,8 @@ from fypa.gl_mesh_viewer import _install_default_surface_format, GLMeshViewer
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+from fypa.altium.extract import paused_gc
+from fypa.solve_quality import has_draft_result
 from fypa.viewer.assets import _load_app_icon
 from fypa.viewer.copper_pick import _CopperPickMixin
 from fypa.viewer.design_fetch import _DesignFetchMixin
@@ -129,6 +131,10 @@ class PdnViewer(
     tab shows a note explaining why metadata isn't available.
     """
 
+    # Avoid triggering repeated full walks of the new design while
+    # constructing the widgets. settle_heap still does the one deliberate
+    # collection when the viewer is ready.
+    @paused_gc()
     def __init__(self, solution, metadata: dict | None = None,
                   initial_settings: object | None = None,
                   via_current_warn_a: float | None = None,
@@ -552,6 +558,14 @@ class PdnViewer(
         solve reload."""
         solution = self.solution
         metadata = self.metadata
+        # Reflect the displayed solution, including a reopened pickle or a
+        # What-If result, even if the form has pending, unsolved changes.
+        suffix = " [Draft - approximate]"
+        title = self.windowTitle().removesuffix(suffix)
+        comparison = (getattr(self, "_whatif_diff", None) or {}).get("metadata")
+        if has_draft_result(metadata, comparison):
+            title += suffix
+        self.setWindowTitle(title)
         self._index_by_pair = {}
         physicals: set[str] = set()
         for i, layer in enumerate(solution.problem.layers):
@@ -838,6 +852,8 @@ class PdnViewer(
                 })
             self._loaded_project = loaded_project
             self._solve_settings = new_settings
+            if getattr(self, "_solve_quality_combo", None) is not None:
+                self._restore_mesh_controls()
             self._via_current_warn_a = warn_a
             self._display_percentile_high = pct
             self._has_adaptive_smps = _viewer_has_adaptive_smps(

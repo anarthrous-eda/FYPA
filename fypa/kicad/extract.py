@@ -503,6 +503,7 @@ def _unconnected_via_layers(vias: list, modes: list, stackup, tracks, arcs,
 
     from shapely.geometry import Point, Polygon
     from shapely.prepared import prep
+    from fypa._pour_repair import is_valid
 
     order = [row.layer_id for row in stackup]
     name_of = {row.layer_id: row.name for row in stackup}
@@ -510,7 +511,7 @@ def _unconnected_via_layers(vias: list, modes: list, stackup, tracks, arcs,
     for r in regions:
         if r.polygon_index != NO_POLYGON and len(r.outline) >= 3:
             poly = Polygon([(v.pos.x, v.pos.y) for v in r.outline])
-            if not poly.is_valid:
+            if not is_valid(poly):
                 poly = poly.buffer(0)
             zones.setdefault((r.layer_id, r.net_index), []).append(prep(poly))
 
@@ -749,12 +750,13 @@ def _shape_touches_pad(rings, segs, width: float, pad: dict) -> bool:
     """True when a footprint shape overlaps the middle of a pad (a disc of the
     pad's smaller half-size) - enough to say whose net the shape carries."""
     from shapely.geometry import LineString, Point, Polygon
+    from fypa._pour_repair import is_valid
     c = pad["center"]
     disc = Point(c.x, c.y).buffer(
         max(1e-3, min(pad["width_mm"], pad["height_mm"]) / 2.0), quad_segs=4)
     for ring in rings:
         poly = Polygon([(q.x, q.y) for q in ring])
-        if not poly.is_valid:
+        if not is_valid(poly):
             poly = poly.buffer(0)
         if poly.intersects(disc):
             return True

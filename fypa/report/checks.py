@@ -240,7 +240,7 @@ def design_findings(metadata: dict, solution, solve_stale: bool
     out: list[Finding] = []
     if solve_stale:
         out.append(Finding(
-            WARN, "The design was edited after this solve",
+            WARN, "Results may differ from the current project or settings",
             "The results below reflect the last solve. Re-solve before "
             "relying on this report.", None, "solve is out of date",
             "stale"))
@@ -299,15 +299,23 @@ def design_findings(metadata: dict, solution, solve_stale: bool
     if info.get("thermal_iterations") and info.get("thermal_converged") is False:
         out.append(Finding(
             WARN, "Electrothermal iteration did not converge",
-            "Temperature-dependent resistance may be off.", None,
+            "Temperature and voltage drop show the last iteration. "
+            "The resistance may still be changing.", None,
             "electrothermal not converged", "thermal"))
+    if info.get("thermal_clamped"):
+        out.append(Finding(
+            WARN, "Temperature rise reached the solver limit",
+            "The solver capped heating on at least one triangle. Check the "
+            "mesh near hot spots and the heat transfer coefficient before "
+            "relying on temperature or voltage drop.", None,
+            "temperature rise capped", "thermal-clamp"))
     return out
 
 
 def _msg_finding(severity: str, msg: str, short: str) -> Finding:
     """Split a loader message into a headline (first clause) and detail."""
     text = str(msg).strip()
-    m = re.search(r"(\s[---]\s|\.\s)", text)
+    m = re.search(r"\s-\s|\.\s", text)
     if m and m.start() <= 160:
         title, detail = text[:m.start()], text[m.end():]
         detail = detail[:1].upper() + detail[1:]

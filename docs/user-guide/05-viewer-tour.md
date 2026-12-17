@@ -58,6 +58,20 @@ below.
 
 ![Viewer layout overview](screenshots/05-layout.png)
 
+### Show all copper on a layer
+
+In **Physical layers**, click the **second eye** beside a layer to see
+its copper alongside the solved rails. The second eye on **All Layers**
+does this for the whole board. Use the fill button on the right to switch
+between solid copper and outlines. These controls leave the solve unchanged.
+
+FYPA prepares solid fills in the background on larger boards. If you
+choose a layer before it is ready, it moves up the queue. Look for
+**Preparing copper** in the status bar. The layer appears automatically.
+You can hide it and show it again without rebuilding the same fill.
+Partly transparent layers can take longer because FYPA merges overlapping
+shapes so they blend only once.
+
 ### Global Focus - one rail on every tab
 
 On the menu bar, just left of the DC / AC + DC button, is a gold eye reading
@@ -157,9 +171,9 @@ The Properties tab holds everything that defines **this design's solve**.
   temperature, copper resistivity and temperature coefficient, via
   plating per via type, multi-pin coupling, the coupled electro-thermal
   model, adaptive SMPS gain), *Conductive via fill* and *Stackup*
-  (per-layer copper thickness and resistivity). A collapsed *Advanced*
-  section holds *Mesh* (accuracy and speed, not physics) and the
-  *Capacitor loop inductance* knobs. A changed field is outlined;
+  (per-layer copper thickness and resistivity). **Solve quality** sets
+  the mesh policy. The collapsed *Advanced* section holds the manual
+  Standard mesh and capacitor loop inductance settings. A changed field is outlined.
   **Re-run Solver** (or **Run**) replaces the base result with one
   solved from the new values. To try an alternative *without* changing
   the base, make a What-If instead ([Section 9](09-what-if-scenarios.md)).
@@ -168,6 +182,21 @@ The Properties tab holds everything that defines **this design's solve**.
   constants, the parsed `PDN_*` directives (click one to expand it),
   active nets, mesh and solver statistics, bridged nets and the
   annotation warnings / errors.
+
+Choose **Solve quality** before the first import in the launcher's
+**Settings** tab, or here in **Properties** for the next solve.
+
+| Mode | When to use it |
+|---|---|
+| **Standard** | Default 0.6 mm mesh, with manual overrides under *Advanced*. Your manual settings are kept when you switch modes. |
+| **Accurate** | Recheck critical values on a finer 0.3 mm mesh. Allow more time and memory. |
+| **Draft (approximate)** | Test alternatives quickly. Large planes and narrow traces use a coarser mesh. Drops, losses and via currents can shift. Treat hotspot values as indicative only. |
+
+Changing the selector leaves the displayed solution in place until you
+run the solver. The title bar marks a displayed Draft result. The
+read-only design report and exported reports identify the quality used.
+Peak current density depends on mesh resolution in every mode, especially
+at copper corners. See the [measured differences](../solve-performance.md).
 
 The controls for what the viewport shows live in the Board tab's
 left-hand side panel (5.9). From top to bottom:

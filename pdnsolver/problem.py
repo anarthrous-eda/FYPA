@@ -30,7 +30,8 @@ class Layer:
     def __post_init__(self):
         # Extract individual polygons from MultiPolygon and cache them
         # This avoids expensive Shapely copying on repeated .geoms access
-        object.__setattr__(self, 'geoms', tuple(self.shape.geoms))
+        # Copy all parts in one GEOS pass instead of one Python call per island.
+        object.__setattr__(self, 'geoms', tuple(shapely.get_parts(self.shape)))
 
 
 @dataclass(frozen=True, eq=False)
@@ -108,21 +109,21 @@ class Network:
     has_source: bool = field(init=False)
 
     def __post_init__(self):
-        # Initialize the nodes
-        node_set = set()
+        # First terminal occurrence is deterministic across Problem rebuilds.
+        # Iterating a set of identity-hashed NodeIDs used to renumber internal
+        # variables and invalidate the linear factorisation on RHS-only edits.
+        nodes: dict[NodeID, int] = {}
         for element in self.elements:
             for terminal in element.terminals:
                 if not isinstance(terminal, NodeID):
                     raise TypeError("Terminal must be a NodeID")
-                node_set.add(terminal)
+                nodes.setdefault(terminal, len(nodes))
 
         # Do not allow floating elements
         for connection in self.connections:
-            if connection.node_id not in node_set:
+            if connection.node_id not in nodes:
                 raise ValueError("Connection must be connected to at least one element")
 
-        keys = list(node_set)
-        nodes = {key: i for i, key in enumerate(keys)}
         # This bypasses the frozen dataclass restriction
         object.__setattr__(self, "nodes", nodes)
         # Check if the network has a source

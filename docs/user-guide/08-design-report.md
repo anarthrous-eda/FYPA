@@ -118,18 +118,90 @@ Impedance tab.
   in the worst case*. See
   [Source tolerance](01-sources-and-sinks.md#optional-source-tolerance---pdn_v_tol-or-pdn_v_min--pdn_v_max)
   for what the worst case leaves out.
-- **Peak current density** is the 99.9th percentile over the mesh, so a
-  single-vertex spike at a pin doesn't stand in for the copper. It is in
+- **Peak current density** uses the 99.9th percentile on layers with at
+  least 100 triangles and the maximum on smaller layers. It is in
   A/mm² of copper cross-section (the sheet current divided by the layer's
   copper thickness), so one limit applies fairly to 1 oz and 2 oz layers.
   Earlier versions used A/mm of width; a limit saved in those units is
   not carried over, so re-enter it in A/mm².
+  A warning beside the layer table means exactly equal-voltage triangles
+  can inflate the peak through numerical roundoff. Check the second value
+  and the [mesh sensitivity measurements](../solve-performance.md#how-much-accuracy-changes).
+- **Temperature rise** is the highest solved rise on the rail's copper
+  triangles. The report identifies board heat spreading or local cooling.
+  If the solver reached its temperature limit or stopped before convergence,
+  a design warning explains the problem. A capped value can understate
+  overheating. Older solutions may only have a local estimate.
+- **Draft** uses a coarser mesh. Check the solved quality near the top of
+  the report and in the JSON `solve_quality` field. Recheck critical
+  decisions in Accurate. A small change in load voltage can accompany a
+  large change in peak current density.
 
 > The decoupling section uses the loop inductances already computed in the
 > Capacitors tab. Run **Tier 2/3** there first if you want FEM values in the
 > report rather than the Tier 1 estimate.
 
 ## 8.5 From the command line
+
+For a numerical check without opening the viewer, run one command.
+
+```sh
+python FYPA.py check ExampleDesigns/Sandbox/Sandbox.PrjPcb --fail-on fail
+python FYPA.py check YourBoard.PrjPcb --saved-setup --quality accurate --fail-on warn
+```
+
+By default `check` prints the numerical report as JSON on stdout. To
+save the numbers directly, add `--output results.json`. The windowed
+Windows program has no console and requires an output file. For example,
+run `FYPA.exe check YourBoard.PrjPcb --output results.json`.
+
+`check` solves the same electrical model at the selected quality. It skips
+viewer overlays, Copper ROI sensitivities and the saved solution. Board
+heat spreading still includes all copper with `--electrothermal`.
+
+Both `check` and `solve` normally use the design's own annotations. Add
+`--saved-setup` to require the DC setup saved in the FYPA editor. The
+file beside the board takes priority over a per-user copy. Schematic
+entries take precedence for parts that now have their own directives.
+Missing or unreadable setups and entries that need review stop the
+command with status 2. Resolve those in the GUI before checking again.
+If you specify `--variant` or `--pdn-json`, `check` also stops if the
+named variant is missing or the power tree cannot be loaded.
+
+By default, the command can complete with status 0 even when an
+electrical limit fails. Use `--fail-on fail` to return 1 for a failing
+report or `--fail-on warn` to include warnings. Always read the verdict.
+An unchecked load has no limit to test.
+
+### Checking several load levels
+
+Repeat `--load-scale` to check a range of currents with one board import.
+This example checks 87.5%, 100% and 112.5% of each active SINK current.
+
+```sh
+python FYPA.py check ExampleDesigns/Sandbox/Sandbox.PrjPcb --load-scale 0.875 --load-scale 1 --load-scale 1.125 -o loads.json
+```
+
+Every factor multiplies the original currents. Factors must be finite and
+nonnegative. Excluded sinks, source setpoints and resistor values stay
+unchanged. Each case gets an electrical solve, including any requested
+regulator or thermal iterations. FYPA can reuse the unchanged copper,
+mesh and matrix factors. The board and its saved settings stay unchanged.
+
+A single factor adds `load_scale` and `scaled_sinks` to one report.
+Multiple factors produce an ordered `cases` array of reports.
+`--fail-on` applies to every case. A failure in any case sets the exit
+status even if a later case passes. A failed solve leaves the old output
+file intact. Check the exit status before using a previous file.
+
+The optional [NVIDIA solver](../solve-cuda.md) uses double precision on
+eligible systems. Add `--backend cuda` to try it or `--backend cpu` to
+request the CPU. Check the solver and CUDA rows in `setup_rows` to see
+which device ran.
+
+### Saving a viewer solution or a printable report
+
+To keep a solution for the viewer, a PDF or an HTML report, use two commands.
 
 ```sh
 python FYPA.py solve  YourBoard.PrjPcb out.pkl

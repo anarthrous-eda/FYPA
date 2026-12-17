@@ -514,6 +514,25 @@ class ProjectFile:
     # of fypa.gerber.extract (PySide6 may not be needed for a CLI load).
     gerber_stackup: list[dict[str, Any]] = field(default_factory=list)
 
+    def recovered_solve_warning(self, path: str | Path, metadata: dict | None) -> str:
+        """Warn when a board-wide cache replaces the project's missing solve."""
+        if self.solve_pickle and Path(self.solve_pickle) == Path(path):
+            return ""
+        mesh = (metadata or {}).get("mesher_config") or {}
+        quality = mesh.get("quality")
+        label = {
+            "draft": "Draft (approximate)",
+            "standard": "Standard",
+            "accurate": "Accurate",
+        }.get(quality, "quality unknown")
+        if mesh.get("adaptive_mesh"):
+            label += " (adaptive, approximate)"
+        return (
+            "The project's saved solution is unavailable. FYPA opened the "
+            f"board cache with {label}. Settings and results may differ from "
+            "the saved run. Solve again before relying on these results."
+        )
+
     # ------------------------------------------------------------------
     # Serialisation
     # ------------------------------------------------------------------

@@ -2257,6 +2257,7 @@ class InstanceLocalNetResolver:
     _netlist_index: (
         dict[str, list[tuple[str, tuple[str, ...], tuple[str, ...]]]] | None
     ) = field(default=None, repr=False)
+    _net_rows: dict[str, set[int]] | None = field(default=None, repr=False)
     _sheet_map: dict[str, str] | None = field(default=None, repr=False)
 
     def sheet_map(self) -> dict[str, str]:
@@ -2285,6 +2286,24 @@ class InstanceLocalNetResolver:
                 self.proj.compiled_netlist,
             )
         return self._netlist_index
+
+    def nets_for_designators(self, candidates: set[str]) -> Iterator:
+        """Only nets with a terminal on a matching component, in netlist order.
+
+        A design may resolve hundreds of local labels. Checking aliases and
+        sheet provenance on every net for every label wastes most of the time
+        on rows that are later discarded by the terminal designator test.
+        Keep the original rows so ranking and multi-pad pin order are intact.
+        """
+        nets = self.proj.compiled_netlist.nets
+        if self._net_rows is None:
+            index: dict[str, set[int]] = {}
+            for i, net in enumerate(nets):
+                for term in net.terminals:
+                    index.setdefault(term.designator.upper(), set()).add(i)
+            self._net_rows = index
+        rows = set().union(*(self._net_rows.get(des, ()) for des in candidates))
+        return (nets[i] for i in sorted(rows))
 
     def infer_schdoc(
         self,
@@ -2399,6 +2418,7 @@ class InstanceLocalNetResolver:
                     pcb_designator=pcb.designator,
                     pcb_net_by_pin=pcb_net_by_pin or None,
                     sheet_map=self.sheet_map(),
+                    resolver=self,
                     # Equivalence expansion, not terminal selection: this feeds
                     # the SERIES bridge union and the net-merge canonical, both
                     # of which need EVERY equivalent PCB net name. Keeping only
@@ -2930,6 +2950,7 @@ def _resolve_local_net_pins(
     pcb_net_by_pin: dict[str, str] | None = None,
     sheet_map: dict[str, str] | None = None,
     best_tier_only: bool = True,
+    resolver: InstanceLocalNetResolver | None = None,
 ) -> tuple[list[str], int]:
     """Return ``(pin designators, match_tier)`` for a local sheet net name.
 
@@ -2958,7 +2979,9 @@ def _resolve_local_net_pins(
     # (tier, pin, unscoped) candidates; lower tier wins.
     scored: list[tuple[int, str, bool]] = []
     unscoped_used = False
-    for net in netlist.nets:
+    nets = (resolver.nets_for_designators(des_candidates)
+            if resolver is not None else netlist.nets)
+    for net in nets:
         aliases = list(getattr(net, "aliases", ()) or ())
         name_match = _local_net_label_matches(
             net.name, local_net_name, des_candidates,
@@ -3216,6 +3239,7 @@ def _resolve_terminal(
                 if p.net_index != NO_NET
             }
             routed_pin_keys = set(pcb_net_by_pin)
+            local_resolver = _instance_resolver(proj)
             local_pins, local_tier = _resolve_local_net_pins(
                 proj.compiled_netlist,
                 sch_lookup_designator,
@@ -3224,7 +3248,8 @@ def _resolve_terminal(
                 routed_pin_keys=routed_pin_keys or None,
                 pcb_designator=designator,
                 pcb_net_by_pin=pcb_net_by_pin or None,
-                sheet_map=_instance_resolver(proj).sheet_map(),
+                sheet_map=local_resolver.sheet_map(),
+                resolver=local_resolver,
             )
             child_sheet_pins = False
             if not local_pins and schdoc_name:

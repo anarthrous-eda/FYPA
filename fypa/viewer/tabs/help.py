@@ -360,6 +360,13 @@ without changing the base, use What-Ifs. <b>Right:</b> a read-only
 report of what the solver was given: extracted records, stackup, physics
 constants, parsed PDN_* directives (collapsible), active nets, solver
 diagnostics, warnings / errors.</p>
+<p><b>Solve quality</b> defaults to <b>Standard</b> (0.6 mm, with manual
+mesh settings under Advanced). <b>Accurate</b> uses a finer 0.3 mm mesh.
+<b>Draft</b> is approximate. It coarsens planes and traces, which can
+change drops, losses and via currents. Its hotspots are indicative only.
+Check critical results in Accurate. Peak current density depends on the
+mesh in every mode. The title bar marks a displayed Draft result until
+you solve again or open another solution.</p>
 <p><b>Assembly variant</b> (under the PcbDoc path) picks which build to
 analyse (Altium variants, or KiCad 10 design variants). <i>Altium
 default</i> uses the variant last selected in Altium; a KiCad design has no
@@ -577,7 +584,8 @@ filterable by level. <b>Clear</b> empties the list without touching
 <p>Application preferences - how FYPA looks and behaves: appearance,
 display options, general behaviour, performance and experimental options.
 They persist across launches and never change a solve result. The design's
-base properties are on the Properties tab.</p>
+base properties are on the Properties tab. Before opening a board, the
+launcher also offers Solve quality for the initial import.</p>
 """),
     ("What-Ifs", """
 <p>Try a change and see whether it helps or hurts, without losing the

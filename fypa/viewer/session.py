@@ -1,6 +1,7 @@
 """Open-window registry, background loaders and project-replacement guards."""
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from PySide6.QtCore import Qt, QThread
 from PySide6.QtWidgets import QDialog, QMainWindow, QMessageBox, QProgressDialog
@@ -95,6 +96,36 @@ def _restore_bundled_design_info(proj) -> None:
 # reference to a still-running QThread destroys the C++ object and triggers
 # ``qFatal("QThread: Destroyed while thread is still running")``.
 _ORPHANED_THREADS: set = set()
+
+# If terminate() timed out the native call can still own a live solver
+# lock. Keep new workers out until the last one has actually stopped.
+_TERMINATING_SOLVERS: set = set()
+
+
+def _reset_after_terminate(worker, reaped: bool) -> None:
+    """Rebind orphaned locks only after the old solve cannot use them."""
+    _TERMINATING_SOLVERS.add(worker)
+
+    def reset() -> None:
+        if worker not in _TERMINATING_SOLVERS:
+            return
+        try:
+            if len(_TERMINATING_SOLVERS) == 1:
+                from pdnsolver.solver import force_reset_caches_after_terminate
+
+                force_reset_caches_after_terminate()
+        except Exception:
+            logging.getLogger(__name__).exception("Could not reset the stopped solver")
+        finally:
+            _TERMINATING_SOLVERS.discard(worker)
+
+    if reaped:
+        reset()
+    else:
+        worker.finished.connect(reset, Qt.ConnectionType.QueuedConnection)
+        # The thread could have finished between wait() and connect().
+        if not worker.isRunning():
+            reset()
 
 
 
@@ -268,7 +299,9 @@ def _any_gerber_import_running() -> bool:
 
 
 def _any_solve_running(owner) -> bool:
-    """True if *owner* has an in-flight :class:`_SolveWorker`."""
+    """Include an earlier worker whose process-wide caches are unsafe."""
+    if _TERMINATING_SOLVERS:
+        return True
     worker = getattr(owner, "_solve_worker", None)
     if worker is None:
         return False
@@ -471,8 +504,9 @@ def _retire_viewer(win: QMainWindow) -> None:
         from pdnsolver.solver import (
             free_mesh_assembly_cache, free_pardiso_cache,
         )
-        free_pardiso_cache()
-        free_mesh_assembly_cache()
+        if not _TERMINATING_SOLVERS:
+            free_pardiso_cache()
+            free_mesh_assembly_cache()
     except Exception:
         pass
     win.deleteLater()

@@ -20,6 +20,80 @@ not by users of the tool. Pull it in once:
 uv sync --group build
 ```
 
+### Optional native DC kernels
+
+The standard source checkout runs with NumPy and SciPy. To compile the
+double-precision triangle and sparse matrix kernels, install a C++ toolchain
+(MSVC Build Tools on Windows) and run these commands in the project root.
+
+```sh
+uv run --no-sync python scripts/build_native.py
+uv run --no-sync python -c "from pdnsolver import _native; print(_native.__file__)"
+uv run --no-sync pytest tests/test_native_kernels.py tests/test_sparse_upper.py
+```
+
+On Windows, `uv run --no-sync python scripts/build_native.py --zig C:\path\to\zig.exe`
+also works with Zig 0.14.1. The extension targets the active interpreter
+and NumPy. The Zig build selects baseline CPU instructions so a package
+can run on machines older than the build host. Rebuild after changing
+Python, NumPy or `pdnsolver/_native.cpp`.
+Keep the compiler's strict floating-point flags. The tests compare output
+bytes against the Python kernels.
+
+The resulting local `.pyd` or `.so` is ignored by Git. Build it before
+packaging to include it in the executable. The application still runs if
+it is absent. Set `FYPA_DISABLE_NATIVE=1` before launch to test the NumPy
+and SciPy paths. See [DC solve performance](solve-performance.md) for the measurements.
+
+### Parallel copper union
+
+The optional second extension batches independent nets on up to four
+CPU threads per union when there is at least 4 GiB of free memory.
+Download the [pyclipr 0.1.8 source archive](https://files.pythonhosted.org/packages/e3/96/c8049cfb9166c1f50d878535f2d1cdae1303e994dea7783a3f9075aa0679/pyclipr-0.1.8.tar.gz)
+listed in `uv.lock` and pass its local path when building. FYPA checks
+the SHA-256 digest and uses just the Clipper2 engine and headers from
+the archive. The build and the solver never fetch compiler dependencies.
+
+```sh
+uv run --no-sync python scripts/build_native.py --clipper-sdist pyclipr-0.1.8.tar.gz
+uv run --no-sync python -c "from fypa import _clipper_fuse as c; assert c._native_fuse is not None"
+uv run --no-sync pytest tests/test_fast_geometry.py
+```
+
+This option also works with `--zig`. Rebuild when changing
+`fypa/_clipper_native.cpp`. The extension requires a matching pyclipr
+and Clipper2 version at run time. Missing extensions, unsupported arrays
+and oversized inputs use the regular bindings. In verification mode
+(`FYPA_FUSE_BACKEND=verify`) FYPA checks the regular bindings against
+Shapely. Verify ordered polygon coordinates and solve results after
+compiler or engine changes, including for coincident edges.
+
+### Optional NVIDIA worker
+
+Use the [CUDA verification instructions](solve-cuda.md) to test the
+experimental Windows backend. Standard CPU installations require no CUDA
+packages. The worker imports versioned libraries in a child process and
+returns candidate results through shared memory. Verify changes against
+both symmetric and general systems, including transposed solves and a
+change in matrix values. A CPU fallback is a successful recovery, but
+it cannot serve as evidence that the GPU implementation worked.
+
+### Windows solver packaging
+
+The Windows spec includes the MKL and Intel OpenMP dispatch libraries
+and their notices from the installed wheels. MKL selects its CPU kernel
+at runtime. PyInstaller's dependency scan alone misses those DLLs.
+They add about 519 MB to an uncompressed distribution with MKL 2026.0.0.
+To intentionally build a smaller distribution, set `FYPA_BUNDLE_MKL=0`
+before packaging. On a machine without MKL this selects SuperLU, which
+can take considerably longer on a large system.
+
+For a release smoke test, run the packaged application in a directory
+outside the developer environment and check its `log/fypa.log` before
+launching it again. A solve of the public Sandbox example should log
+`method=pardiso-sym` when MKL is present. Check the `Linear solve done`
+line even when a result file was written. SuperLU also writes a result.
+
 ### Building
 
 From the project root, double-click **`packaging\build_dist.bat`** (or run

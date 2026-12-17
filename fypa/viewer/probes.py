@@ -2391,8 +2391,10 @@ class _ProbeMixin:
         stackup_overrides)``. Raises ``ValueError``
         (caught by the Re-run handler) on bad input."""
         from fypa.altium.loader import SolveSettings as _SolveSettings
-        kwargs: dict[str, float] = {}
+        kwargs = self._mesh_form_values()
         for key, label, *_rest in self._SETTINGS_FIELDS:
+            if key in self._MESH_FIELD_KEYS:
+                continue
             edit = getattr(self, f"settings_edit_{key}", None)
             if edit is None:
                 continue
@@ -2401,9 +2403,6 @@ class _ProbeMixin:
                 kwargs[key] = self._parse_settings_value(text)
             except ValueError:
                 raise ValueError(f"{label!r}: not a number ({text!r})")
-        chk = getattr(self, "_settings_adaptive_check", None)
-        if chk is not None:
-            kwargs["adaptive_mesh"] = chk.isChecked()
         ms = getattr(self, "_settings_micro_scale_check", None)
         if ms is not None:
             kwargs["micro_scale"] = ms.isChecked()

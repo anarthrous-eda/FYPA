@@ -25,10 +25,10 @@ Behavioural differences from upstream
 import functools
 import logging
 import math
+import os
 import re
 
 import numpy as np
-import scipy.spatial
 import shapely
 import shapely.geometry
 import shapely.strtree
@@ -38,6 +38,15 @@ from dataclasses import dataclass, field
 from typing import Optional, Protocol, TypeVar, Generic
 from collections.abc import Iterator
 
+
+# Spawned uniform-mesh workers need neither the linear solver nor SciPy
+# when the optional spatial kernel handles their input.
+_nearby_xy = None
+if os.environ.get("FYPA_DISABLE_NATIVE") != "1":
+    try:
+        from ._native import nearby_xy as _nearby_xy
+    except ImportError:
+        pass
 
 log = logging.getLogger(__name__)
 
@@ -427,6 +436,10 @@ class Mesh:
         n_v = xys.shape[0]
         mask = np.zeros(n_v, dtype=bool)
         if tris.shape[0] > 0:
+            # Negative local indices wrap in NumPy and can later point into
+            # the previous mesh after the global vertex offset is added.
+            if tris.min() < 0:
+                raise IndexError("negative triangle vertex index")
             mask[tris.ravel()] = True
         mesh._in_triangle_mask = mask
 
@@ -487,6 +500,8 @@ class Mesh:
         n_v = len(points)
         mask = np.zeros(n_v, dtype=bool)
         if mesh._source_tris.shape[0] > 0:
+            if mesh._source_tris.min() < 0:
+                raise IndexError("negative triangle vertex index")
             mask[mesh._source_tris.ravel()] = True
         mesh._in_triangle_mask = mask
 
@@ -1027,7 +1042,9 @@ def repair_polygon_for_triangulation(
     """
     if poly is None or poly.is_empty:
         return shapely.geometry.Polygon()
-    if not poly.is_valid:
+    # Use the scalar GEOS ufunc. The Shapely 2.1.2 wrapper temporarily
+    # ignores every process warning, which races with geometry workers.
+    if not shapely.lib.is_valid(poly):
         try:
             repaired = poly.buffer(0)
         except Exception:
@@ -1042,7 +1059,7 @@ def repair_polygon_for_triangulation(
         simplified = None
     if (simplified is not None
             and not simplified.is_empty
-            and simplified.is_valid):
+            and shapely.lib.is_valid(simplified)):
         poly = simplified
     return poly
 
@@ -1097,10 +1114,29 @@ def _weld_shared_ring_vertices(
     n = vertices.shape[0]
     if n < 2:
         return vertices, segments
+    rep = _nearby_xy(vertices, None, tol) if _nearby_xy is not None else NotImplemented
+    if rep is NotImplemented:
+        rep = _boundary_representatives(vertices, tol)
+    if rep is None:
+        return vertices, segments
+    keep = rep == np.arange(n)
+    new_index = np.cumsum(keep) - 1
+    remap = new_index[rep].astype(np.int32)
+    segs = remap[segments]
+    segs = segs[segs[:, 0] != segs[:, 1]]
+    _, first = np.unique(np.sort(segs, axis=1), axis=0, return_index=True)
+    segs = np.ascontiguousarray(segs[np.sort(first)], dtype=np.int32)
+    return np.ascontiguousarray(vertices[keep]), segs
+
+
+def _boundary_representatives(vertices: np.ndarray, tol: float) -> np.ndarray | None:
+    import scipy.spatial
+
+    n = len(vertices)
     pairs = scipy.spatial.cKDTree(vertices).query_pairs(
         tol, output_type="ndarray")
     if pairs.shape[0] == 0:
-        return vertices, segments
+        return None
     parent = np.arange(n)
 
     def find(i: int) -> int:
@@ -1113,15 +1149,11 @@ def _weld_shared_ring_vertices(
         ra, rb = find(int(a)), find(int(b))
         if ra != rb:
             parent[max(ra, rb)] = min(ra, rb)
-    rep = np.array([find(i) for i in range(n)])
-    keep = rep == np.arange(n)
-    new_index = np.cumsum(keep) - 1
-    remap = new_index[rep].astype(np.int32)
-    segs = remap[segments]
-    segs = segs[segs[:, 0] != segs[:, 1]]
-    _, first = np.unique(np.sort(segs, axis=1), axis=0, return_index=True)
-    segs = np.ascontiguousarray(segs[np.sort(first)], dtype=np.int32)
-    return np.ascontiguousarray(vertices[keep]), segs
+    # Only the vertices participating in a weld can have a parent.
+    rep = parent.copy()
+    for i in np.flatnonzero(parent != np.arange(n)).tolist():
+        rep[i] = find(i)
+    return rep
 
 
 def _drop_seeds_on_vertices(
@@ -1142,12 +1174,21 @@ def _drop_seeds_on_vertices(
     if seeds.shape[0] == 0:
         return seeds
     tol = _MESH_VERTEX_SIMPLIFY_TOL_MM
+    if _nearby_xy is not None:
+        keep = _nearby_xy(ring_vertices, seeds, tol)
+        if keep is not NotImplemented:
+            return seeds[keep]
+    import scipy.spatial
+
     keep = np.ones(seeds.shape[0], dtype=bool)
     if ring_vertices.shape[0] > 0:
-        d, _ = scipy.spatial.cKDTree(ring_vertices).query(seeds)
+        # Only a near-coincidence matters. A generous bound around tol
+        # preserves ties exactly at tol (the query's bound is strict).
+        d, _ = scipy.spatial.cKDTree(ring_vertices).query(
+            seeds, distance_upper_bound=2.0 * tol)
         keep &= d > tol
-    for a, b in scipy.spatial.cKDTree(seeds).query_pairs(tol):
-        keep[max(a, b)] = False
+    pairs = scipy.spatial.cKDTree(seeds).query_pairs(tol, output_type="ndarray")
+    keep[pairs[:, 1]] = False  # query_pairs returns (i, j) with i < j
     return seeds[keep]
 
 
@@ -1192,6 +1233,17 @@ class Mesher:
         # up to this factor larger than the fine size near features.
         variable_size_maximum_factor: float = 1.0
         distance_map_quantization: float = 1.0
+        # Uniform sizing policy. A separate cap lets large planes coarsen
+        # without sacrificing as much resolution on smaller copper pieces.
+        width_refinement_factor: float = 5.0
+        small_polygon_maximum_size: float = 0.0
+
+        def polygon_size(self, poly: shapely.geometry.Polygon) -> float:
+            maximum = self.maximum_size
+            small = self.small_polygon_maximum_size
+            if small > 0 and poly.area < 1000 * small * small:
+                maximum = min(small, maximum) if maximum > 0 else small
+            return Mesher.polygon_adaptive_max_size(poly, maximum, self.width_refinement_factor)
 
         # Static relaxed configuration for disconnected copper triangulation
         RELAXED = None  # Will be initialized after class definition
@@ -1203,6 +1255,8 @@ class Mesher:
 
         def __post_init__(self):
             """Validate configuration parameters."""
+            if not self.width_refinement_factor > 0 or self.small_polygon_maximum_size < 0:
+                raise ValueError("Invalid width refinement factor or small polygon size")
             if not (0 <= self.minimum_angle <= 60):
                 raise ValueError(f"minimum_angle must be between 0 and 60 degrees, got {self.minimum_angle}")
 
@@ -1434,6 +1488,54 @@ Mesher.Config.RELAXED = Mesher.Config(
 # pickle tens of thousands of tiny Python objects back across.
 
 
+def _triangle_rings(poly: shapely.geometry.Polygon) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Closed GEOS rings to open CCW rings and cyclic segment indices.
+
+    Keep the exact vertex ordering: remove each closing duplicate *before*
+    reversing a clockwise ring. Triangle uses even the starting vertex.
+    """
+    rings = shapely.get_rings(poly)
+    raw = shapely.get_coordinates(rings)
+    lengths = shapely.get_num_coordinates(rings) - 1
+    if len(rings) > 1:
+        holes = shapely.get_coordinates(shapely.point_on_surface(shapely.polygons(rings[1:])))
+    else:
+        holes = np.empty((0, 2), dtype=np.float64)
+
+    # A normal ring needs no de-duplication. Only the exceptional rings
+    # with short edges require the greedy comparison to the *last kept*
+    # coordinate. A vectorised adjacent diff alone cannot reproduce it.
+    starts = np.cumsum(lengths + 1) - lengths - 1
+    delta = np.diff(raw, axis=0)
+    tol = _MESH_VERTEX_SIMPLIFY_TOL_MM
+    short = delta[:, 0] ** 2 + delta[:, 1] ** 2 <= tol * tol
+    short[starts[1:] - 1] = False  # gaps between unrelated closed rings
+    ccw = shapely.is_ccw(rings)
+    if short.any() or (lengths < 3).any():
+        chunks = []
+        for start, n, forward in zip(starts, lengths, ccw):
+            part = raw[start:start + n]
+            chunks.append(_dedupe_ring_coords(part if forward else part[::-1], tol))
+        vertices = np.concatenate(chunks)
+        lengths = np.asarray([len(c) for c in chunks if len(c)], dtype=np.intp)
+    elif len(rings) == 1:
+        vertices = raw[:-1] if ccw[0] else raw[-2::-1].copy()
+    else:
+        # Build a single gather index for every ring, skipping its closure.
+        ring = np.repeat(np.arange(len(rings)), lengths)
+        idx = np.arange(len(ring)) + ring
+        reverse = ~ccw[ring]
+        rev = ring[reverse]
+        idx[reverse] = 2 * starts[rev] + lengths[rev] - 1 - idx[reverse]
+        vertices = raw[idx]
+    ends = np.cumsum(lengths)
+    segments = np.empty((len(vertices), 2), dtype=np.int32)
+    segments[:, 0] = np.arange(len(vertices), dtype=np.int32)
+    segments[:, 1] = segments[:, 0] + 1
+    segments[ends - 1, 1] = ends - lengths
+    return vertices, segments, holes
+
+
 def _prepare_polygon_for_triangle_arrays(
     poly: shapely.geometry.Polygon,
     seed_xy: np.ndarray | None = None,
@@ -1490,48 +1592,7 @@ def _prepare_polygon_for_triangle_arrays(
             )
     else:
         poly = repaired  # type: ignore[assignment]
-    vertex_chunks: list[np.ndarray] = []
-    segment_chunks: list[np.ndarray] = []
-    holes_list: list[tuple[float, float]] = []
-    offset = 0
-
-    def insert_ring(ring: shapely.geometry.LinearRing) -> None:
-        nonlocal offset
-        # ring.coords[:-1] drops the closing duplicate vertex that Shapely
-        # appends to keep the ring closed.
-        coords = np.asarray(ring.coords[:-1], dtype=np.float64)
-        if coords.ndim == 1:
-            coords = coords.reshape(-1, 2)
-        if not ring.is_ccw:
-            coords = coords[::-1]
-        coords = _dedupe_ring_coords(coords, _MESH_VERTEX_SIMPLIFY_TOL_MM)
-        n = coords.shape[0]
-        if n < 3:
-            return
-        idx = np.arange(n, dtype=np.int32)
-        seg = np.empty((n, 2), dtype=np.int32)
-        seg[:, 0] = idx + offset
-        seg[:, 1] = ((idx + 1) % n) + offset
-        vertex_chunks.append(coords)
-        segment_chunks.append(seg)
-        offset += n
-
-    insert_ring(poly.exterior)
-    for hole_ring in poly.interiors:
-        insert_ring(hole_ring)
-        # representative_point() guarantees a point strictly inside the
-        # hole - that's what Triangle's "holes" array means.
-        hp = shapely.geometry.Polygon(hole_ring).representative_point()
-        holes_list.append((float(hp.x), float(hp.y)))
-
-    if vertex_chunks:
-        vertices = np.vstack(vertex_chunks)
-    else:
-        vertices = np.empty((0, 2), dtype=np.float64)
-    if segment_chunks:
-        segments = np.vstack(segment_chunks)
-    else:
-        segments = np.empty((0, 2), dtype=np.int32)
+    vertices, segments, holes = _triangle_rings(poly)
     # A hole touching the exterior (or another hole) at a point puts that
     # point in two rings; Triangle must see it as one vertex.
     vertices, segments = _weld_shared_ring_vertices(
@@ -1543,10 +1604,6 @@ def _prepare_polygon_for_triangle_arrays(
         seeds = _drop_seeds_on_vertices(seeds, vertices)
         if seeds.shape[0] > 0:
             vertices = np.vstack([vertices, seeds])
-    if holes_list:
-        holes = np.asarray(holes_list, dtype=np.float64)
-    else:
-        holes = np.empty((0, 2), dtype=np.float64)
     return vertices, segments, holes
 
 
@@ -1697,6 +1754,8 @@ def _triangulate_adaptive(
     # true feature distance anywhere in the triangle.
     vdist = _boundary_distance(poly.boundary, p1_v)
     if seed_xy is not None and len(seed_xy) > 0:
+        import scipy.spatial
+
         kd = scipy.spatial.cKDTree(
             np.ascontiguousarray(seed_xy, dtype=np.float64).reshape(-1, 2))
         vdist = np.minimum(vdist, kd.query(p1_v)[0])
@@ -1738,6 +1797,25 @@ def _triangulate_adaptive(
     if out_v is None or out_t is None:
         raise MeshingException("adaptive mesh refine returned no triangles")
     return out_v, out_t
+
+
+def warm_mesh_worker() -> None:
+    """Import this module and its native dependencies in a spawned worker."""
+
+
+def triangulate_batch(
+    jobs: list[tuple[int, bytes, np.ndarray | None, str]],
+    adaptive: tuple | None = None,
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Process a few small pieces per IPC call, retaining failure locations."""
+    outputs = []
+    for index, poly, seeds, switches in jobs:
+        try:
+            outputs.append(triangulate_worker(poly, seeds, switches, adaptive))
+        except MeshingException as exc:
+            exc.piece_index = index
+            raise
+    return outputs
 
 
 def triangulate_worker(

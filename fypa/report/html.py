@@ -85,6 +85,17 @@ def fmt_j(j: float | None) -> str:
     return "-" if j is None else f"{j:.3g} A/mm²"
 
 
+def layer_peak_note(rail: RailReport) -> str:
+    affected = [f"{layer.layer} {fmt_j(layer.checked_peak_j_a_per_mm2)}"
+                for layer in rail.layers if layer.checked_peak_j_a_per_mm2 is not None]
+    if not affected:
+        return ""
+    intro = rail.peak_j_note or (
+        "Roundoff can affect a layer even when the overall rail peak is stable. "
+        "This check sets current to zero on triangles with identical vertex voltages.")
+    return intro + " The layer check gives " + ", ".join(affected) + "."
+
+
 def chip(status: str, text: str | None = None) -> str:
     return (f'<span class="chip {_CHIP_CLASS.get(status, "na")}">'
             f'{esc(text or _CHIP_WORD.get(status, status))}</span>')
@@ -243,8 +254,9 @@ def _summary(r: Report) -> str:
     out = ['<h2 id="summary">1 · Executive summary</h2>']
     if r.solve_stale:
         out.append('<div class="banner warn"><div><div class="big">▲ Results '
-                   'are out of date</div><div>The design was edited after the '
-                   'last solve. Re-solve before relying on this report.</div>'
+                   'are out of date</div><div>Results may differ from the '
+                   'current project or settings. Re-solve before relying '
+                   'on this report.</div>'
                    '</div></div>')
     out.append(f'<div class="banner {cls}"><div><div class="big">{glyph} '
                f'{esc(head)}</div><div>{esc(why)}</div></div>'
@@ -614,6 +626,7 @@ def _sec_heatmaps(rail: RailReport, r: Report) -> str:
 def _sec_layers(rail: RailReport, r: Report) -> str:
     if not rail.layers:
         return '<div class="na-line">No solved copper on this rail.</div>'
+    note = layer_peak_note(rail)
     rows = "".join(
         f'<tr><td>{esc(lr.layer)}</td><td>{esc(", ".join(lr.nets))}</td>'
         f'<td>{esc(lr.copper)}</td>'
@@ -629,8 +642,9 @@ def _sec_layers(rail: RailReport, r: Report) -> str:
             '<th class="num">Loss</th><th class="num">Share</th></tr></thead>'
             f'<tbody>{rows}</tbody></table></div>'
             '<p class="note">V spread is the highest minus the lowest voltage '
-            'on the layer\'s rail copper. Peak |J| is the 99.9th percentile '
-            'of the mesh, so single-vertex pin singularities are ignored.</p>')
+            'on the layer\'s rail copper. Peak |J| uses the 99.9th percentile '
+            'of face values, or the maximum below 100 faces.</p>'
+            + (f'<p class="note"><strong>{esc(note)}</strong></p>' if note else ''))
 
 
 def _sec_vias(rail: RailReport, r: Report) -> str:
@@ -729,7 +743,7 @@ def _sec_thermal(rail: RailReport, r: Report) -> str:
         return f'<div class="na-line">{esc(rail.thermal_note)}</div>'
     return (f'<div class="kpis"><div class="kpi"><div class="l">Peak '
             f'temperature rise</div><div class="v">{rail.max_temp_rise_c:.3g} °C'
-            f'</div><div class="s">99.9th percentile</div></div></div>'
+            f'</div></div></div>'
             f'<p class="note">{esc(rail.thermal_note)}</p>')
 
 

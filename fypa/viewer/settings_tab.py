@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from fypa.viewer.display import _DISPLAY_PERCENTILE_HIGH, _VIA_CURRENT_WARN_A
+from fypa.solve_quality import QUALITY_NOTES
 from fypa.viewer.numeric import _numeric_validator, _parse_numeric_text
 from fypa.viewer.prefs import (
     _apply_performance_prefs,
@@ -304,8 +305,8 @@ class _SettingsTabMixin:
         )
 
     def _build_settings_tab(self) -> QWidget:
-        """Build the Settings tab - application preferences only: how FYPA
-        looks and behaves. Nothing here changes a solve result.
+        """Build the Settings tab. The launcher also has the initial quality
+        setting for imports, before design properties are available.
 
         The design's base properties (physics, via fill, stackup, mesh,
         capacitor loop knobs) live on the Properties tab - see
@@ -320,20 +321,24 @@ class _SettingsTabMixin:
         outer.setSpacing(12)
 
         intro = QLabel(
-            "Application preferences: how FYPA looks and behaves. They "
-            "persist across launches and, apart from Run and copper "
-            "sensitivity, never change a solve result."
-            + ("" if launcher else
-               " The design's base properties (physics, via fill, stackup, "
-               "mesh) are on the <b>Properties</b> tab; to try a change without "
-               "replacing the result, use the <b>What-If</b> button on the "
-               "heatmap.")
-        )
+            "Choose the solve quality for this session's imports. You can "
+            "change it later in <b>Properties</b>. Run and copper sensitivity "
+            "settings persist across launches and affect future solves."
+            if launcher else
+            "Run and copper sensitivity settings persist across launches "
+            "and affect future solves. Change "
+            '<a href="quality">solve quality</a>, physics and stackup in '
+            "<b>Properties</b>. To try changes without replacing the result, "
+            "use <b>What-If</b> on the heatmap.")
         intro.setWordWrap(True)
+        if not launcher:
+            intro.linkActivated.connect(self._show_solve_quality)
         intro.setStyleSheet(f"QLabel {{ color: {t['fg_label']}; }}")
         outer.addWidget(intro)
 
         # ----- Share settings (export / import a settings file) -----
+        if launcher:
+            outer.addWidget(self._build_quality_box())
         outer.addWidget(self._build_settings_file_box())
 
         # ----- Appearance group -----
@@ -1151,6 +1156,7 @@ class _SettingsTabMixin:
 
         # ----- Assembly variant (Altium) -----
         outer.addWidget(self._build_variant_picker())
+        outer.addWidget(self._build_quality_box())
 
         # ----- Physics group -----
         solve_box = self._make_settings_group(
@@ -1264,7 +1270,7 @@ class _SettingsTabMixin:
 
         # ----- Mesh group (accuracy, not physics) -----
         mesh_box = self._make_settings_group(
-            "Mesh (accuracy and speed - not physics)",
+            "Standard mesh settings and geometry precision",
             tuple(f for f in self._SETTINGS_FIELDS
                   if f[0] in self._MESH_FIELD_KEYS),
             source=self._solve_settings,
@@ -1303,6 +1309,7 @@ class _SettingsTabMixin:
         if _mesh_layout is not None:
             _mesh_layout.addRow(self._settings_adaptive_check)
             _mesh_layout.addRow(self._settings_micro_scale_check)
+        self._sync_solve_quality()
         advanced_layout.addWidget(mesh_box)
 
         # ----- Capacitor loop-inductance group -----
@@ -1854,6 +1861,9 @@ class _SettingsTabMixin:
         Display options have their own reset.)"""
         from fypa.altium.loader import SolveSettings as _SolveSettings
         defaults = _SolveSettings()
+        quality = getattr(self, "_solve_quality_combo", None)
+        if quality is not None:
+            quality.setCurrentIndex(quality.findData(defaults.quality))
         for key, *_ in self._SETTINGS_FIELDS:
             edit = getattr(self, f"settings_edit_{key}", None)
             if edit is not None:
@@ -1913,13 +1923,18 @@ class _SettingsTabMixin:
         field is dirty."""
         any_dirty = False
         mark = self._mark_field_dirty
+        quality = getattr(self, "_solve_quality_combo", None)
+        manual = quality is None or quality.currentData() == "standard"
+        if quality is not None:
+            any_dirty = quality.currentData() != self._solve_settings.quality
+            mark(quality, any_dirty)
 
         for key, *_ in self._SETTINGS_FIELDS:
             edit = getattr(self, f"settings_edit_{key}", None)
             if edit is None:
                 continue
             baseline = getattr(self._solve_settings, key, None)
-            if baseline is None:
+            if baseline is None or (not manual and key in self._MESH_FIELD_KEYS):
                 mark(edit, False)
                 continue
             try:
@@ -1932,7 +1947,7 @@ class _SettingsTabMixin:
 
         chk = getattr(self, "_settings_adaptive_check", None)
         if chk is not None:
-            dirty = bool(chk.isChecked()) != bool(
+            dirty = manual and bool(chk.isChecked()) != bool(
                 getattr(self._solve_settings, "adaptive_mesh", False))
             mark(chk, dirty)
             any_dirty = any_dirty or dirty
@@ -2027,6 +2042,93 @@ class _SettingsTabMixin:
             any_dirty = any_dirty or dirty
 
         return any_dirty
+
+    def _show_solve_quality(self) -> None:
+        self.tabs.setCurrentIndex(self._properties_tab_index)
+        self._solve_quality_combo.setFocus(Qt.ShortcutFocusReason)
+
+    def _mesh_form_values(self) -> dict:
+        """Use the selected mesh on both re-solves and new imports."""
+        quality = self._solve_quality_combo.currentData()
+        if getattr(self, "_settings_launcher_mode", False):
+            return {"quality": quality}
+        values = {"quality": quality, "adaptive_mesh": self._settings_adaptive_check.isChecked()}
+        for key, label, *_ in self._SETTINGS_FIELDS:
+            if key not in self._MESH_FIELD_KEYS:
+                continue
+            text = getattr(self, f"settings_edit_{key}").text().strip()
+            try:
+                values[key] = self._parse_settings_value(text)
+            except ValueError:
+                if quality == "standard":
+                    raise ValueError(f"{label!r}: not a number ({text!r})")
+                # An unfinished Standard edit must not block a fixed preset.
+                values[key] = getattr(self._solve_settings, key)
+        return values
+
+    def _gerber_initial_settings(self, metadata):
+        """Use the new Gerber board's own physics with the selected mesh."""
+        from dataclasses import replace
+        from fypa.altium.loader import SolveSettings
+
+        return replace(SolveSettings.from_metadata(metadata), **self._mesh_form_values())
+
+    def _build_quality_box(self) -> QGroupBox:
+        box = QGroupBox("Solve quality")
+        layout = QVBoxLayout(box)
+        combo = self._solve_quality_combo = QComboBox()
+        combo.setAccessibleName("Solve quality")
+        for key in QUALITY_NOTES:
+            combo.addItem("Draft (approximate)" if key == "draft" else key.title(), key)
+        combo.setCurrentIndex(combo.findData(self._solve_settings.quality))
+        self._fit_combo_width(combo)
+        layout.addWidget(combo, 0, Qt.AlignLeft)
+        self._solve_quality_note = QLabel()
+        self._solve_quality_note.setWordWrap(True)
+        layout.addWidget(self._solve_quality_note)
+        self._solve_quality_note.setText(QUALITY_NOTES[combo.currentData()])
+        combo.currentIndexChanged.connect(self._sync_solve_quality)
+        if not getattr(self, "_settings_launcher_mode", False):
+            combo.currentIndexChanged.connect(self._on_settings_field_changed)
+        return box
+
+    def _sync_solve_quality(self) -> None:
+        quality = self._solve_quality_combo.currentData()
+        self._solve_quality_note.setText(QUALITY_NOTES[quality])
+        if getattr(self, "_settings_launcher_mode", False):
+            self._solve_settings.quality = quality
+            return
+        manual = quality == "standard"
+        for key in self._MESH_FIELD_KEYS:
+            edit = getattr(self, f"settings_edit_{key}", None)
+            if edit is not None:
+                edit.setEnabled(manual)
+        self._settings_adaptive_check.setEnabled(manual)
+
+    def _restore_mesh_controls(self) -> None:
+        """Reopening a saved solution may replace another board in place."""
+        from PySide6.QtCore import QSignalBlocker
+
+        settings = self._solve_settings
+        combo = self._solve_quality_combo
+        with QSignalBlocker(combo):
+            combo.setCurrentIndex(combo.findData(settings.quality))
+        for key in self._MESH_FIELD_KEYS:
+            edit = getattr(self, f"settings_edit_{key}")
+            with QSignalBlocker(edit):
+                edit.setText(self._fmt_settings_value(getattr(settings, key)))
+        with QSignalBlocker(self._settings_adaptive_check):
+            self._settings_adaptive_check.setChecked(settings.adaptive_mesh)
+        for key in ("micro_scale", "electrothermal", "thermal_spreading"):
+            box = getattr(self, f"_settings_{key}_check")
+            with QSignalBlocker(box):
+                box.setChecked(bool(getattr(settings, key)))
+        edit = self.settings_edit_heat_transfer_w_per_m2k
+        with QSignalBlocker(edit):
+            edit.setText(self._fmt_settings_value(settings.heat_transfer_w_per_m2k))
+        self._apply_electrothermal_enabled()
+        self._sync_solve_quality()
+        self._update_settings_field_styles()
 
     def _on_electrothermal_toggled(self, _checked: bool) -> None:
         """Grey the heat-transfer field when the coupled solve is off - it

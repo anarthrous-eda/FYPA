@@ -375,6 +375,7 @@ class LauncherWindow(_SettingsTabMixin, TitledWindow):
         stub_solution, metadata, loaded, pf = res
         new_win = self._open_viewer_and_close(
             stub_solution, metadata,
+            initial_settings=self._gerber_initial_settings(metadata),
             loaded_project=loaded, project=pf,
         )
         if new_win is not None:

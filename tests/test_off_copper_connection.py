@@ -54,11 +54,11 @@ def _driven_rail_gnd():
     return rail, gnd, st, [vsrc, isink]
 
 
-def _solver_warnings(prob: P.Problem) -> list[str]:
+def _solver_warnings(prob: P.Problem, config=None) -> list[str]:
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         # Must not raise - that is the crash this fix prevents.
-        S.solve(prob)
+        S.solve(prob, mesher_config=config)
     return [str(w.message) for w in caught
             if issubclass(w.category, S.SolverWarning)]
 
@@ -110,3 +110,18 @@ def test_on_copper_solve_emits_no_off_copper_warning():
     msgs = _solver_warnings(prob)
     assert not any("no meshed copper" in m for m in msgs), msgs
     assert not any("from the nearest copper vertex" in m for m in msgs), msgs
+
+
+def test_draft_preserves_standard_off_copper_warning():
+    from fypa.altium.loader import SolveSettings
+
+    rail, gnd, st, nets = _driven_rail_gnd()
+    sf = P.NodeID()
+    misplaced = P.Network(
+        connections=[P.Connection(layer=rail, point=Point(15.0, 7.5), node_id=sf)],
+        elements=[P.CurrentSource(f=sf, t=st, current=0.2)],
+    )
+    prob = P.Problem(layers=[rail, gnd], networks=[*nets, misplaced], project_name="warning")
+    for quality in ("standard", "draft", "accurate"):
+        msgs = _solver_warnings(prob, SolveSettings(quality=quality).mesher_config())
+        assert any("from the nearest copper vertex" in m for m in msgs), (quality, msgs)

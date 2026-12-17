@@ -287,6 +287,11 @@ def _format_properties_html(solution, metadata: dict | None,
         parts.append("<h2>FEM &amp; solver</h2>")
         parts.append("<table>")
         if mesher:
+            from fypa.solve_quality import QUALITY_NOTES, quality_note
+            quality = mesher.get("quality", "standard")
+            if quality in QUALITY_NOTES:
+                parts.append(f"<tr><th>Solve quality</th><td><b>{quality.title()}</b> "
+                             f"{_esc(quality_note(quality, mesher))}</td></tr>")
             parts.append(f"<tr><th>Mesher min angle</th><td class='num'>{mesher.get('minimum_angle_deg', 0):.1f}°</td></tr>"
                          f"<tr><th>Mesher max size</th><td class='num'>{mesher.get('maximum_size_mm', 0):.3f} mm</td></tr>")
         if fem:
@@ -294,6 +299,12 @@ def _format_properties_html(solution, metadata: dict | None,
                          f"<tr><th>Networks (total)</th><td class='num'>{fem.get('padne_network_count', 0)}</td></tr>"
                          f"<tr><th>Via coupling networks</th><td class='num'>{fem.get('via_coupling_network_count', 0)}</td></tr>")
         if solver:
+            from fypa.solve_quality import cuda_note
+            info = getattr(solution, "solver_info", None) or {}
+            if isinstance(info, dict) and info.get("method"):
+                parts.append(f"<tr><th>Linear solver</th><td>{_esc(info['method'])}</td></tr>")
+                if note := cuda_note(info):
+                    parts.append(f"<tr><th>CUDA</th><td>{_esc(note)}</td></tr>")
             res = solver.get("residual_norm", 0.0)
             gnd = solver.get("ground_node_current_A", 0.0)
             res_flag = " class='err'" if res > 1.0 else (" class='warn'" if res > 1e-3 else "")

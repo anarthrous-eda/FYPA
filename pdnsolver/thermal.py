@@ -38,6 +38,7 @@ import logging
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 
 import numpy as np
 import scipy.sparse
@@ -173,10 +174,27 @@ class ThermalBoard:
     ) -> np.ndarray:
         """Temperature rise of each triangle (its cell's) for the given
         triangle and point heat sources. Layers are *thermal* layers."""
+        return self.prepare_triangles(tri_layer, tri_cx, tri_cy)(
+            tri_power_w, point_layer, point_x, point_y, point_power_w)
+
+    def prepare_triangles(
+        self, layer: np.ndarray, x: np.ndarray, y: np.ndarray,
+    ) -> Callable[..., np.ndarray]:
+        """Locate the fixed centroids once. Point heat sources can still move."""
+        u_tri = self.unknown_at(layer, x, y)
+        missing = np.any(u_tri < 0)
+        return partial(self._rise_for_cells, u_tri, u_tri >= 0 if missing else None)
+
+    def _rise_for_cells(
+        self, u_tri: np.ndarray, ok: np.ndarray | None, tri_power_w: np.ndarray,
+        point_layer: np.ndarray | None = None, point_x: np.ndarray | None = None,
+        point_y: np.ndarray | None = None, point_power_w: np.ndarray | None = None,
+    ) -> np.ndarray:
         heat = np.zeros(self.n_unknowns, dtype=np.float64)
-        u_tri = self.unknown_at(tri_layer, tri_cx, tri_cy)
-        ok = u_tri >= 0
-        np.add.at(heat, u_tri[ok], np.asarray(tri_power_w)[ok])
+        if ok is None:
+            np.add.at(heat, u_tri, tri_power_w)
+        else:
+            np.add.at(heat, u_tri[ok], np.asarray(tri_power_w)[ok])
         if point_power_w is not None and len(point_power_w):
             if point_layer is None or point_x is None or point_y is None:
                 raise ValueError("point_power_w needs point_layer, point_x and point_y")
@@ -184,6 +202,8 @@ class ThermalBoard:
             okp = u_pt >= 0
             np.add.at(heat, u_pt[okp], np.asarray(point_power_w)[okp])
         t = self.solve(heat)
+        if ok is None:
+            return np.asarray(t[u_tri], dtype=np.float64)
         rise = np.zeros(u_tri.shape, dtype=np.float64)
         rise[ok] = t[u_tri[ok]]
         return rise
@@ -203,46 +223,61 @@ def _coverage(copper, x0, y0, dx, nx, ny) -> np.ndarray:
     draw = ImageDraw.Draw(img)
     scale = ss / dx
 
-    def _px(coords):
-        c = np.asarray(coords, dtype=np.float64)
-        return [(float(px), float(py)) for px, py in
-                zip((c[:, 0] - x0) * scale, (c[:, 1] - y0) * scale)]
-
     if copper is None or getattr(copper, "is_empty", True):
         return np.zeros((ny, nx), dtype=np.float64)
-    # Flatten fully: the loader hands over a GeometryCollection of
-    # per-net MultiPolygons, and get_parts unwraps one level only.
-    polys = []
-    stack = [copper]
-    while stack:
-        g = stack.pop()
-        if g.geom_type == "Polygon":
-            polys.append(g)
-        elif hasattr(g, "geoms"):
-            stack.extend(g.geoms)
-    for poly in polys:
-        if poly.is_empty or poly.geom_type != "Polygon":
-            continue
-        ext = _px(poly.exterior.coords)
-        if len(ext) < 3:
-            continue
-        if not poly.interiors:
-            draw.polygon(ext, fill=255)
-            continue
-        xs = [p[0] for p in ext]
-        ys = [p[1] for p in ext]
-        bx0, by0 = max(int(math.floor(min(xs))), 0), max(int(math.floor(min(ys))), 0)
-        bx1, by1 = min(int(math.ceil(max(xs))) + 1, w), min(int(math.ceil(max(ys))) + 1, h)
-        if bx1 <= bx0 or by1 <= by0:
-            continue
-        mask = Image.new("L", (bx1 - bx0, by1 - by0), 0)
-        md = ImageDraw.Draw(mask)
-        md.polygon([(px - bx0, py - by0) for px, py in ext], fill=255)
-        for ring in poly.interiors:
-            hole = _px(ring.coords)
-            if len(hole) >= 3:
-                md.polygon([(px - bx0, py - by0) for px, py in hole], fill=0)
-        img.paste(255, (bx0, by0, bx1, by1), mask)
+
+    # A GeometryCollection can itself contain collections and MultiPolygons.
+    # Drawing opaque masks into the same image is order independent.
+    import shapely
+
+    origin = np.array([x0, y0])
+    parts = np.asarray([copper], dtype=object)
+    while len(parts):
+        kind = shapely.get_type_id(parts)
+        polys = parts[(kind == shapely.GeometryType.POLYGON) & ~shapely.is_empty(parts)]
+        # Extract full rings in bounded groups. Keeping the transform in
+        # float64 preserves subpixel coordinates up to Pillow's own rounding.
+        for start in range(0, len(polys), 512):
+            batch = polys[start:start + 512]
+            rings = shapely.get_rings(batch)
+            points = shapely.get_coordinates(rings)
+            points -= origin
+            points *= scale
+            lengths = shapely.get_num_coordinates(rings)
+            ends = np.cumsum(lengths, dtype=np.int64).ravel().tolist()
+            holes: list[int] = shapely.get_num_interior_rings(batch).tolist()
+            ring_index = offset = 0
+            for count in holes:
+                first, outer_end = offset, ends[ring_index]
+                first_hole = ring_index + 1
+                ring_index = first_hole + count
+                offset = ends[ring_index - 1]
+                if outer_end - first < 3:
+                    continue
+                exterior = points[first:outer_end]
+                if not count:
+                    draw.polygon(exterior.ravel().tolist(), fill=255)
+                    continue
+                # Crop each perforated polygon as before. Translating the
+                # floats before rasterisation matters near a pixel edge.
+                lo_x, lo_y = exterior.min(axis=0)
+                hi_x, hi_y = exterior.max(axis=0)
+                bx0 = max(math.floor(lo_x), 0)
+                by0 = max(math.floor(lo_y), 0)
+                bx1 = min(math.ceil(hi_x) + 1, w)
+                by1 = min(math.ceil(hi_y) + 1, h)
+                if bx1 <= bx0 or by1 <= by0:
+                    continue
+                mask = Image.new("L", (bx1 - bx0, by1 - by0), 0)
+                md = ImageDraw.Draw(mask)
+                points[first:offset] -= (bx0, by0)
+                md.polygon(exterior.ravel().tolist(), fill=255)
+                for k in range(first_hole, ring_index):
+                    if ends[k] - ends[k - 1] >= 3:
+                        md.polygon(points[ends[k - 1]:ends[k]].ravel().tolist(), fill=0)
+                img.paste(255, (bx0, by0, bx1, by1), mask)
+        parts = shapely.get_parts(parts[(kind == shapely.GeometryType.MULTIPOLYGON)
+                                        | (kind == shapely.GeometryType.GEOMETRYCOLLECTION)])
     a = np.asarray(img, dtype=np.float64).reshape(ny, ss, nx, ss)
     return a.mean(axis=(1, 3)) / 255.0
 
@@ -326,17 +361,24 @@ def build_thermal_board(
 
     # Laminate between neighbouring layers, plus barrels.
     barrel_g = np.zeros((max(n_l - 1, 0), ny, nx), dtype=np.float64)
-    for v in vias:
-        if v.copper_area_mm2 <= 0.0:
-            continue
-        r, c = (int(np.clip((v.y_mm - miny) / dx, 0, ny - 1)),
-                int(np.clip((v.x_mm - minx) / dx, 0, nx - 1)))
-        for li in range(max(v.top, 0), min(v.bottom, n_l - 1)):
+    if vias:
+        # Along a layer pair, each via's vertical path has the same length.
+        # Keep via order in add.at so even coincident barrels sum identically.
+        via_xy = np.array([(v.x_mm, v.y_mm) for v in vias], dtype=np.float64)
+        walls = np.fromiter((v.copper_area_mm2 for v in vias), dtype=np.float64)
+        if not (np.all(np.isfinite(via_xy)) and np.all(np.isfinite(walls))):
+            raise ValueError("thermal via coordinates and copper areas must be finite")
+        c, r = np.clip((via_xy - (minx, miny)) / dx,
+                       0, (nx - 1, ny - 1)).astype(np.intp).T
+        first = np.fromiter((v.top for v in vias), dtype=np.intp)
+        last = np.fromiter((v.bottom for v in vias), dtype=np.intp)
+    for li in range(n_l - 1):
+        if vias:
+            on = (first <= li) & (last > li) & (walls > 0.0)
             dz = (layers[li].dielectric_below_mm
                   + 0.5 * (layers[li].copper_thickness_mm
                            + layers[li + 1].copper_thickness_mm))
-            barrel_g[li, r, c] += k_cu * v.copper_area_mm2 / max(dz, 1e-6)
-    for li in range(n_l - 1):
+            np.add.at(barrel_g[li], (r[on], c[on]), k_cu * walls[on] / max(dz, 1e-6))
         t = max(layers[li].dielectric_below_mm, 1e-6)
         g = k_z * area / t + barrel_g[li]
         a, b = unknown_of[li][inside], unknown_of[li + 1][inside]
@@ -399,11 +441,21 @@ def _factorize_spd(A) -> tuple[Callable[[np.ndarray], np.ndarray],
             upper = scipy.sparse.triu(A, format="csr")
             upper.sort_indices()
             ps = pypardiso.PyPardisoSolver(mtype=2)
-            ps.factorize(upper)
+            # Each board owns a distinct PARDISO instance. Phase 0 keeps
+            # symbolic storage for reuse. This instance needs phase -1.
+            release = partial(ps.free_memory, everything=True)
+            try:
+                ps.factorize(upper)
+            except BaseException:
+                try:
+                    release()
+                except Exception:
+                    log.debug("Could not release failed thermal factor", exc_info=True)
+                raise
 
             def _solve(b):
                 return ps.solve(upper, b)
-            return _solve, ps.free_memory, "pardiso"
+            return _solve, release, "pardiso"
         except Exception as exc:    # pragma: no cover - MKL specific
             log.warning("Thermal board: PARDISO failed (%s); using SuperLU.",
                         exc)

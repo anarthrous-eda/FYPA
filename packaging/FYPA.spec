@@ -12,6 +12,8 @@
 # current working directory is.
 
 import os
+from importlib.machinery import EXTENSION_SUFFIXES
+from importlib.metadata import PackageNotFoundError, files
 
 from PyInstaller.utils.hooks import collect_submodules
 
@@ -22,15 +24,83 @@ _REPO_ROOT = os.path.abspath(os.path.join(SPECPATH, os.pardir))
 # Static analysis misses these, so pull the whole package in explicitly.
 _altium_monkey_submodules = collect_submodules('altium_monkey')
 
+# The import worker enables extra indexes only for matching reader
+# sources. Keep the reviewed files next to the packed bytecode so the
+# same hashes as in development can be checked.
+_reader_sources = {
+    'altium_monkey.' + name: 'pyz+py'
+    for name in (
+        'altium_design', '_compiler_source', 'altium_design_compiler',
+        'altium_compiled_design_support', 'altium_netlist_wire_connectivity',
+        'altium_netlist_single_sheet', 'altium_netlist_model', 'altium_schdoc',
+        '_harness_definitions', 'altium_record_sch__signal_harness',
+        'altium_record_sch__bus', 'altium_record_sch__wire', 'altium_record_types',
+        'altium_schlib_container', 'altium_utilities',
+    )
+}
+try:
+    _reader_files = files('altium-monkey') or []
+except PackageNotFoundError:
+    _reader_files = []
+_reader_notices = [
+    (str(item.locate()), 'licenses/altium-monkey/' + '/'.join(item.parts[2:-1]))
+    for item in _reader_files
+    if len(item.parts) >= 3 and item.parts[1] == 'licenses'
+]
+
+# Only request extensions that match this interpreter.
+_native_kernel = [
+    f"{package}.{name}" for package, name in
+    (('pdnsolver', '_native'), ('fypa', '_clipper_native'))
+    if any(os.path.isfile(os.path.join(_REPO_ROOT, package, name + suffix))
+           for suffix in EXTENSION_SUFFIXES)
+]
+
+
+def _pardiso_runtime():
+    """Collect the installed wheels' CPU dispatch libraries and notices.
+
+    pypardiso uses ctypes, then mkl_rt loads a CPU-specific kernel at run
+    time. Static DLL scanning alone leaves a frozen solve on SuperLU.
+    """
+    if os.name != 'nt' or os.environ.get('FYPA_BUNDLE_MKL') == '0':
+        return [], []
+    libraries, notices = [], []
+    for package in ('mkl', 'onemkl-license', 'intel-openmp'):
+        try:
+            entries = files(package)
+        except PackageNotFoundError:
+            entries = None
+        if not entries:
+            print(f"Skipping MKL bundle because the {package} wheel is missing.")
+            return [], []
+        for item in entries:
+            name = item.name.lower()
+            if name.endswith('.dll') and (
+                name in ('libiomp5md.dll', 'libimalloc.dll')
+                or name.startswith(('mkl_rt.', 'mkl_core.', 'mkl_intel_thread.',
+                                    'mkl_sequential.', 'mkl_vml_', 'mkl_avx',
+                                    'mkl_mc', 'mkl_def.'))
+            ):
+                libraries.append((str(item.locate()), '.'))
+            elif name == 'license.txt' or name.startswith('third-party-programs'):
+                notices.append((str(item.locate()), 'licenses/' + package))
+    return libraries, notices
+
+
+_solver_bins, _solver_notices = _pardiso_runtime()
+
 a = Analysis(
     [os.path.join(_REPO_ROOT, 'FYPA.py')],
     pathex=[],
-    binaries=[],
-    datas=[
+    binaries=_solver_bins,
+    module_collection_mode=_reader_sources,
+    datas=_reader_notices + _solver_notices + [
+        (os.path.join(SPECPATH, 'Clipper2-LICENSE.txt'), 'licenses/clipper2'),
         # Icon files used by the app window / taskbar
         (os.path.join(_REPO_ROOT, 'assets'), 'assets'),
     ],
-    hiddenimports=[
+    hiddenimports=_native_kernel + [
         # PyOpenGL resolves its platform backend and array handlers at runtime
         # via string-based imports - static analysis cannot see them.
         'OpenGL.platform.win32',
@@ -47,7 +117,7 @@ a = Analysis(
         # Clipper2 fuse backend (compiled pybind11 ext) is imported behind a
         # try/except in fypa/_clipper_fuse.py, which PyInstaller's analysis can
         # skip - name it explicitly so the default fuse backend ships.
-        'pyclipr',
+        'pyclipr', 'pyclipr.version',
         # Datasheet text for the Topology tab's Auto setup - imported behind a
         # try/except in fypa/autosetup/datasheets.py, like pyclipr above.
         'pypdf',

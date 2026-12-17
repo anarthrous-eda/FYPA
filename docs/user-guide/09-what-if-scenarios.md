@@ -46,6 +46,12 @@ mesh settings as the base, so the comparison reflects only your change.
 Load currents, source voltages and copper shapes can't be changed in a
 What-If. Vias can be added - see 9.3.
 
+A thickness-only change can reuse the board outlines. FYPA recalculates
+the sheet conductance from the edited stackup and runs the electrical
+solve again. Vias that punch new holes require new geometry. A Draft
+base produces an approximate comparison. Solve the base in Accurate and
+rerun the scenario before relying on a marginal result.
+
 **Save** keeps it; **Save and Run** also solves it straight away. A What-If
 can be saved with nothing changed, to add vias to it afterwards (9.3), but
 it can't be run until it changes something. Pressing **Punch vias** with no

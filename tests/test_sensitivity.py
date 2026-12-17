@@ -223,14 +223,14 @@ def test_held_factor_solves_the_transpose():
         held.free()
 
 
-def test_adjoint_batches_share_one_factorisation(monkeypatch, caplog):
-    """On an unsymmetric board with more targets than one batch, Lᵀ is
-    factorised once for every batch - not once per batch - and the adjoints
-    match the per-batch factorisation exactly."""
-    pytest.importorskip("pypardiso")
+@pytest.mark.parametrize("batch", [1, 16])
+def test_adjoint_batches_share_one_factorisation(batch, monkeypatch, caplog):
+    """One forward LU solves every transposed batch, even a single batch."""
+    pypardiso = pytest.importorskip("pypardiso")
     if not S._HAVE_PARDISO:
         pytest.skip("PARDISO not available")
-    monkeypatch.setattr(S, "_ADJOINT_BATCH", 1)  # 2 targets -> 2 batches
+    monkeypatch.setattr(S, "_ADJOINT_BATCH", batch)
+    S.free_pardiso_cache()
 
     def _no_held(*a, **k):
         raise RuntimeError("held factorisation disabled for the reference")
@@ -238,25 +238,25 @@ def test_adjoint_batches_share_one_factorisation(monkeypatch, caplog):
         m.setattr(S, "_HeldUnsymFactor", _no_held)
         ref, prob, _ = _solve(regulator=True)
 
-    builds, per_call = [], []
-    real_held, real_unsym = S._HeldUnsymFactor, S._pardiso_solve_unsym
+    S.free_pardiso_cache()
+    phases = []
+    call = pypardiso.PyPardisoSolver._call_pardiso
 
-    class _Counted(real_held):
-        def __init__(self, A):
-            builds.append(A.shape)
-            super().__init__(A)
-    monkeypatch.setattr(S, "_HeldUnsymFactor", _Counted)
-    monkeypatch.setattr(S, "_pardiso_solve_unsym",
-                        lambda L, r: per_call.append(1) or real_unsym(L, r))
+    def count(self, A, b):
+        phases.append((self.phase, self.get_iparm(12)))
+        return call(self, A, b)
+
+    monkeypatch.setattr(pypardiso.PyPardisoSolver, "_call_pardiso", count)
     caplog.set_level("INFO", logger="pdnsolver.solver")
     sol, _, _ = _solve(regulator=True)
+    S.free_pardiso_cache()  # A bounded LU may stay resident for RHS edits.
 
-    assert len(builds) == 1
+    n_batches = 2 if batch == 1 else 1
+    assert phases == [(13, 0)] + [(33, 2)] * n_batches + [(-1, 0)]
     progress = [r.getMessage() for r in caplog.records
                 if r.getMessage().startswith("Copper sensitivity: batch")]
     assert [m.split(" done")[0] for m in progress] == [
-        "Copper sensitivity: batch 1/2", "Copper sensitivity: batch 2/2"]
-    assert len(per_call) == 1  # the forward solve only
+        f"Copper sensitivity: batch {i + 1}/{n_batches}" for i in range(n_batches)]
     for key in ("U1", "U2"):
         assert _objective(sol, key) == _objective(ref, key)
         assert (_layer_value_sum(sol, prob, "gnd", key)

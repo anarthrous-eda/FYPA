@@ -1,10 +1,9 @@
 """Background triangulation of a board's copper for the all-copper view.
 
-Filling a large board's copper means triangulating every polygon - minutes of
-single-threaded work on a 16-layer design. :class:`CopperTriangulator` does it
-in worker processes after the viewer opens, so the window stays responsive and
-a layer that has been prepared shows the moment its eye is clicked. A layer
-the user asks for early jumps the queue.
+Filling a large board's copper can mean triangulating hundreds of thousands
+of polygons. :class:`CopperTriangulator` does this in worker processes after
+the viewer opens. A prepared layer appears as soon as its eye is clicked.
+A layer the user asks for early jumps the queue.
 """
 from __future__ import annotations
 
@@ -40,24 +39,8 @@ def default_workers() -> int:
     return max(1, min(8, (os.cpu_count() or 4) - 2))
 
 
-def _worker_init() -> None:
-    """Run the workers below normal priority: this is housekeeping, and it
-    must not make the viewer or a solve feel slower."""
-    try:
-        if os.name == "nt":
-            import ctypes
-            k32 = ctypes.windll.kernel32
-            k32.GetCurrentProcess.restype = ctypes.c_void_p
-            k32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
-            k32.SetPriorityClass(k32.GetCurrentProcess(), 0x00004000)
-        else:
-            os.nice(5)
-    except Exception:
-        pass
-
-
 def _chunks(polys: list[dict]) -> deque:
-    out: deque = deque()
+    runs = []
     cur: list[dict] = []
     weight = 0
     for poly in polys:
@@ -67,13 +50,106 @@ def _chunks(polys: list[dict]) -> deque:
             w += len(hole)
         if cur and (len(cur) >= _CHUNK_MAX_POLYGONS
                     or weight + w > _CHUNK_MAX_COORDS):
-            out.append(cur)
+            runs.append((weight, cur))
             cur, weight = [], 0
         cur.append(poly)
         weight += w
     if cur:
-        out.append(cur)
-    return out
+        runs.append((weight, cur))
+    # Start the largest pours early. Results land on their original
+    # polygon dictionaries, independent of the workers' finish order.
+    runs.sort(key=lambda pair: pair[0], reverse=True)
+    return deque(chunk for _, chunk in runs)
+
+
+def _chunk_task(kind, chunk):
+    """Prepare a worker call. Avoid pickling thousands of individual holes."""
+    rings = [(p.get("exterior"), p.get("holes") or []) for p in chunk]
+    if kind == _ct.SOLID and len(rings) == 1:
+        ext, holes = rings[0]
+        if (isinstance(holes, list | tuple) and len(holes) >= 512
+                and all(type(h) is np.ndarray and h.dtype == np.float32
+                        and h.ndim == 2 and h.shape[1] == 2 for h in holes)):
+            return _ct.build_pour, (ext, np.concatenate(holes),
+                                    np.cumsum([0, *map(len, holes)]))
+    return _ct.build_chunk, (kind, rings)
+
+
+class _FillCache:
+    """Reuse exact, small contours across layers during one preparation.
+
+    The value is immutable, and separate ndarray headers let one polygon
+    change its view without affecting a different one. Limit the payload
+    plus a conservative allowance for Python objects and dictionary slots.
+    """
+    _LIMIT = 32 << 20
+
+    def __init__(self):
+        self.cache = {}
+        self.size = 0
+
+    @staticmethod
+    def key(poly):
+        # Native float32 (N, 2) only. Byte length fixes the vertex count,
+        # and the tuple keeps every hole boundary and the original order.
+        ext, holes = poly.get("exterior"), poly.get("holes")
+        if (type(ext) is not np.ndarray or ext.dtype != np.float32
+                or ext.ndim != 2 or ext.shape[1] != 2 or not 4 <= len(ext) <= 128):
+            return None
+        if holes is None:
+            return ext.tobytes()
+        if not isinstance(holes, (list, tuple)) or len(holes) > 2:
+            return None
+        if not holes:
+            return ext.tobytes()
+        if any(type(r) is not np.ndarray or r.dtype != np.float32 or r.ndim != 2
+               or r.shape[1] != 2 or not 4 <= len(r) <= 128 for r in holes):
+            return None
+        return tuple(r.tobytes() for r in (ext, *holes))
+
+    def missing(self, chunk):
+        """Fill exact hits and return the other polygons and their keys."""
+        send, keys = [], []
+        cache_key = _ct.CACHE_KEY[_ct.SOLID]
+        for poly in chunk:
+            if poly.get(cache_key) is not None:
+                continue
+            key = self.key(poly)
+            data = self.cache.get(key)
+            if data is None:
+                send.append(poly)
+                keys.append(key)
+            else:
+                poly[cache_key] = np.ndarray((len(data) // 8, 2), np.float32, buffer=data)
+        return send, keys
+
+    def store(self, kind, chunk, keys, result) -> None:
+        """Publish one finished chunk in order, remembering only solid fills."""
+        xy, counts = result
+        # Validate before writing to any polygon.
+        if (xy.dtype != np.float32 or xy.shape[1:] != (2,)
+                or counts.dtype != np.int64 or counts.shape != (len(chunk),)
+                or (counts < 0).any() or (counts > len(xy)).any()
+                or (counts % 3).any() or counts.sum() != len(xy)
+                or not np.isfinite(xy).all()):
+            raise ValueError("Invalid copper triangle buffer")
+        cache_key = _ct.CACHE_KEY[kind]
+        start = 0
+        for i, end in enumerate(np.cumsum(counts).tolist()):
+            poly = chunk[i]
+            if poly.get(cache_key) is None:
+                poly[cache_key] = xy[start:end]
+                if keys is not None:
+                    self._remember(keys[i], poly[cache_key])
+            start = end
+
+    def _remember(self, key, xy):
+        if key is None or not xy.size or key in self.cache:
+            return
+        cost = (len(key) if isinstance(key, bytes) else sum(map(len, key))) + xy.nbytes + 512
+        if self.size + cost <= self._LIMIT:
+            self.cache[key] = xy.tobytes()
+            self.size += cost
 
 
 class _Job:
@@ -113,6 +189,7 @@ class CopperTriangulator(QObject):
         self._order: list[tuple[int, str]] = []
         self._pool: concurrent.futures.ProcessPoolExecutor | None = None
         self._inflight = 0
+        self._fills = _FillCache()
         self.active = True
         self._chunk_done.connect(self._on_chunk_done, Qt.QueuedConnection)
 
@@ -185,25 +262,32 @@ class CopperTriangulator(QObject):
                 return
             job = self._jobs[key]
             chunk = job.chunks.popleft()
-            if job.sink is not None:
-                fn, args = chunk
-            else:
-                fn = _ct.build_chunk
-                args = (key[1], [(p.get("exterior"), p.get("holes") or [])
-                                 for p in chunk])
+            keys = None
             try:
+                if job.sink is not None:
+                    fn, args = chunk
+                else:
+                    if key[1] == _ct.SOLID:
+                        chunk, keys = self._fills.missing(chunk)
+                        if not chunk:
+                            # Even a full cache hit must finish on the next
+                            # event loop turn to avoid reentering the viewer.
+                            self._inflight += 1
+                            self._chunk_done.emit(key, None, None)
+                            continue
+                    fn, args = _chunk_task(key[1], chunk)
                 if self._pool is None:
                     self._pool = concurrent.futures.ProcessPoolExecutor(
                         max_workers=self._max_workers,
                         mp_context=multiprocessing.get_context("spawn"),
-                        initializer=_worker_init)
+                        initializer=_ct._worker_init)
                 fut = self._pool.submit(fn, *args)
             except Exception as e:  # noqa: BLE001 - any pool failure
                 self._fail(e)
                 return
             self._inflight += 1
             fut.add_done_callback(
-                lambda f, k=key, c=chunk: self._emit_done(k, c, f))
+                lambda f, k=key, c=(chunk, keys): self._emit_done(k, c, f))
 
     def _emit_done(self, key, chunk, fut) -> None:
         # Runs on a pool thread; the queued signal hops to the GUI thread.
@@ -214,26 +298,22 @@ class CopperTriangulator(QObject):
 
     def _on_chunk_done(self, key, chunk, fut) -> None:
         self._inflight = max(0, self._inflight - 1)
-        if not self.active or fut.cancelled():
-            return
-        try:
-            result = fut.result()
-        except Exception as e:  # noqa: BLE001 - worker crash / broken pool
-            self._fail(e)
+        if not self.active:
             return
         job = self._jobs.get(key)
         if job is None:
             return
-        if job.sink is not None:
-            job.sink(result)
-        else:
-            xy, counts = result
-            cache_key = _ct.CACHE_KEY[key[1]]
-            start = 0
-            for poly, end in zip(chunk, np.cumsum(counts).tolist()):
-                if poly.get(cache_key) is None:
-                    poly[cache_key] = xy[start:end]
-                start = end
+        try:
+            if fut is not None:
+                result = fut.result()
+                if job.sink is not None:
+                    job.sink(result)
+                else:
+                    polys, keys = chunk
+                    self._fills.store(key[1], polys, keys, result)
+        except Exception as e:  # noqa: BLE001 - cancellation, worker or result failure
+            self._fail(e)
+            return
         job.outstanding -= 1
         if job.outstanding <= 0:
             del self._jobs[key]
@@ -246,6 +326,7 @@ class CopperTriangulator(QObject):
             self._release_pool()
 
     def _release_pool(self) -> None:
+        self._fills = _FillCache()
         pool, self._pool = self._pool, None
         if pool is not None:
             pool.shutdown(wait=False, cancel_futures=True)

@@ -62,6 +62,7 @@ import scipy.sparse as sp
 import shapely
 import shapely.geometry
 import shapely.ops
+from fypa._pour_repair import is_valid
 from scipy.sparse.csgraph import connected_components
 
 from pdnsolver import fem
@@ -260,7 +261,7 @@ def _fill_small_holes(poly: shapely.geometry.Polygon, min_area: float,
     out = shapely.geometry.Polygon(poly.exterior, keep)
     if tol > 0:
         out = out.simplify(tol, preserve_topology=True)
-    if not out.is_valid:
+    if not is_valid(out):
         out = out.buffer(0)
     if out.geom_type == "MultiPolygon":
         out = max(out.geoms, key=lambda g: g.area)

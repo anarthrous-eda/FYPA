@@ -293,8 +293,12 @@ class _LayerPanelMixin:
     ) -> None:
         """Rebuild solved-rail rows (not including the 'All Rails' header)."""
         self._silence_rail_list_widgets()
-        for rail in list(self._subnet_eye_buttons.keys()):
-            self._detach_subnet_eyes(rail)
+        # Collapsing a row parks its eyes in the hidden holder for reuse.
+        # A full rebuild replaces them all, including the parked eyes.
+        for nets in self._subnet_eye_buttons.values():
+            for eye in nets.values():
+                if _qt_widget_alive(eye):
+                    eye.deleteLater()
         while self.rail_list.count() > 1:
             self.rail_list.takeItem(self.rail_list.count() - 1)
         self._rail_eye_buttons.clear()

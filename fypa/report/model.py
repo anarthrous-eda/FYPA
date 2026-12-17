@@ -152,6 +152,7 @@ class LayerResult:
     peak_j_xy: tuple[float, float] | None
     loss_w: float
     share: float                  # of the rail's total copper loss
+    checked_peak_j_a_per_mm2: float | None = None
 
 
 @dataclass
@@ -260,6 +261,7 @@ class RailReport:
     captions: dict[str, str] = field(default_factory=dict)
     # Full appendix listing: every load pin.
     pin_rows: list[dict] = field(default_factory=list)
+    peak_j_note: str = ""
 
     @property
     def anchor(self) -> str:
@@ -289,6 +291,8 @@ class Report:
     messages: list[tuple[str, str]] = field(default_factory=list)  # level, text
     topology_svg: str | None = None
     topology_png: bytes | None = None
+    solve_quality: str = ""
+    quality_note: str = ""
 
     @property
     def all_findings(self) -> list[Finding]:
@@ -360,8 +364,8 @@ def worst_severity(severities) -> str:
     return best
 
 
-def report_to_json(report: Report) -> str:
-    """The report's numbers as JSON - figures and the topology SVG left out."""
+def report_numbers(report: Report) -> dict:
+    """JSON-safe numbers and checks without figures or topology graphics."""
     def strip(obj):
         if isinstance(obj, bytes):
             return None
@@ -379,7 +383,12 @@ def report_to_json(report: Report) -> str:
     sev, head, why = report.verdict()
     data["verdict"] = {"severity": sev, "headline": head, "explanation": why}
     data["format_version"] = 1
-    return json.dumps(data, indent=2, ensure_ascii=False)
+    return data
+
+
+def report_to_json(report: Report) -> str:
+    """The report's numbers as JSON, without figures or the topology SVG."""
+    return json.dumps(report_numbers(report), indent=2, ensure_ascii=False)
 
 
 def design_rows(r: Report) -> list[tuple[str, str]]:
@@ -397,4 +406,14 @@ def design_rows(r: Report) -> list[tuple[str, str]]:
                   "parameters or variants)")
     if source:
         rows.append(("Source", source))
+    if r.solve_quality:
+        rows.append(("Solve quality", f"{r.solve_quality.title()}. {r.quality_note}"))
+    affected = [rail.name for rail in r.rails if rail.peak_j_note]
+    if affected:
+        names = ", ".join(affected[:3])
+        if len(affected) > 3:
+            names += f" and {len(affected) - 3} more"
+        rows.append(("Peak current density",
+                     f"Roundoff may inflate the peak on {names}. "
+                     "See the copper layer results for details."))
     return rows

@@ -81,6 +81,7 @@ repository; it is already set up.
 | [User guide](docs/user-guide/README.md) | Step-by-step walkthroughs, DC and AC |
 | [PDN parameter reference](docs/parameter-reference.md) | Every `PDN_*` schematic parameter |
 | [Validation](docs/validation.md) | FYPA against closed-form answers, and how to check it on the bench |
+| [DC solve performance](docs/solve-performance.md) | Choosing a quality mode, timing results and accuracy checks |
 | [How vias are modelled](docs/via_resistance_model.md) | Barrel resistance, plating, fill |
 | [How capacitor loop inductance is modelled](docs/cap_loop_inductance.md) | The three tiers |
 | [How PDN impedance is modelled](docs/pdn_impedance.md) | Lumped, quasi-static and plane solve; what is left out |
@@ -209,6 +210,16 @@ Solve and open the viewer in one step:
 python FYPA.py gui path\to\YourBoard.PrjPcb
 ```
 
+Choose **Solve quality** in the launcher's **Settings** tab or in
+**Properties** after opening the board. `gui`, `solve` and `check` accept
+`--quality accurate`, `--quality standard` (default) or `--quality draft`.
+Draft is approximate. Use it to explore changes, then recheck critical
+drops, losses and hotspots in Accurate. Report exports record the mode.
+
+Large DC systems can also use the optional
+[NVIDIA solver on Windows](docs/solve-cuda.md). It requires separate
+libraries. The CPU solver remains the default.
+
 Or use the individual subcommands:
 
 ```sh
@@ -217,6 +228,7 @@ python FYPA.py annotations YourBoard.PrjPcb           # parsed PDN_* directives
 python FYPA.py geometry    YourBoard.PrjPcb           # per-layer copper summary
 python FYPA.py load        YourBoard.PrjPcb           # full pipeline, readiness report
 python FYPA.py solve       YourBoard.PrjPcb out.pkl   # solve + pickle
+python FYPA.py check       YourBoard.PrjPcb --fail-on fail  # solve and print numerical JSON
 python FYPA.py show        out.pkl                    # open viewer on a saved pickle
 python FYPA.py paraview    out.pkl out_dir\           # export to ParaView VTK (writes into a folder)
 python FYPA.py report      out.pkl report.pdf         # design report (.html or .pdf); --fail-on fail for CI
@@ -224,6 +236,12 @@ python FYPA.py report      out.pkl --json             # only the numbers, as JSO
 python FYPA.py export-z    YourBoard.PrjPcb --rail +3V3  # rail impedance between its probes: Touchstone Z + port map
 python FYPA.py gerber-gui  path\to\gerber_folder      # import a board from Gerber + Excellon files
 ```
+
+Use `check` for a [one-step numerical report](docs/user-guide/08-design-report.md#85-from-the-command-line).
+It skips viewer data, Copper ROI and the solution file. Add `--saved-setup`
+to `check` or `solve` when the test needs the sources, loads or copper
+names saved by the FYPA editor. By default these commands use the imported
+design and its annotations.
 
 `export-z` runs the Impedance tab's analysis without the window and writes
 what its Export > Touchstone writes: the impedance matrix between the rail's
@@ -243,24 +261,15 @@ finds one beside the board). Use the `.PrjPcb` whenever you have it.
 
 ## Solve cache
 
+The GUI saves the solved board in `.cache/<project>_<hash>/solve.pkl`.
+It checks the project files, setup, variant, solve settings (including
+quality) and solver source fingerprints before reusing the result.
+Loading large saved boards can still take a few seconds.
 
-On the first run it solves the
-FEM and saves the result to `FYPA/.cache/<project>_<hash>.pkl`
-along with a fingerprint of every input that affects the solve:
-
-* The `.PrjPcb` plus every `.PcbDoc` / `.SchDoc` it references
-  (parsed from the `DocumentPath=` lines)
-* The tool's own solver-affecting source files (`fypa/altium/extract.py`,
-  `fypa/altium/annotations.py`, `fypa/altium/loader.py`,
-  `fypa/gerber/extract.py`, `fypa/gerber/loader.py`,
-  `fypa/altium_geometry.py`, `fypa/cli.py`, `fypa/lean_solution.py`, and the
-  modified `pdnsolver/` modules - `problem.py`, `mesh.py`, `solver.py`)
-
-On subsequent runs the fingerprint is recomputed and compared. If
-nothing has changed the cached solution is reused - typical startup
-drops from ~10-60 s (full solve) to under a second. Editing any
-referenced PCB / Sch file or any of the tool's source files
-automatically invalidates the cache.
+An in-process re-solve also reuses matching geometry and numerical work.
+For example, changing a load current can leave the matrix unchanged.
+FYPA builds a fresh right-hand side and solves it with the existing
+factorisation when available.
 
 To force a fresh solve, pass `--no-cache`:
 

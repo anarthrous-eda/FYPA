@@ -146,6 +146,21 @@ class TestExportLeanSolution:
         drop = _read_field((tmp_path / "Sig.vtu").read_text(), "voltage_drop")
         assert np.allclose(drop, [-8.7, -8.8, -8.9])
 
+    def test_draft_notice_keeps_all_vtk_data_identical(self, tmp_path):
+        from xml.etree import ElementTree
+
+        sol = _solution(("Top", [1.0, 0.9, 0.8]))
+        rows = [{"x_mm": 0.5, "y_mm": 0.5, "current": 0.123}]
+        export_lean_solution(sol, tmp_path / "old", via_rows=rows)
+        export_lean_solution(sol, tmp_path, via_rows=rows,
+                             metadata={"mesher_config": {"quality": "draft"}})
+        for file in ("Top.vtu", "vias.vtu"):
+            old = (tmp_path / "old" / file).read_bytes()
+            draft = (tmp_path / file).read_bytes()
+            assert b"Draft quality. Approximate." in draft
+            assert draft[draft.index(b"<VTKFile"):] == old[old.index(b"<VTKFile"):]
+            assert ElementTree.fromstring(draft).tag == "VTKFile"
+
     def test_via_rows_emit_vias_vtu(self, tmp_path):
         sol = _solution(("Top", [1.0, 0.9, 0.8]))
         n = export_lean_solution(

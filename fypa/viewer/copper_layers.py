@@ -22,7 +22,7 @@ from PySide6.QtGui import QColor
 
 from fypa.gl_mesh_viewer import CopperDraw
 from fypa.viewer import copper_tris as _ct
-from fypa.viewer.copper_triangulator import CopperTriangulator
+from fypa.viewer.copper_triangulator import CopperTriangulator, _FillCache
 
 log = logging.getLogger(__name__)
 
@@ -78,13 +78,81 @@ class _LayerCopper:
         return self._by_id.get(poly_id)
 
 
+_native_equal = None
+if os.environ.get("FYPA_DISABLE_NATIVE") != "1":
+    try:
+        from pdnsolver._native import same_xy as _native_equal
+    except ImportError:
+        pass
+
+
+def _equal_xy(a, b) -> bool:
+    if _native_equal is not None:
+        answer = _native_equal(a, b)
+        if answer is not NotImplemented:
+            return answer
+    return np.array_equal(a, b)
+
+
 def _same_rings(a: dict, b: dict) -> bool:
     ea, eb = a.get("exterior"), b.get("exterior")
-    if ea is None or eb is None or not np.array_equal(ea, eb):
+    if ea is None or eb is None or not _equal_xy(ea, eb):
         return False
     ha, hb = a.get("holes") or [], b.get("holes") or []
-    return len(ha) == len(hb) and all(
-        np.array_equal(x, y) for x, y in zip(ha, hb))
+    if len(ha) != len(hb):
+        return False
+    for x, y in zip(ha, hb):
+        if not _equal_xy(x, y):
+            return False
+    return True
+
+
+def _reuse_triangles(old_polys: list[dict], new_polys: list[dict], keys: tuple) -> None:
+    for old, new in zip(old_polys, new_polys):
+        if old is new:
+            continue
+        checked = False
+        for key in keys:
+            if old.get(key) is not None and new.get(key) is None:
+                if key == _ct.CACHE_KEY[_ct.SOLID] and new.get("triangles_xy") is not None:
+                    continue
+                if not checked and not _same_rings(old, new):
+                    break
+                checked = True
+                new[key] = old[key]
+
+
+def _prefill_solids(polys: list[dict], start: int, fills: _FillCache) -> None:
+    """Prepare a short run of missing fills while the Qt thread is drawing.
+
+    This path is used when background workers are disabled or unavailable.
+    Keep batches small so the busy popup can still repaint between them.
+    """
+    candidates = []
+    budget = 4096
+    key = _ct.CACHE_KEY[_ct.SOLID]
+    for poly in polys[start:start + 96]:
+        if poly.get(key) is not None or poly.get("triangles_xy") is not None:
+            break
+        ext, holes = poly.get("exterior"), poly.get("holes")
+        if (not isinstance(ext, np.ndarray) or ext.ndim != 2
+                or not isinstance(holes, list | tuple)
+                or any(not isinstance(h, np.ndarray) or h.ndim != 2 for h in holes)):
+            break
+        budget -= len(ext) + sum(map(len, holes))
+        if budget < 0 and candidates:
+            break
+        candidates.append(poly)
+        if budget <= 0:
+            break
+    if len(candidates) < 8 and budget > 0:
+        return
+    missing, keys = fills.missing(candidates)
+    if not missing:
+        return
+    rings = [(p["exterior"], p["holes"]) for p in missing]
+    result = _ct.build_chunk(_ct.SOLID, rings)
+    fills.store(_ct.SOLID, missing, keys, result)
 
 
 def _ranges(mask: np.ndarray, offsets: np.ndarray):
@@ -113,6 +181,8 @@ class _CopperLayersMixin:
     _copper_index: tuple | None = None
     _copper_triangulator: CopperTriangulator | None = None
     _copper_waiting: tuple = ()
+    _copper_retry: CopperTriangulator | None = None
+    _serial_fills: _FillCache | None = None
 
     # --- Index --------------------------------------------------------------
 
@@ -129,7 +199,9 @@ class _CopperLayersMixin:
         index = {lid: _LayerCopper(lid, recs)
                  for lid, recs in by_layer.items()}
         if cached is not None:
+            getattr(self, "_merged_all_copper_cache", {}).clear()
             self._carry_over_copper_triangles(cached[2], index)
+        self._serial_fills = None
         self._copper_index = (ac, len(ac), index)
         self._start_copper_triangulation(index)
         return index
@@ -144,6 +216,12 @@ class _CopperLayersMixin:
             old_lc = old.get(lid)
             if old_lc is None:
                 continue
+            # Matching polygon-to-net assignments let us compare in place.
+            # Preserve the per-net fallback across insertions and renames.
+            if (old_lc.nets == new_lc.nets
+                    and np.array_equal(old_lc.poly_net, new_lc.poly_net)):
+                _reuse_triangles(old_lc.polys, new_lc.polys, keys)
+                continue
             old_by_net: dict = {}
             for poly, ni in zip(old_lc.polys, old_lc.poly_net.tolist()):
                 old_by_net.setdefault(old_lc.nets[ni], []).append(poly)
@@ -154,18 +232,12 @@ class _CopperLayersMixin:
                 old_polys = old_by_net.get(net)
                 if old_polys is None or len(old_polys) != len(new_polys):
                     continue
-                for po, pn in zip(old_polys, new_polys):
-                    if po is pn or not any(po.get(k) is not None
-                                           for k in keys):
-                        continue
-                    if _same_rings(po, pn):
-                        for k in keys:
-                            if po.get(k) is not None and pn.get(k) is None:
-                                pn[k] = po[k]
+                _reuse_triangles(old_polys, new_polys, keys)
 
     # --- Background triangulation -------------------------------------------
 
     def _start_copper_triangulation(self, index: dict) -> None:
+        self._copper_retry = None
         old = self._copper_triangulator
         if old is not None:
             old.shutdown()
@@ -192,30 +264,52 @@ class _CopperLayersMixin:
         for lid in (*on, *off, *rest):
             tri.add(lid, _ct.SOLID, index[lid].polys)
 
+    def _copper_index_is_current(self) -> bool:
+        # A re-solve swaps metadata before the next render rebuilds the
+        # index. The old index survives that gap for triangle carry-over.
+        index = self._copper_index
+        return (index is not None
+                and index[0] is (self.metadata or {}).get("all_copper")
+                and index[1] == len(index[0]))
+
     def _on_copper_layer_ready(self, _layer_id: int = 0,
                                _kind: str = "") -> None:
         """Triangles arrived (or the workers gave up, and the layers on
         screen fall back to the in-process path): draw what was waiting."""
-        if not self._copper_waiting:
+        tri = self._copper_triangulator
+        if tri is None or not self._copper_index_is_current():
             return
         if getattr(self, "_render_busy_active", False):
-            # Another refresh is mid-flight. Handing this one to
-            # _run_with_busy_popup now would take the single "run after"
-            # slot from whatever the user clicked meanwhile, so come back.
-            QTimer.singleShot(50, self._on_copper_layer_ready)
+            # A refresh can pump Qt before it publishes the waiting list.
+            # Retry once for this board without taking the pending user action.
+            if self._copper_retry is None:
+                self._copper_retry = tri
+
+                def retry():
+                    if self._copper_retry is tri:
+                        self._copper_retry = None
+                        self._on_copper_layer_ready()
+
+                QTimer.singleShot(50, self, retry)
             return
-        self._run_with_busy_popup(self._refresh_copper_layers)
+        if self._copper_waiting:
+            self._run_with_busy_popup(self._refresh_copper_layers)
 
     def _on_copper_triangulation_failed(self, _message: str) -> None:
         self._on_copper_layer_ready()
 
     def _shutdown_copper_layers(self) -> None:
         """Stop the workers and let go of the copper data (window closing)."""
+        self._copper_retry = None
+        self._set_copper_waiting(())
         tri = self._copper_triangulator
         if tri is not None:
             tri.shutdown()
+            tri.deleteLater()
             self._copper_triangulator = None
         self._copper_index = None
+        self._serial_fills = None
+        getattr(self, "_merged_all_copper_cache", {}).clear()
         self._via_position_index_cache = None
 
     # --- Geometry -----------------------------------------------------------
@@ -241,12 +335,19 @@ class _CopperLayersMixin:
             arr = poly.get(key)
             if arr is None:
                 self._pump_busy_ui()
+                if kind == _ct.SOLID and (tri is None or not tri.active):
+                    if self._serial_fills is None:
+                        self._serial_fills = _FillCache()
+                    _prefill_solids(lc.polys, len(parts), self._serial_fills)
                 arr = build(poly)
             parts.append(arr)
         offsets = np.zeros(len(parts) + 1, dtype=np.int64)
         if parts:
             np.cumsum([a.shape[0] for a in parts], out=offsets[1:])
         lc.offsets[kind] = offsets
+        if (self._serial_fills is not None and self._copper_index is not None
+                and all(_ct.SOLID in x.offsets for x in self._copper_index[2].values())):
+            self._serial_fills = None
         return np.concatenate(parts, axis=0) if parts else _EMPTY_XY
 
     def _copper_merged_xy(self, name: str, lc: _LayerCopper, skip_nets: set):
@@ -260,22 +361,27 @@ class _CopperLayersMixin:
         if cached is not None:
             return cached
         tri = self._copper_triangulator
-        if tri is None or not tri.active:
-            merged = self._merged_solid_all_copper_tris(
-                name, lc.recs, skip_nets)
-            return merged if merged is not None else _EMPTY_XY
+        if tri is not None and tri.active:
+            kind = (_MERGED, cache_key[1])
+            if tri.is_pending(lc.layer_id, kind):
+                return None
 
-        def _store(xy, token=lc.token) -> None:
-            # Dropped if the board was re-solved while this was running.
-            index = self._copper_index[2] if self._copper_index else {}
-            live = index.get(lc.layer_id)
-            if live is not None and live.token == token:
-                self._merged_all_copper_cache[cache_key] = xy
+            def _store(xy) -> None:
+                if not self._copper_index_is_current():
+                    return
+                live = self._copper_index[2].get(lc.layer_id)
+                if live is lc:
+                    self._merged_all_copper_cache[cache_key] = xy
 
-        tri.add_task(
-            lc.layer_id, (_MERGED, cache_key[1]), _ct.merged_triangles,
-            (self._merged_copper_rings(lc.recs, skip_nets),), _store)
-        return None
+            tri.add_task(
+                lc.layer_id, kind, _ct.merged_triangles,
+                (self._merged_copper_rings(lc.recs, skip_nets),), _store)
+            if tri.active:
+                return None
+            # Submission failed during this refresh, before the viewer
+            # could record that it was waiting for the merged layer.
+        merged = self._merged_solid_all_copper_tris(name, lc.recs, skip_nets)
+        return merged if merged is not None else _EMPTY_XY
 
     def _copper_layer_passes(self, lc: _LayerCopper, kind: str,
                              rgb: tuple, alpha: float,
@@ -371,11 +477,11 @@ class _CopperLayersMixin:
             return
         md = self.metadata
         eye2_buttons = getattr(self, "_layer_eye2_buttons", [])
-        if md is None:
+        if not md or not md.get("all_copper"):
+            self._shutdown_copper_layers()
             gv.clear_copper_geometry()
-            self._set_copper_waiting(())
             return
-        if not eye2_buttons or not md.get("all_copper"):
+        if not eye2_buttons:
             gv.set_copper_draws([])
             self._set_copper_waiting(())
             return

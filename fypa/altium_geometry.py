@@ -53,6 +53,7 @@ import threading
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import chain
 
 import numpy as np
 import shapely
@@ -61,6 +62,7 @@ import shapely.geometry
 import shapely.ops
 
 from fypa import _clipper_fuse
+from fypa._pour_repair import is_valid, repair_pour
 
 from fypa.altium.extract import (
     ExtractedProject,
@@ -317,6 +319,25 @@ def _skip_region_as_duplicate(r: RawRegion,
             and r.polygon_index in sbr_polygon_indices)
 
 
+def _polygon_from_rings(outline, holes):
+    """Construct a polygon with many clearance holes in one GEOS call.
+
+    Keep the regular constructor for small inputs and for malformed rings
+    so that diagnostics and rejection of invalid input are unchanged.
+    """
+    if len(holes) >= 64 and all(len(h) >= 3 for h in holes):
+        try:
+            ends = np.cumsum([0, len(outline), *map(len, holes)])
+            xy = np.fromiter(chain(outline, *holes), dtype=(np.float64, 2),
+                             count=int(ends[-1]))
+            return shapely.from_ragged_array(
+                shapely.GeometryType.POLYGON, xy,
+                (ends, np.array([0, len(holes) + 1])))[0]
+        except (ValueError, TypeError, shapely.errors.GEOSException):
+            pass
+    return shapely.geometry.Polygon(outline, holes)
+
+
 def _region_polygon(
     r: RawRegion,
 ) -> shapely.geometry.base.BaseGeometry:
@@ -345,16 +366,14 @@ def _region_polygon(
             )
         return shapely.geometry.Polygon()
     try:
-        poly: shapely.geometry.base.BaseGeometry = shapely.geometry.Polygon(
-            outline, holes,
-        )
+        poly = _polygon_from_rings(outline, holes)
     except Exception as e:
         log.warning(
             "Region on layer %d skipped: Polygon ctor failed (%s). %s",
             r.layer_id, e, _summarise_region_input(outline, holes),
         )
         return shapely.geometry.Polygon()
-    if not poly.is_valid:
+    if not is_valid(poly):
         try:
             poly = shapely.make_valid(poly)
         except Exception as e:
@@ -536,9 +555,7 @@ def _shape_based_region_polygon(
             )
         return shapely.geometry.Polygon()
     try:
-        poly: shapely.geometry.base.BaseGeometry = shapely.geometry.Polygon(
-            outline, holes,
-        )
+        poly = _polygon_from_rings(outline, holes)
     except Exception as e:
         log.warning(
             "Shape-based region on layer %d skipped: Polygon ctor failed "
@@ -548,9 +565,9 @@ def _shape_based_region_polygon(
             _summarise_shape_based_vertices(r.outline),
         )
         return shapely.geometry.Polygon()
-    if not poly.is_valid:
+    if not is_valid(poly):
         try:
-            poly = shapely.make_valid(poly)
+            poly = repair_pour(poly)
         except Exception as e:
             log.warning(
                 "Shape-based region on layer %d skipped: make_valid failed "
@@ -573,6 +590,26 @@ def _shape_based_region_polygon(
         )
         return shapely.geometry.Polygon()
     return poly
+
+
+def _shape_based_polygons(regions: list[RawShapeBasedRegion]) -> list:
+    """Repair hole-heavy pours concurrently, preserving the primitive order.
+
+    A single invalid pour with thousands of holes can spend seconds in
+    GEOS make_valid, which releases the GIL. Start the largest first while
+    this thread handles the small shapes. Keep ordinary boards serial.
+    """
+    large = [i for i, r in enumerate(regions) if len(r.holes) >= 512]
+    if not large or len(regions) == 1:
+        return [_shape_based_region_polygon(r) for r in regions]
+    large.sort(key=lambda i: -len(regions[i].holes))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(3, len(large))) as pool:
+        jobs = {i: pool.submit(_shape_based_region_polygon, regions[i]) for i in large}
+        out = [None if i in jobs else _shape_based_region_polygon(r)
+               for i, r in enumerate(regions)]
+        for i, job in jobs.items():
+            out[i] = job.result()
+    return out
 
 
 def _summarise_shape_based_vertices(
@@ -666,7 +703,7 @@ def _pad_custom_polygon(p: RawPad, layer_id: int | None
             poly = shapely.geometry.Polygon(
                 [(q.x, q.y) for q in outline],
                 [[(q.x, q.y) for q in ring] for ring in holes if len(ring) >= 3])
-            if not poly.is_valid:
+            if not is_valid(poly):
                 poly = shapely.make_valid(poly)
             poly = _keep_polygonal(poly)
         except Exception as e:  # noqa: BLE001 - fall back to the anchor's shape
@@ -675,6 +712,12 @@ def _pad_custom_polygon(p: RawPad, layer_id: int | None
             return None
         return None if poly.is_empty or poly.area <= 0.0 else poly
     return None
+
+
+def _rounded_pad_radius(w: float, h: float, pct: int) -> float:
+    short = min(w, h)
+    r = (pct / 100.0) * short / 2.0 if pct > 0 else 0.2 * short
+    return min(r, short / 2.0)
 
 
 def _pad_outer_shape(p: RawPad, layer_id: int | None = None
@@ -731,12 +774,7 @@ def _pad_outer_shape(p: RawPad, layer_id: int | None = None
     if shape == PAD_SHAPE_ROUNDED_RECTANGLE:
         if w <= 0 or h <= 0:
             return None
-        pct = corner_pct
-        if pct > 0:
-            r = (pct / 100.0) * min(w, h) / 2.0
-        else:
-            r = 0.2 * min(w, h)
-        r = min(r, min(w, h) / 2.0)
+        r = _rounded_pad_radius(w, h, corner_pct)
         s = shapely.geometry.box(cx - w / 2.0 + r, cy - h / 2.0 + r,
                                  cx + w / 2.0 - r, cy + h / 2.0 - r).buffer(
             r, quad_segs=CIRCLE_RESOLUTION // 4)
@@ -767,6 +805,71 @@ def _pad_outer_shape(p: RawPad, layer_id: int | None = None
     if p.rotation_deg:
         s = shapely.affinity.rotate(s, p.rotation_deg, origin=(cx, cy))
     return s
+
+
+def _batch_pad_outer_shapes(pads: Sequence[RawPad]) -> list:
+    """Equivalent to [_pad_outer_shape(p) for p in pads], in input order.
+
+    The common pad shapes are boxes, sometimes with a round buffer. Batch
+    their construction and rotation across pads. Keep the scalar path for
+    custom outlines, octagons and unusual shape codes (including warnings).
+    """
+    regular = (PAD_SHAPE_CIRCLE, PAD_SHAPE_RECTANGLE, PAD_SHAPE_ROUNDED_RECTANGLE)
+    out = [None] * len(pads)
+    positions = []
+    records = []
+    rotations = {}
+    for i, p in enumerate(pads):
+        if p.shape not in regular or getattr(p, "custom_outlines", ()):
+            out[i] = _pad_outer_shape(p)
+            continue
+        w, h = p.width_mm, p.height_mm
+        if w <= 0 or h <= 0:
+            continue
+        if p.shape == PAD_SHAPE_CIRCLE:
+            r = min(w, h) / 2.0
+        elif p.shape == PAD_SHAPE_ROUNDED_RECTANGLE:
+            r = _rounded_pad_radius(w, h, getattr(p, "corner_radius_pct", 0))
+        else:
+            r = 0.0
+        # Match shapely.affinity.rotate, including its near-zero clamp and
+        # scalar trig functions. Do the trig once per distinct rotation.
+        angle = p.rotation_deg
+        if angle not in rotations:
+            a = angle * math.pi / 180.0
+            co, si = math.cos(a), math.sin(a)
+            rotations[angle] = (0.0 if abs(co) < 2.5e-16 else co,
+                                0.0 if abs(si) < 2.5e-16 else si)
+        co, si = rotations[angle]
+        positions.append(i)
+        records.append((p.center.x, p.center.y, w, h, r, co, si, angle))
+
+    if not positions:
+        return out
+    cx, cy, w, h, r, co, si, angle = np.asarray(records, dtype=np.float64).T
+    # Same corner order and ring closure as shapely.geometry.box, even
+    # when the box collapses to a point or a line before buffering.
+    x1, y1 = cx - w / 2.0 + r, cy - h / 2.0 + r
+    x2, y2 = cx + w / 2.0 - r, cy + h / 2.0 - r
+    corners = np.array([[x2, y1], [x2, y2], [x1, y2], [x1, y1]]).transpose(2, 0, 1)
+    shapes = shapely.polygons(corners)
+    rounded = r > 0.0
+    shapes[rounded] = shapely.buffer(
+        shapes[rounded], r[rounded], quad_segs=CIRCLE_RESOLUTION // 4)
+    rotate = angle != 0.0
+    if np.any(rotate):
+        selected = shapes[rotate]
+        coords, owners = shapely.get_coordinates(selected, return_index=True)
+        idx = np.flatnonzero(rotate)[owners]
+        xoff = cx - cx * co + cy * si
+        yoff = cy - cx * si - cy * co
+        x, y = coords.T
+        xp = co[idx] * x - si[idx] * y + xoff[idx]
+        yp = si[idx] * x + co[idx] * y + yoff[idx]
+        shapes[rotate] = shapely.set_coordinates(selected, np.column_stack((xp, yp)))
+    for i, shape in zip(positions, shapes):
+        out[i] = shape
+    return out
 
 
 def _pad_polygon(p: RawPad, layer_id: int | None = None
@@ -941,9 +1044,11 @@ def _net_index_by_name(proj: ExtractedProject, name: str | None) -> int:
         name_to_index: dict[str, int] = {}
         for i, net in enumerate(proj.nets):
             name_to_index.setdefault(net.name, i)  # first index wins, as before
+        # Use the local entry even if a concurrent layer build for a
+        # different project replaces the cache before we return.
+        entry = (proj, name_to_index)
         _net_name_index_cache.clear()  # keep only the current project
-        _net_name_index_cache[id(proj)] = (proj, name_to_index)
-        entry = _net_name_index_cache[id(proj)]
+        _net_name_index_cache[id(proj)] = entry
     return entry[1].get(name, NO_NET)
 
 
@@ -1147,7 +1252,7 @@ def _plane_sheet_polygon(
     except Exception as e:  # pragma: no cover - defensive
         log.warning("Plane sheet skipped: board-outline Polygon ctor failed (%s)", e)
         return None
-    if not base.is_empty and not base.is_valid:
+    if not base.is_empty and not is_valid(base):
         base = shapely.make_valid(base)
 
     pullback = float(getattr(stackup, "plane_pullback_mm", 0.0) or 0.0)
@@ -1268,7 +1373,7 @@ def _plane_sheet_polygon(
         sheet = sheet.union(shapely.ops.unary_union(spokes)).intersection(base)
     if extra_cuts:
         sheet = sheet.difference(shapely.ops.unary_union(extra_cuts))
-    if not sheet.is_empty and not sheet.is_valid:
+    if not sheet.is_empty and not is_valid(sheet):
         sheet = shapely.make_valid(sheet)
 
     mp = _ensure_multipolygon(sheet)
@@ -1308,7 +1413,7 @@ def _split_plane_regions(
         poly = shapely.geometry.Polygon(
             [(p.x, p.y) for p in sp.outline],
             [[(p.x, p.y) for p in h] for h in sp.holes if len(h) >= 3])
-        if not poly.is_valid:
+        if not is_valid(poly):
             poly = shapely.make_valid(poly)
         if not poly.is_empty:
             polys.append((poly.area, sp.net_index, poly))
@@ -1610,9 +1715,8 @@ def _union_layer_task(lid: int, items: list, grid, fuse_layer: bool):
     """Worker: union one layer's buckets (as :func:`_parallel_union_buckets`
     does serially), then, for a signal layer, fuse the kept per-net shapes
     into the layer's all-nets copper (as :func:`_fuse_layer_shapes`)."""
-    shapes = [(key, _sanitise_unioned_shape(
-        _clipper_fuse.fuse(pieces, grid, key=key), key))
-        for key, pieces in items]
+    shapes = [(key, _sanitise_unioned_shape(shape, key))
+              for key, shape in _clipper_fuse.fuse_buckets(items, grid)]
     layer_shape = None
     if fuse_layer:
         # Mirror _shapes_to_geometry_layers' filtering, so these are exactly
@@ -1852,15 +1956,24 @@ def _shapes_to_geometry_layers(
     stackup_by_id = {s.layer_id: s for s in proj.stackup}
     plane_nets = {s.layer_id: _plane_nets(proj, s) for s in proj.stackup if s.is_plane}
     out: list[GeometryLayer] = []
-    for (lid, net_index), raw_shape in shapes.items():
-        if raw_shape.is_empty:
+    # Most buckets are already MultiPolygons. Batch the emptiness check
+    # and the wrapping of individual polygons instead of asking GEOS for
+    # type and emptiness several times per net.
+    geoms = np.asarray(list(shapes.values()), dtype=object)
+    empty = shapely.is_empty(geoms)
+    single = (shapely.get_type_id(geoms) == shapely.GeometryType.POLYGON) & ~empty
+    if np.any(single):
+        geoms[single] = shapely.multipolygons(geoms[single, None])
+    for (lid, net_index), mp, skip in zip(shapes, geoms, empty):
+        if skip:
             continue
         stackup = stackup_by_id.get(lid)
         if stackup is None:
             continue
-        mp = _ensure_multipolygon(raw_shape)
-        if mp.is_empty:
-            continue
+        if not isinstance(mp, shapely.geometry.MultiPolygon):
+            mp = _ensure_multipolygon(mp)
+            if mp.is_empty:
+                continue
         net_name = proj.nets[net_index].name if 0 <= net_index < len(proj.nets) else "?"
         is_plane = stackup.is_plane and net_index in plane_nets.get(lid, ())
         out.append(GeometryLayer(
@@ -1878,6 +1991,8 @@ def _shapes_to_geometry_layers(
 def build_per_net_geometry_layers_split(
     proj: ExtractedProject,
     active_nets: set[int],
+    *,
+    include_inactive: bool = True,
 ) -> tuple[list[GeometryLayer], concurrent.futures.Future]:
     """Active-net :class:`GeometryLayer` objects synchronously, plus the
     remaining (non-active) nets as a background :class:`~concurrent.futures.Future`.
@@ -1888,11 +2003,12 @@ def build_per_net_geometry_layers_split(
     onto a background thread - the caller uses ``active_layers`` for the FEM
     immediately and joins ``rest_future`` (which yields the non-active
     GeometryLayers) once its own remaining work is done, overlapping the
-    two. The buffering pass is shared, so this is the same total work as
-    :func:`build_per_net_geometry_layers`, just reordered.
+    two. Filtered buffering for each group also uses that overlap when
+    the full bucket set is not already available.
 
     When ``active_nets`` is empty everything is treated as active (the
-    split would otherwise leave the FEM with no geometry).
+    split would otherwise leave the FEM with no geometry). A numbers-only
+    DC check can omit the background group with ``include_inactive=False``.
     """
     enabled = proj.enabled_copper_layer_ids()
     if not enabled:
@@ -1901,16 +2017,8 @@ def build_per_net_geometry_layers_split(
         empty.set_result([])
         return [], empty
 
-    if active_nets:
-        # Buffer ONLY the active rails synchronously. The other few thousand
-        # (layer, net) pairs feed the viewer's display overlay and are built
-        # on the background thread below, so the FEM never waits for copper
-        # it will not mesh. When the full bucket set is already memoised both
-        # calls are served from it instead (see _build_net_layer_buckets).
-        active_b = _build_net_layer_buckets(
-            proj, enabled, include_vias=True, only_nets=active_nets)
-        rest_b = None   # built lazily in the background union below
-    else:
+    rest_b = None
+    if not active_nets:
         buckets = _build_net_layer_buckets(proj, enabled, include_vias=True)
         # No directive touches a net - treat every real net as active, but
         # keep NO_NET copper out of the FEM regardless (it carries no rail
@@ -1918,20 +2026,10 @@ def build_per_net_geometry_layers_split(
         active_b = {k: v for k, v in buckets.items() if k[1] != NO_NET}
         rest_b = {k: v for k, v in buckets.items() if k[1] == NO_NET}
 
-    # Active nets get the mesher-safe grid-snapped union; the non-active
-    # nets feed the display-only overlay and never reach the mesher, so
-    # they take the faster plain union (snap=False).
-    active_layers = _shapes_to_geometry_layers(
-        proj, _parallel_union_buckets(active_b, snap=True))
-
-    # Union the non-active nets on a background thread (shapely releases the
-    # GIL inside union_all, so this genuinely overlaps the caller's work).
-    ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-
+    # Start the display-only geometry before building the active copper.
+    # This overlaps its buffering and union with expensive active-net GEOS
+    # repairs as well as with the solve.
     def _build_rest() -> list[GeometryLayer]:
-        # ``rest_b is None`` means the active path filtered the sweep, so the
-        # non-active buckets have not been buffered yet - do that here, off
-        # the caller's critical path, rather than ahead of the FEM.
         buckets = (rest_b if rest_b is not None
                    else _build_net_layer_buckets(
                        proj, enabled, include_vias=True,
@@ -1939,8 +2037,13 @@ def build_per_net_geometry_layers_split(
         return _shapes_to_geometry_layers(
             proj, _parallel_union_buckets(buckets, snap=False))
 
-    rest_future = ex.submit(_build_rest)
-    ex.shutdown(wait=False)   # task still completes; executor frees when done
+    if include_inactive:
+        ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        rest_future = ex.submit(_build_rest)
+        ex.shutdown(wait=False)   # task completes while the FEM runs
+    else:
+        rest_future = concurrent.futures.Future()
+        rest_future.set_result([])
 
     # The caller awaits ``rest_future.result()`` at the end of a long
     # ``build_problem`` - but if that raises first, the future is never
@@ -1955,6 +2058,12 @@ def build_per_net_geometry_layers_split(
             log.warning("Background non-active-net union failed: %s", exc)
 
     rest_future.add_done_callback(_log_rest_union_exc)
+    if active_nets:
+        active_b = _build_net_layer_buckets(
+            proj, enabled, include_vias=True, only_nets=active_nets)
+    # Only the FEM path uses the mesher-safe grid snap.
+    active_layers = _shapes_to_geometry_layers(
+        proj, _parallel_union_buckets(active_b, snap=True))
     return active_layers, rest_future
 
 
@@ -2201,12 +2310,10 @@ def _build_net_layer_buckets(
         _distribute_to_layers(r.layer_id, r.net_index, poly, enabled_layers,
                               _add, plane_layer_ids)
 
-    for r in proj.shape_based_regions:
-        if not _passes(r.net_index):
-            continue
-        if not _shape_based_region_is_copper(r, plane_layer_ids):
-            continue
-        poly = _shape_based_region_polygon(r)
+    shape_regions = [r for r in proj.shape_based_regions
+                     if _passes(r.net_index)
+                     and _shape_based_region_is_copper(r, plane_layer_ids)]
+    for r, poly in zip(shape_regions, _shape_based_polygons(shape_regions)):
         _distribute_to_layers(r.layer_id, r.net_index, poly, enabled_layers,
                               _add, plane_layer_ids)
 
@@ -2220,31 +2327,21 @@ def _build_net_layer_buckets(
             _distribute_to_layers(f.layer_id, f.net_index, poly, enabled_layers,
                                   _add, plane_layer_ids)
 
-    for p in proj.pads:
-        if not _passes(p.net_index):
-            continue
-        if p.is_through_hole or p.layer_id == MULTI_LAYER_PAD_LAYER_ID:
-            # Through-hole / multi-layer pads sit on every enabled copper layer.
-            if getattr(p, "layer_variations", ()):
-                # Per-layer pad stack (different shape / size per layer): build
-                # the layer-specific shape for each layer.
-                for lid in enabled_layers:
-                    poly = _pad_polygon(p, lid)
-                    if poly is not None:
-                        _add(lid, p.net_index, poly)
-            else:
-                # Same shape on every layer (the overwhelming majority): build
-                # the polygon ONCE and share the immutable object across layers
-                # instead of rebuilding an identical box/buffer per enabled
-                # layer.
-                poly = _pad_polygon(p, None)
-                if poly is not None:
-                    for lid in enabled_layers:
-                        _add(lid, p.net_index, poly)
+    # Keep the input order. Most pads have one shape to share between all
+    # their layers. Pads with stack variations use the per-layer path.
+    pads = [p for p in proj.pads if _passes(p.net_index)]
+    uniform = [p for p in pads if not getattr(p, "layer_variations", ())]
+    uniform_shapes = iter(_batch_pad_outer_shapes(uniform))
+    for p in pads:
+        multilayer = p.is_through_hole or p.layer_id == MULTI_LAYER_PAD_LAYER_ID
+        layer_ids = enabled_layers if multilayer else (p.layer_id,)
+        if getattr(p, "layer_variations", ()):
+            for lid in layer_ids:
+                _add(lid, p.net_index, _pad_polygon(p, lid))
         else:
-            poly = _pad_polygon(p, p.layer_id)
-            if poly is not None:
-                _add(p.layer_id, p.net_index, poly)
+            poly = next(uniform_shapes)
+            for lid in layer_ids:
+                _add(lid, p.net_index, poly)
 
     if include_vias:
         enabled_pos = {lid: i for i, lid in enumerate(enabled_layers)}
@@ -2260,9 +2357,13 @@ def _build_net_layer_buckets(
             # but sit physically between them, so a raw-id range would skip
             # them. _via_on_layer walks the enabled order, so the via barrel
             # correctly lands on (and stitches to) any plane it passes through.
+            if poly is None or poly.is_empty:
+                continue
             for lid in enabled_layers:
                 if _via_on_layer(v, lid, enabled_layers, enabled_pos):
-                    _add(lid, v.net_index, poly)
+                    # Each disc's emptiness was tested once, above, and
+                    # these layer IDs are already known to be enabled.
+                    buckets.setdefault((lid, v.net_index), []).append(poly)
 
     # Internal-plane layers carry no copper primitives of their own: flood each
     # enabled plane layer with its net's solid sheet so the plane is a real
@@ -2380,8 +2481,8 @@ def _parallel_union_buckets(
         )
 
     if not use_threads:
-        return {key: _union_one(key, pieces)
-                for key, pieces in buckets.items()}
+        return {key: _sanitise_unioned_shape(shape, key)
+                for key, shape in _clipper_fuse.fuse_buckets(list(buckets.items()), grid)}
 
     import concurrent.futures
     import os
@@ -2425,9 +2526,9 @@ def _sanitise_unioned_shape(
     input that collapses to a mixed result needs the polygonal parts picked
     out. ``key`` is used only for diagnostic logging.
     """
-    if shape is None or shape.is_empty:
+    if isinstance(shape, (shapely.geometry.Polygon, shapely.geometry.MultiPolygon)):
         return shape
-    if shape.geom_type in ("Polygon", "MultiPolygon"):
+    if shape is None or shape.is_empty:
         return shape
     poly = _keep_polygonal(shape)
     if poly.is_empty or poly.area <= 0.0:

@@ -68,6 +68,47 @@ _PEAK_PERCENTILE = 99.9
 _SUPPLY_TERMS = {"SINK": ("P", "N"), "REGULATOR": ("IN_P", "IN_N")}
 
 
+def _peak_density(values: np.ndarray) -> float:
+    if values.size >= 100:
+        return float(np.percentile(values, _PEAK_PERCENTILE))
+    return float(values.max())
+
+
+def _check_peak_density(parts, densities, peak, marker):
+    """Audit the percentile without changing the saved field or its marker.
+
+    The linear voltage interpolant is constant when all three corner
+    voltages are equal. The historical gradient formula can nevertheless
+    produce large spurious currents by cancellation on very small faces.
+    Only faces at or above the lower percentile bracket can move the result.
+    """
+    if not peak > 0:
+        return peak
+    lower = densities[marker]
+    offset = 0
+    for _, tri, pot, *_ in parts:
+        section = densities[offset:offset + len(tri)]
+        offset += len(tri)
+        high = np.flatnonzero((section >= lower) & (section > 0))
+        if high.size:
+            a, b, c = pot[tri[high]].T
+            if np.any((a == b) & (a == c)):
+                break
+    else:
+        return peak
+
+    # A suspect maximum alone proves little. Recompute the same statistic
+    # over the same faces, including all zero-gradient triangles at zero.
+    checked = densities.copy()
+    offset = 0
+    for _, tri, pot, *_ in parts:
+        section = checked[offset:offset + len(tri)]
+        offset += len(tri)
+        a, b, c = pot[tri].T
+        section[(a == b) & (a == c)] = 0.0
+    return _peak_density(checked)
+
+
 def build_report(
     solution,
     metadata: dict,
@@ -137,6 +178,9 @@ def build_report(
         except Exception:
             fypa_version = "?"
 
+    from fypa.solve_quality import quality_note
+    mesher = metadata.get("mesher_config") or {}
+    quality = str(mesher.get("quality", "standard" if mesher else ""))
     report = Report(
         project_name=str(metadata.get("project_name") or "Untitled"),
         prjpcb_path=str(metadata.get("prjpcb_path") or ""),
@@ -150,6 +194,8 @@ def build_report(
         solve_stale=solve_stale,
         source_kind=source_kind,
         analyses=_analyses_label(rails, metadata),
+        solve_quality=quality,
+        quality_note=quality_note(quality, mesher),
         setup_rows=_setup_rows(metadata, solution, settings, solve_stale),
         stackup_rows=_stackup_rows(metadata),
         messages=list(messages or []),
@@ -419,15 +465,13 @@ class _Context:
             return None
         j_all = np.concatenate(j_faces)
         xy_all = np.concatenate(j_xy)
-        if j_all.size >= 100:
-            peak = float(np.percentile(j_all, _PEAK_PERCENTILE))
-        else:
-            peak = float(j_all.max())
+        peak = _peak_density(j_all)
         under = np.flatnonzero(j_all <= peak)
         i_pk = int(under[np.argmax(j_all[under])]) if under.size else 0
         stats = {
             "parts": parts, "loss": loss, "v_min": v_min[0],
             "v_min_xy": v_min[1], "v_max": v_max, "peak_j": peak,
+            "checked_peak_j": _check_peak_density(parts, j_all, peak, i_pk),
             "peak_j_xy": (float(xy_all[i_pk, 0]), float(xy_all[i_pk, 1])),
         }
         self._layer_cache[key] = stats
@@ -656,7 +700,9 @@ class _Context:
         # One row per physical layer, merging the rail's nets on it.
         by_phys: dict[str, LayerResult] = {}
         v_range: dict[str, tuple[float, float]] = {}
+        checked_by_phys = {}
         for phys, net, st in results:
+            checked_by_phys[phys] = max(checked_by_phys.get(phys, 0.0), st["checked_peak_j"])
             lr = by_phys.get(phys)
             if lr is None:
                 by_phys[phys] = LayerResult(
@@ -677,10 +723,21 @@ class _Context:
                     lr.peak_j_xy = st["peak_j_xy"]
         for lr in by_phys.values():
             lr.share = lr.loss_w / total_loss if total_loss > 0 else 0.0
+            checked = checked_by_phys[lr.layer]
+            if lr.peak_j_a_per_mm2 - checked > max(0.01 * lr.peak_j_a_per_mm2, 0.001):
+                lr.checked_peak_j_a_per_mm2 = checked
         rail.layers = list(by_phys.values())
         rail.loss_w = total_loss if results else None
         rail.peak_j_a_per_mm2 = max(
             (lr.peak_j_a_per_mm2 for lr in rail.layers), default=None)
+        if rail.peak_j_a_per_mm2 is not None:
+            checked = max(checked_by_phys.values())
+            peak = rail.peak_j_a_per_mm2
+            if peak - checked > max(0.01 * peak, 0.001):
+                rail.peak_j_note = (
+                    "Roundoff may inflate this peak. Setting current to zero on "
+                    "triangles with identical vertex voltages gives "
+                    f"{checked:.3g} A/mm². Verify the hotspot on a refined mesh.")
         if worst is not None and worst[2] is not None:
             rail.worst_point = (worst[1], float(worst[2][0]),
                                 float(worst[2][1]))
@@ -712,6 +769,24 @@ class _Context:
             rail.thermal_note = ("Not analysed. Electrothermal coupling was "
                                  "off for this solve.")
             return
+        # Use the final relaxed field, including any board spreading. A
+        # local power-density estimate is only meaningful for the old model.
+        solution = self.sampler.solution
+        rises = [
+            getattr(solution.layer_solutions[self.sampler.index_by_pair[pair]],
+                    "max_temperature_rise_c", None)
+            for pair in self.rail_layers(rail.name)
+        ]
+        peak = max((value for value in rises if value is not None), default=None)
+        if peak is not None:
+            rail.max_temp_rise_c = peak
+            model = "board heat spreading" if cfg.get("spreading") else "local cooling"
+            rail.thermal_note = (
+                f"Maximum over the rail's solved copper triangles with {model}.")
+            return
+        if cfg.get("spreading"):
+            rail.thermal_note = "The saved solve has no temperature field for this rail."
+            return
         h = _float(cfg.get("heat_transfer_w_per_m2k"))
         if not h:
             rail.thermal_note = "Not analysed: no heat-transfer coefficient."
@@ -730,9 +805,9 @@ class _Context:
         # (p in W/mm², h in W/m²K).
         rail.max_temp_rise_c = peak_pd * 1e6 / h
         rail.thermal_note = (
-            f"Local temperature-rise estimate from copper loss alone, "
-            f"h = {h:g} W/m²K, no lateral spreading. Resistivity was "
-            "iterated with temperature in the solve.")
+            f"Local estimate from copper loss at h = {h:g} W/m²K, without spreading. "
+            "Uses the 99.9th percentile on layers with at least 100 triangles "
+            "and the maximum on smaller layers.")
 
     # --- figures ---------------------------------------------------------------
 
@@ -876,6 +951,7 @@ def _setup_rows(metadata: dict, solution, settings: ReportSettings,
                  + (f" · min angle {mesher.get('minimum_angle_deg', 0):g}°"
                     f" · max size {mesher.get('maximum_size_mm', 0):g} mm"
                     if mesher else "")))
+    from fypa.solve_quality import cuda_note
     stats = metadata.get("solver_stats") or {}
     info = getattr(solution, "solver_info", None) or {}
     if stats or info:
@@ -886,6 +962,8 @@ def _setup_rows(metadata: dict, solution, settings: ReportSettings,
                      + (f" · residual {res:.2g}" if res is not None else "")
                      + (f" · ground-node current {gnd * 1e3:.3g} mA"
                         if gnd is not None else "")))
+    if note := cuda_note(info):
+        rows.append(("CUDA", note))
     thermal = metadata.get("thermal_config") or {}
     rows.append(("Electrothermal", "On" if thermal.get("enabled") else "Off"))
     rows.append(("Via current limit", f"{settings.via_limit_a:g} A per via"))
@@ -911,8 +989,8 @@ def _setup_rows(metadata: dict, solution, settings: ReportSettings,
                  "plus maximum minus nominal (the rail lightly loaded). An "
                  "SMPS drawing more input current at a low input is not "
                  "included."))
-    rows.append(("Solve status", "Stale: the design was edited after this "
-                 "solve" if solve_stale else "Current"))
+    rows.append(("Solve status", "Stale. Re-solve to check the current "
+                 "project and settings." if solve_stale else "Current"))
     return rows
 
 

@@ -262,3 +262,43 @@ def test_default_path(qapp, tmp_path):
     t, exp = _table(qapp, file_stem=lambda: "My/Board",
                     start_dir=lambda: str(tmp_path))
     assert exp.default_path() == str(tmp_path / "My_Board-test-table.csv")
+
+
+def test_displayed_draft_labels_exports_without_changing_rows(
+        qapp, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtWidgets import QFileDialog
+
+    from fypa.viewer.table_export import viewer_table_export
+
+    table, _ = _table(qapp)
+    bar, clipboard = Mock(), Mock()
+    viewer = SimpleNamespace(metadata={"project_name": "Board"},
+                             statusBar=lambda: bar)
+    export = viewer_table_export(viewer, table, "Nodes")
+    assert export.default_path() == "Board-nodes.csv"
+    original = export.csv_text()
+    tsv = export.tsv_text()
+    viewer.metadata["mesher_config"] = {"quality": "draft"}
+    assert export.default_path() == "Board-draft-approximate-nodes.csv"
+    target = tmp_path / "explicit.csv"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName",
+                        lambda *a, **kw: (str(target), ""))
+    assert export.export_dialog(plain=False, excel=False) == str(target)
+    assert target.read_bytes() == original.encode("utf-8-sig")
+    assert "Draft solve (approximate)" in bar.showMessage.call_args.args[0]
+
+    # A comparison also carries the warning if only its other side is Draft.
+    viewer._whatif_diff = {"metadata": viewer.metadata}
+    viewer.metadata = {"project_name": "Board", "mesher_config": {"quality": "accurate"}}
+    monkeypatch.setattr(QGuiApplication, "clipboard", lambda: clipboard)
+    export.copy_view()
+    clipboard.setText.assert_called_once_with(tsv)
+    assert "Draft solve (approximate)" in bar.showMessage.call_args.args[0]
+    viewer._whatif_diff = None
+    export.copy_view()
+    assert "Draft" not in bar.showMessage.call_args.args[0]
+    assert export.default_path() == "Board-nodes.csv"

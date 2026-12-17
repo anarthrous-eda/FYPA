@@ -122,6 +122,7 @@ def label_points(
     """
     import shapely
     from shapely import geometry as _sg
+    from fypa._pour_repair import is_valid
 
     xs = np.asarray(xs, dtype=np.float64)
     ys = np.asarray(ys, dtype=np.float64)
@@ -142,7 +143,7 @@ def label_points(
                 continue
             if shp.is_empty:
                 continue
-            if not shp.is_valid:
+            if not is_valid(shp):
                 shp = shp.buffer(0)
                 if shp.is_empty:
                     continue

@@ -8,6 +8,7 @@ CLI entry point. Subcommands:
   load          Full pipeline (extract → geometry → annotations) with a
                 solve-readiness verdict.
   solve         Run the FEM solver and pickle the solution.
+  check         Solve and print report numbers as JSON without a viewer file.
   show          Open the interactive solution viewer for a pickled solution.
   gui           Open the viewer and import a .PrjPcb (same as File > Import).
   paraview      Export a pickled solution to ParaView VTK.
@@ -35,14 +36,14 @@ import pickle
 from fypa.pickle_io import GilYieldingWriter as _GilYieldingWriter  # noqa: E402
 
 from fypa.altium.annotations import _describe_directive, parse_annotations
-from fypa.altium.extract import extract_project
+from fypa.altium.extract import extract_project, paused_gc
 from fypa.altium_geometry import _save_quicklook, build_layer_geometries
 from fypa.altium.loader import (
     build_solve_metadata,
     load_project,
     solve_problem_adaptive,
 )
-from fypa.lean_solution import LeanSolution, to_lean_solution
+from fypa.lean_solution import LeanSolution, dump_with_copper, metadata_for_write, to_lean_solution
 from pdnsolver import mesh as _pdn_mesh
 from pdnsolver import solver as _pdn_solver
 
@@ -62,24 +63,10 @@ if getattr(sys, "frozen", False):
 else:
     _LOG_FILE: Path = _REPO_ROOT / "log" / "fypa.log"
 
-# --- v1 known-issue mitigations ---------------------------------------------
-# A previous mitigation here suppressed all disconnected-mesh generation for
-# performance. That turned out to be INCORRECT for nets whose copper is
-# "disconnected" in padne's via-coupling graph but IS connected through lumped
-# elements (e.g. +3V3L_REG_O: tiny regulator-output copper with no vias, but
-# connected to the rest of the circuit through a SOURCE and a SERIES ferrite
-# bead). With an empty mesh, padne has no FEM nodes for the lumped-element
-# terminals to attach to. PSU2 and FB6 silently lose their connections, the
-# downstream rail (+3V3L) ends up with no source, and the solver injects a
-# large ground-balancing current (~37 A for a 70 mΩ ferrite bead) to prevent
-# a singular matrix - producing garbage voltages (0.4 V instead of 3.3 V).
-#
-# The performance concern (hundreds of tiny stubs → slow triangulation) is now
-# handled by fypa.altium.loader._filter_stub_pieces and _drop_unreachable_layers,
-# which remove isolated copper from padne's Problem before it reaches the
-# mesher. The remaining "disconnected" components are few and small (legitimate
-# copper areas connected only via lumped elements). Letting padne mesh them
-# normally is correct and fast enough.
+# The FEM connectivity graph includes lumped elements. A tiny island
+# reached only through a source and a series resistor still needs its
+# terminals and connected mesh. Only the standalone padne viewer needs
+# the separate display-only triangulation of powered-off copper.
 
 
 __version__ = "2.1.0"
@@ -167,18 +154,28 @@ def _build_parser() -> argparse.ArgumentParser:
         ``None`` so the launcher Settings tab is left alone unless the user
         passes the flags explicitly.
         """
-        default = _pdn_mesh.Mesher.Config()
+        from fypa.solve_quality import QUALITY_NOTES
         sp_.add_argument(
-            "--mesh-angle", type=float,
-            default=(None if optional else default.minimum_angle),
-            help="Minimum-angle constraint (degrees) for mesh triangles"
-                 + (" (default: Settings tab)" if optional else ""),
+            "--backend", choices=("cpu", "cuda"), type=str.lower,
+            help="Select the linear solver for this session. CUDA is experimental, "
+                 "requires the optional NVIDIA runtime on Windows and falls back "
+                 "to the CPU. Defaults to CPU unless FYPA_CUDSS=1.",
         )
         sp_.add_argument(
-            "--mesh-size", type=float,
-            default=(None if optional else default.maximum_size),
+            "--quality", choices=tuple(QUALITY_NOTES), type=str.lower,
+            default=None if optional else "standard",
+            help="Solve quality. Standard uses the manual mesh options. "
+                 "Accurate uses 0.3 mm. Draft is approximate and can miss hotspots.",
+        )
+        sp_.add_argument(
+            "--mesh-angle", type=float, default=None,
+            help="Minimum-angle constraint (degrees) for mesh triangles"
+                 + (" (default: Settings tab)" if optional else " (default 20)"),
+        )
+        sp_.add_argument(
+            "--mesh-size", type=float, default=None,
             help="Maximum edge size for mesh triangles (mm)"
-                 + (" (default: Settings tab)" if optional else ""),
+                 + (" (default: Settings tab)" if optional else " (default 0.6)"),
         )
         # Tri-state on ``gui``: unset defers to the persisted Settings-tab
         # preference, so without the negative flag a user whose preference is
@@ -224,12 +221,61 @@ def _build_parser() -> argparse.ArgumentParser:
                  "across the board",
         )
 
+    def _add_report_args(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument("--detail", choices=("failing", "all", "summary"),
+                        default="failing",
+                        help="failing (default): full detail for rails with "
+                             "issues; all: every rail in full; summary: "
+                             "executive summary only.")
+        sp.add_argument("--via-limit", type=float, default=1.0, metavar="A",
+                        help="Via current limit in amps (default 1).")
+        sp.add_argument("--margin-warn-pct", type=float, default=1.0,
+                        metavar="PCT",
+                        help="Warn when a load meets PDN_MIN_V by less than this "
+                             "share of nominal (default 1).")
+        sp.add_argument("--drop-budget-pct", type=float, default=None,
+                        metavar="PCT",
+                        help="Fail any load whose drop exceeds this share of "
+                             "nominal (default: no budget).")
+        sp.add_argument("--j-limit", type=float, default=None, metavar="A_PER_MM2",
+                        help="Warn on copper current density above this, in A/mm² "
+                             "of copper cross-section (default: no limit).")
+        sp.add_argument("--author", default="")
+        sp.add_argument("--revision", default="")
+        sp.add_argument("--fail-on", choices=("fail", "warn", "never"),
+                        default="never",
+                        help="Exit with status 1 when the report has a failure "
+                             "(fail) or a failure or warning (warn) - for CI.")
+
+    def _add_solve_args(solve_parser: argparse.ArgumentParser) -> None:
+        solve_parser.add_argument("prjpcb", type=Path, help=_PROJECT_ARG_HELP)
+        _add_mesh_args(solve_parser)
+        _add_pcbdoc_arg(solve_parser)
+        _add_pdn_json_arg(solve_parser)
+        solve_parser.add_argument(
+            "--saved-setup", action="store_true",
+            help="Require the saved FYPA copper names and editor directives. "
+                 "Stop if they are missing or need review.")
+
     sp = sub.add_parser("solve", help="Solve the FEM problem and pickle the solution")
-    sp.add_argument("prjpcb", type=Path, help=_PROJECT_ARG_HELP)
+    _add_solve_args(sp)
     sp.add_argument("output", type=Path, help="Path to write the pickled solution to")
-    _add_mesh_args(sp)
-    _add_pcbdoc_arg(sp)
-    _add_pdn_json_arg(sp)
+
+    sp = sub.add_parser(
+        "check", help="Solve and print the numerical report as JSON in one process",
+        description="Run the electrical solve and print report JSON. Skips viewer "
+                    "overlays, Copper ROI sensitivities and the solution file.")
+    _add_solve_args(sp)
+    _add_report_args(sp)
+    sp.add_argument(
+        "-o", "--output", type=Path, metavar="FILE.json", dest="json_output",
+        help="Write the numerical report to this JSON file instead of stdout. "
+             "Required for the windowed FYPA.exe.")
+    sp.add_argument(
+        "--load-scale", action="append", type=float, metavar="FACTOR",
+        help="Multiply active SINK currents by this nonnegative factor. Repeat "
+             "to check several levels in one process and write a JSON cases array.")
+    sp.set_defaults(output=None, json=True, format=None)
 
     sp = sub.add_parser("show", help="Open the interactive solution viewer")
     sp.add_argument("solution", type=Path)
@@ -267,30 +313,7 @@ def _build_parser() -> argparse.ArgumentParser:
                          "an output file, print them to stdout as JSON and "
                          "write no report (no figures are drawn, so it is "
                          "quicker).")
-    sp.add_argument("--detail", choices=("failing", "all", "summary"),
-                    default="failing",
-                    help="failing (default): full detail for rails with "
-                         "issues; all: every rail in full; summary: "
-                         "executive summary only.")
-    sp.add_argument("--via-limit", type=float, default=1.0, metavar="A",
-                    help="Via current limit in amps (default 1).")
-    sp.add_argument("--margin-warn-pct", type=float, default=1.0,
-                    metavar="PCT",
-                    help="Warn when a load meets PDN_MIN_V by less than this "
-                         "share of nominal (default 1).")
-    sp.add_argument("--drop-budget-pct", type=float, default=None,
-                    metavar="PCT",
-                    help="Fail any load whose drop exceeds this share of "
-                         "nominal (default: no budget).")
-    sp.add_argument("--j-limit", type=float, default=None, metavar="A_PER_MM2",
-                    help="Warn on copper current density above this, in A/mm² "
-                         "of copper cross-section (default: no limit).")
-    sp.add_argument("--author", default="")
-    sp.add_argument("--revision", default="")
-    sp.add_argument("--fail-on", choices=("fail", "warn", "never"),
-                    default="never",
-                    help="Exit with status 1 when the report has a failure "
-                         "(fail) or a failure or warning (warn) - for CI.")
+    _add_report_args(sp)
 
     sp = sub.add_parser(
         "export-z",
@@ -445,43 +468,49 @@ def _require_pyside6(command: str) -> bool:
         return False
 
 
-def _solve_loaded(loaded, args) -> tuple[LeanSolution, dict]:
-    """Run the FEM solver against a LoadedProject. Returns a lean numeric
-    solution + metadata dict. The padne :class:`Solution` is converted
-    to :class:`LeanSolution` immediately so the heavy half-edge mesh
-    structures can be garbage-collected before anything downstream
-    touches them - slashes cache pickle size by ~80× on typical boards.
+def _warn_if_draft(quality: str | None) -> None:
+    """Keep the approximation warning separate from machine-readable output."""
+    if quality == "draft":
+        from fypa.solve_quality import QUALITY_NOTES
+        print(f"Draft quality. {QUALITY_NOTES['draft']}", file=sys.stderr)
 
-    On a mesh failure returns ``(None, metadata)`` with ``mesh_failed`` set and
-    ``mesh_failures`` carrying whatever could be localised, so headless
-    ``solve`` can report the bad copper instead of aborting. No stub solution
-    is built: nothing headless writes one, and building it is the expensive
-    part. The GUI worker, which does open a viewer, still uses
-    :func:`package_mesh_failure`.
+
+def _solve_loaded(loaded, args) -> tuple[LeanSolution | None, dict]:
+    """One ordinary solve, discarding the transient per-net copper."""
+    solution, metadata, _ = _solve_case(loaded, args)
+    return solution, metadata
+
+
+def _solve_case(loaded, args, previous_layers=None):
+    """Return the lean solution, metadata and the copper used to build it.
+
+    On mesh failure both the solution and the reusable copper are None.
+    Metadata carries the diagnostics. Only the viewer needs a display stub.
     """
     if not loaded.is_solveable:
         print(loaded.diagnostic_summary(), file=sys.stderr)
         raise SystemExit(1)
     from fypa.altium.loader import SolveSettings as _SolveSettings
-    settings = _SolveSettings()
-    settings.mesh_min_angle_deg = float(args.mesh_angle)
-    settings.mesh_max_size_mm = float(args.mesh_size)
+    settings = _SolveSettings(quality=getattr(args, "quality", None) or "standard")
+    if args.mesh_angle is not None:
+        settings.mesh_min_angle_deg = float(args.mesh_angle)
+    if args.mesh_size is not None:
+        settings.mesh_max_size_mm = float(args.mesh_size)
+    if previous_layers is None:
+        _warn_if_draft(settings.quality)
     if getattr(args, "electrothermal", None):
         settings.electrothermal = True
     if getattr(args, "heat_transfer_w_per_m2k", None) is not None:
         settings.heat_transfer_w_per_m2k = float(args.heat_transfer_w_per_m2k)
     if getattr(args, "thermal_local", False):
         settings.thermal_spreading = False
-    if getattr(args, "micro_scale", False):
-        settings.micro_scale = True
-        # Only the tolerances: a caller may have set physics constants of
-        # its own (apply_to_modules would reset them to the defaults).
-        settings.apply_geometry_tolerances()
-    mesher_config = _pdn_mesh.Mesher.Config(
-        minimum_angle=settings.mesh_min_angle_deg,
-        maximum_size=settings.mesh_max_size_mm,
-    )
+    # Set both directions. A previous check in this process may have
+    # used micro-scale tolerances. Leave other physics constants alone.
+    settings.micro_scale = bool(getattr(args, "micro_scale", False))
+    settings.apply_geometry_tolerances()
+    mesher_config = settings.mesher_config()
     adaptive = bool(getattr(args, "adaptive_regulator_gain", False))
+    report_only = getattr(args, "command", None) == "check"
     try:
         (padne_solution, problem, via_segment_records,
          stub_pieces_by_pair, per_net_layers, adaptive_info) = (
@@ -490,6 +519,8 @@ def _solve_loaded(loaded, args) -> tuple[LeanSolution, dict]:
                 mesher_config,
                 adaptive_regulator_gain=adaptive,
                 thermal_config=settings.thermal_config(),
+                per_net_layers=previous_layers,
+                report_only=report_only,
             )
         )
     except _pdn_mesh.MeshingException as mesh_exc:
@@ -506,7 +537,7 @@ def _solve_loaded(loaded, args) -> tuple[LeanSolution, dict]:
         records = build_mesh_failure_records(
             mesh_exc, problem, loaded, per_net_layers,
         )
-        return None, {"mesh_failures": records, "mesh_failed": True}
+        return None, {"mesh_failures": records, "mesh_failed": True}, None
     # Always log the solver diagnostic stats. ground_node_current should be
     # ~0 for a well-posed problem; a large value indicates either an isolated
     # GND copper region (no via path to the chosen reference vertex) or a
@@ -530,6 +561,7 @@ def _solve_loaded(loaded, args) -> tuple[LeanSolution, dict]:
         )
     metadata = build_solve_metadata(
         loaded, problem,
+        compact_primitives=True, report_only=report_only,
         mesher_config=mesher_config,
         settings=settings,
         solver_info=padne_solution.solver_info,
@@ -538,7 +570,7 @@ def _solve_loaded(loaded, args) -> tuple[LeanSolution, dict]:
         per_net_layers=per_net_layers,
         regulator_adaptive_gain=adaptive_info,
     )
-    return to_lean_solution(padne_solution), metadata
+    return to_lean_solution(padne_solution), metadata, per_net_layers
 
 
 def _load_solution_pickle(path, *, lean_ify: bool = True
@@ -557,7 +589,9 @@ def _load_solution_pickle(path, *, lean_ify: bool = True
     * **Bare** padne ``Solution`` - produced by very old runs;
       metadata is ``None``.
     """
-    with open(path, "rb") as f:
+    # The metadata's millions of coordinate lists all survive this load.
+    # Avoid scanning them repeatedly while unpickling.
+    with open(path, "rb") as f, paused_gc():
         obj = pickle.load(f)
         # Split-format caches (large boards) start with a marker string and
         # stream the rest; dispatch to the chunked reader on that marker so
@@ -623,8 +657,13 @@ else:
 # raw extract / geometry build / annotation parse belongs here.
 _DESIGN_TOOL_SOURCES: tuple[Path, ...] = (
     _PKG_DIR / "altium" / "extract.py",
+    _PKG_DIR / "altium" / "_region_holes.py",
+    _PKG_DIR / "altium" / "_schematic_worker.py",
     _PKG_DIR / "altium" / "annotations.py",
     _PKG_DIR / "altium_geometry.py",
+    _PKG_DIR / "_clipper_fuse.py",
+    _PKG_DIR / "_clipper_native.cpp",
+    _PKG_DIR / "_pour_repair.py",
     _PKG_DIR / "altium" / "loader.py",
     _PKG_DIR / "altium" / "variants.py",
     _PKG_DIR / "gerber" / "extract.py",
@@ -642,9 +681,15 @@ _DESIGN_TOOL_SOURCES: tuple[Path, ...] = (
 _SOLVE_TOOL_SOURCES: tuple[Path, ...] = (
     _PKG_DIR / "cli.py",
     _PKG_DIR / "lean_solution.py",
+    _PKG_DIR / "solve_quality.py",
+    _PKG_DIR / "altium" / "_metadata_geometry.py",
+    _PKG_DIR / "altium" / "_problem_geometry.py",
+    _REPO_ROOT / "pdnsolver" / "__init__.py",
     _REPO_ROOT / "pdnsolver" / "problem.py",
     _REPO_ROOT / "pdnsolver" / "mesh.py",
     _REPO_ROOT / "pdnsolver" / "solver.py",
+    _REPO_ROOT / "pdnsolver" / "thermal.py",
+    _REPO_ROOT / "pdnsolver" / "_native.cpp",
 )
 
 # Combined list - used by old fingerprint helpers + tests.
@@ -849,10 +894,24 @@ def _project_file_fingerprints(prjpcb_path: Path) -> dict[str, tuple[float, int]
 
 
 def _tool_source_hashes(sources: tuple[Path, ...]) -> dict[str, str | None]:
-    """``{absolute_path: sha1_hex_or_None}`` for the given tool source
-    files. Cosmetic edits change the bytes and so invalidate the cache,
-    but that's the price of a simple content-equality check."""
-    return {str(src.resolve()): _content_hash(src) for src in sources}
+    """Identify the installed code used by this cache.
+
+    The frozen build holds its Python code in the executable. In a checkout,
+    hash the relevant files and include the reader version for imports.
+    """
+    if getattr(sys, "frozen", False):
+        from fypa.altium.extract import _frozen_tool_hash
+        return {sys.executable: _frozen_tool_hash(sys.executable)}
+    hashes = {str(src.resolve()): _content_hash(src) for src in sources}
+    if sources in (_DESIGN_TOOL_SOURCES, _CACHE_TOOL_SOURCES):
+        # The install can switch parser versions without changing FYPA.
+        # A top-level hit would bypass the extractor's own version check.
+        from importlib.metadata import PackageNotFoundError, version
+        try:
+            hashes["altium-monkey"] = version("altium-monkey")
+        except PackageNotFoundError:
+            hashes["altium-monkey"] = None
+    return hashes
 
 
 def _design_info_fingerprint(prjpcb_path: Path,
@@ -929,6 +988,11 @@ def _project_fingerprint(prjpcb_path: Path,
         fp["variant"] = variant_name
     if setup_hash:
         fp["setup"] = setup_hash
+    if os.getenv("FYPA_CUDSS") == "1":
+        # A verified device result can still differ at roundoff. Keep it
+        # out of later CPU-only sessions, including split solve caches.
+        fp["experimental_cudss"] = _tool_source_hashes((
+            _PKG_DIR / "_cudss.py", _PKG_DIR / "_cudss_worker.py"))
     return fp
 
 
@@ -973,7 +1037,16 @@ def _design_info_cache_path(prjpcb_path: Path,
 
 def _solve_cache_path(prjpcb_path: Path,
                       pcbdoc_path: Path | None = None) -> Path:
-    return _project_cache_dir(prjpcb_path, pcbdoc_path) / "solve.pkl"
+    name = "solve-cudss.pkl" if os.getenv("FYPA_CUDSS") == "1" else "solve.pkl"
+    return _project_cache_dir(prjpcb_path, pcbdoc_path) / name
+
+
+def _recover_solve_path(prjpcb_path: Path, pcbdoc_path: Path | None = None) -> Path:
+    """Explicit project recovery and export can use an existing CPU result."""
+    path = _solve_cache_path(prjpcb_path, pcbdoc_path)
+    if os.getenv("FYPA_CUDSS") == "1" and not path.exists():
+        return path.with_name("solve.pkl")
+    return path
 
 
 def _per_net_geometry_cache_path(prjpcb_path: Path,
@@ -1132,7 +1205,6 @@ def _read_per_net_geometry_file(f):
     """``(net_state | None, layers)`` from a per-net geometry cache file
     positioned after its fingerprint. Files written before net states were
     kept have the layers straight after the fingerprint."""
-    from fypa.altium.extract import paused_gc
     nxt = pickle.load(f)
     state = None
     if isinstance(nxt, dict) and "_net_state" in nxt:
@@ -1273,7 +1345,6 @@ def _try_load_per_net_geometry(cache_path: Path, fingerprint: dict):
                 log.info("Per-net geometry cache: board or net assignment "
                          "changed - rebuilding.")
                 return None
-            from fypa.altium.extract import paused_gc
             with paused_gc():
                 _state, layers = _read_per_net_geometry_file(f)
     except Exception as e:
@@ -1306,7 +1377,6 @@ def _save_per_net_geometry(cache_path: Path, fingerprint: dict,
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         state = (_per_net_net_state(extracted)
                  if extracted is not None else None)
-        from fypa.altium.extract import paused_gc
         # Saves can run on background threads; two writing one temp file
         # would corrupt it.
         with _GEOMETRY_SAVE_LOCK:
@@ -1398,7 +1468,7 @@ def _cache_path_for(prjpcb_path: Path,
 def _try_load_cached_solution(
     prjpcb_path: Path, current_fp: dict,
     pcbdoc_path: Path | None = None,
-) -> tuple[_pdn_solver.Solution, dict] | None:
+) -> tuple[_pdn_solver.Solution | LeanSolution, dict] | None:
     """Return ``(solution, metadata)`` from the on-disk solve cache if
     its embedded fingerprint matches ``current_fp``; ``None`` otherwise.
     Silently treats unreadable / outdated / corrupt cache files as misses,
@@ -1409,10 +1479,10 @@ def _try_load_cached_solution(
     if not cache_path.exists():
         return None
     try:
-        with open(cache_path, "rb") as f:
+        with open(cache_path, "rb") as f, paused_gc():
             first = pickle.load(f)
             if isinstance(first, str) and first in _SPLIT_CACHE_MARKERS:
-                blob = _load_split_solve_cache(f, first)
+                blob = _load_split_solve_cache(f, first, current_fp=current_fp)
             else:
                 blob = first
     except Exception as e:
@@ -1500,13 +1570,13 @@ _SPLIT_CACHE_MARKER = "split-v4"
 _SPLIT_CACHE_MARKER_V3 = "split-v3"
 _SPLIT_CACHE_MARKERS = (_SPLIT_CACHE_MARKER, _SPLIT_CACHE_MARKER_V3)
 _CHUNKED_LIST_MARKER = "__chunked_list__"
-# Default per-chunk size for long-list fields. Picked so each per-chunk
-# ``pickle.dump`` returns in well under 100 ms - fast enough for the
-# GUI to repaint between chunks (we sleep 1 ms after each).
+# Bound each pickle so the writer has frequent opportunities to yield
+# the GIL, even for thousands of small records.
 _CACHE_CHUNK_SIZE = 200
 
 
-def _dump_chunked_value(writer, value, chunk_size: int = _CACHE_CHUNK_SIZE) -> None:
+def _dump_chunked_value(writer, value, chunk_size: int = _CACHE_CHUNK_SIZE, *,
+                        copper=False) -> None:
     """Pickle one value, transparently chunking long sequences.
 
     A single ``pickle.dump`` of a large list (e.g. ``pads_outline`` on a
@@ -1514,11 +1584,9 @@ def _dump_chunked_value(writer, value, chunk_size: int = _CACHE_CHUNK_SIZE) -> N
     multi-layer board with chunky numpy arrays) is a multi-second C
     call that holds the GIL continuously - the GUI's progress dialog
     freezes mid-animation and Windows raises "Not Responding".
-    Splitting the list into ``chunk_size`` slices and dumping each
-    slice as its own pickle gives us a yield point every few tens of ms
-    (see the ``time.sleep(0.001)`` between dumps). Non-list values
-    pickle in one shot - they're typically small enough that no
-    chunking is needed.
+    Each chunk reaches GilYieldingWriter independently, so it can yield
+    at its normal rate even with small records. Non-list values are
+    typically small enough to pickle in one shot.
 
     ``chunk_size`` can be tuned per call: ``layer_solutions`` entries
     are individually large (each carries multiple numpy arrays), so the
@@ -1528,11 +1596,10 @@ def _dump_chunked_value(writer, value, chunk_size: int = _CACHE_CHUNK_SIZE) -> N
         pickle.dump((_CHUNKED_LIST_MARKER, n),
                     writer, protocol=pickle.HIGHEST_PROTOCOL)
         for i in range(0, n, chunk_size):
-            time.sleep(0.001)
-            pickle.dump(value[i:i + chunk_size],
-                        writer, protocol=pickle.HIGHEST_PROTOCOL)
+            chunk = value[i:i + chunk_size]
+            dump_with_copper(writer, chunk, chunk if copper else None)
     else:
-        pickle.dump(value, writer, protocol=pickle.HIGHEST_PROTOCOL)
+        dump_with_copper(writer, value, value if copper else None)
 
 
 def _load_chunked_value(f):
@@ -1548,6 +1615,7 @@ def _load_chunked_value(f):
     return v
 
 
+@paused_gc()
 def _dump_split_solve_cache(
     f, fingerprint: dict, solution, metadata: dict,
 ) -> None:
@@ -1560,19 +1628,11 @@ def _dump_split_solve_cache(
     dump runs for several seconds - long enough to freeze the GUI
     progress dialog and trip Windows' "Not Responding" watchdog.
 
-    The fix has three layers:
-
-    1. Each top-level field (fingerprint, the three pieces of solution,
-       every metadata key) is its own ``pickle.dump`` so we can
-       ``time.sleep(0.001)`` between them - that's a guaranteed yield
-       point per field.
-
-    2. ``solution.layer_solutions`` is chunked one entry per pickle so
-       each per-layer dump (a few numpy arrays' worth) finishes in tens
-       of ms.
-
-    3. Long-list metadata values (``pads_outline``, ``vias``, etc.) are
-       chunked 200 entries per pickle for the same reason.
+    Each top-level field has its own pickle. We also split the layers
+    into one pickle per layer and long lists of metadata into 200-record
+    chunks. GilYieldingWriter drops the GIL roughly every 30 ms, including
+    during large writes. Sleeping again between all these pickles would
+    add a millisecond per layer and per chunk even for tiny records.
 
     Wire format (each line is one independent pickle in the same file)::
 
@@ -1599,9 +1659,7 @@ def _dump_split_solve_cache(
     t0 = time.monotonic()
     writer = _GilYieldingWriter(f)
     pickle.dump(_SPLIT_CACHE_MARKER, writer, protocol=pickle.HIGHEST_PROTOCOL)
-    time.sleep(0.001)
     pickle.dump(fingerprint, writer, protocol=pickle.HIGHEST_PROTOCOL)
-    time.sleep(0.001)
     log.info("Cache write: marker+fingerprint done (%.2fs)",
              time.monotonic() - t0)
     # Solution: split into (problem, solver_info, layer_solutions) and
@@ -1610,33 +1668,29 @@ def _dump_split_solve_cache(
     # call that holds the GIL for several seconds.
     t = time.monotonic()
     pickle.dump(solution.problem, writer, protocol=pickle.HIGHEST_PROTOCOL)
-    time.sleep(0.001)
     log.info("Cache write: solution.problem done (%.2fs, layers=%d)",
              time.monotonic() - t,
              len(getattr(solution.problem, "layers", []) or []))
     t = time.monotonic()
     pickle.dump(solution.solver_info, writer, protocol=pickle.HIGHEST_PROTOCOL)
-    time.sleep(0.001)
     log.info("Cache write: solution.solver_info done (%.2fs)",
              time.monotonic() - t)
     # The Fixes tab's load ranking; small (two floats per SINK).
     pickle.dump(dict(getattr(solution, "sensitivity", None) or {}),
                 writer, protocol=pickle.HIGHEST_PROTOCOL)
-    time.sleep(0.001)
     t = time.monotonic()
     n_ls = len(solution.layer_solutions)
     _dump_chunked_value(writer, solution.layer_solutions, chunk_size=1)
-    time.sleep(0.001)
     log.info("Cache write: solution.layer_solutions done (%.2fs, chunks=%d)",
              time.monotonic() - t, n_ls)
+    metadata = metadata_for_write(metadata)
     keys = sorted(metadata.keys())
     pickle.dump(keys, writer, protocol=pickle.HIGHEST_PROTOCOL)
     for k in keys:
-        time.sleep(0.001)
         t = time.monotonic()
         v = metadata[k]
         size_hint = (len(v) if hasattr(v, "__len__") else "n/a")
-        _dump_chunked_value(writer, v)
+        _dump_chunked_value(writer, v, copper=k == "all_copper")
         elapsed = time.monotonic() - t
         if elapsed >= 0.1:
             log.info("Cache write: metadata[%s] done (%.2fs, len=%s)",
@@ -1645,12 +1699,19 @@ def _dump_split_solve_cache(
              time.monotonic() - t0)
 
 
-def _load_split_solve_cache(f, marker: str = _SPLIT_CACHE_MARKER) -> dict:
+def _load_split_solve_cache(
+    f, marker: str = _SPLIT_CACHE_MARKER, *, current_fp: dict | None = None,
+) -> dict:
     """Read a split-format solve cache. ``f`` must be positioned just
     after the ``marker`` pickle (i.e. the caller already peeked that
-    marker to dispatch here)."""
+    marker to dispatch here). If a supplied current fingerprint differs,
+    return only the embedded fingerprint so the caller can report a miss."""
     from fypa.lean_solution import LeanSolution
     fingerprint = pickle.load(f)
+    if current_fp is not None and fingerprint != current_fp:
+        # Preserve the caller's normal mismatch diagnostics without reading
+        # the potentially huge solution and metadata of a stale board.
+        return {"fingerprint": fingerprint}
     problem = pickle.load(f)
     solver_info = pickle.load(f)
     has_sensitivity = marker != _SPLIT_CACHE_MARKER_V3
@@ -1678,7 +1739,7 @@ def _load_split_solve_cache(f, marker: str = _SPLIT_CACHE_MARKER) -> dict:
 
 def _save_cached_solution(
     prjpcb_path: Path, fingerprint: dict,
-    solution: _pdn_solver.Solution, metadata: dict,
+    solution: _pdn_solver.Solution | LeanSolution, metadata: dict,
     pcbdoc_path: Path | None = None,
 ) -> bool:
     """Write the solve output + its fingerprint to the cache. Returns
@@ -1690,6 +1751,15 @@ def _save_cached_solution(
     the next load.
     """
     cache_path = _solve_cache_path(prjpcb_path, pcbdoc_path)
+    if "experimental_cudss" in fingerprint:
+        info = getattr(solution, "solver_info", {})
+        if not isinstance(info, dict):
+            info = getattr(info, "__dict__", {})
+        if (info.get("method") not in {"cudss", "cudss-sym"}
+                and info.get("cudss_skipped") not in {"small", "thermal"}):
+            # Keep the latest result for explicit export and linked projects.
+            # A CPU retry must not prevent the next automatic GPU attempt.
+            fingerprint = dict(fingerprint, cpu_fallback=True)
     tmp_path = cache_path.with_suffix(cache_path.suffix + ".tmp")
     try:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1792,7 +1862,6 @@ def _try_load_cached_design_info(
     # On a big board (thousands of pads, many layers) that single pickle.load
     # can run well over a minute, so time it explicitly - file size + duration give a
     # reportable number independent of the GUI's stage breakdown.
-    from fypa.altium.extract import paused_gc
     try:
         size_mb = cache_path.stat().st_size / 1e6
         _ref_before = _design_cache_stat(cache_path)
@@ -1850,7 +1919,6 @@ def _save_cached_design_info(
 ) -> None:
     """Write the LoadedProject + its design-info fingerprint to the
     cache. Failures are non-fatal."""
-    from fypa.altium.extract import paused_gc
     cache_path = _design_info_cache_path(prjpcb_path, pcbdoc_path)
     tmp = cache_path.with_name(cache_path.name + ".tmp")
     try:
@@ -1963,6 +2031,21 @@ _PREPARED_GEOM_KEYS = frozenset({
 })
 
 
+@paused_gc()
+def _dump_solution_pickle(stream, solution, metadata, *, sanitize=False):
+    """Write a standalone solution while skipping repeated cyclic GC scans.
+
+    Large boards create hundreds of thousands of transient pickle buffers.
+    Keep normal reference counting and restore the caller's GC state even
+    if the disk write fails.
+    """
+    data = metadata_for_write(metadata)
+    if sanitize:
+        data = sanitize_metadata_for_pickle(data)
+    layers = data.get("all_copper") if isinstance(data, dict) else None
+    dump_with_copper(stream, {"solution": solution, "metadata": data}, layers)
+
+
 def save_solution_file(path: Path, solution, metadata: dict | None,
                        status=None) -> None:
     """Write a user-saved solution snapshot to ``path``.
@@ -1979,7 +2062,6 @@ def save_solution_file(path: Path, solution, metadata: dict | None,
     The pickle goes to a temp name first so a failed write never clobbers
     an existing good file."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    safe_metadata = sanitize_metadata_for_pickle(metadata)
     if status is not None:
         status.begin(f"Writing solution ({path.name})…")
     tmp = path.with_name(path.name + ".tmp")
@@ -1989,8 +2071,7 @@ def save_solution_file(path: Path, solution, metadata: dict | None,
             if status is not None:
                 from fypa.viewer.save_progress import counting_writer
                 out = counting_writer(f, status)
-            pickle.dump({"solution": solution, "metadata": safe_metadata},
-                        out, protocol=pickle.HIGHEST_PROTOCOL)
+            _dump_solution_pickle(out, solution, metadata, sanitize=True)
         tmp.replace(path)
     except BaseException:
         try:
@@ -2000,38 +2081,162 @@ def save_solution_file(path: Path, solution, metadata: dict | None,
         raise
 
 
+def _restore_cli_setup(loaded):
+    """Explicit opt-in. A partial or missing setup must not pass a design check."""
+    from fypa.altium.loader import clone_loaded_for_edit
+    from fypa.editor_directives import (
+        apply_copper_names, apply_editor_directives, stranded_ideal_sinks,
+    )
+    from fypa.setup_sidecar import load_setup, match_saved
+
+    ex = loaded.extracted
+    saved = load_setup(Path(ex.prjpcb_path), Path(ex.pcbdoc_path), strict=True)
+    if saved is None or saved.is_empty():
+        raise ValueError("No saved FYPA DC setup found for this board.")
+    items = match_saved(saved, ex, loaded.annotations.directives)
+    stranded = stranded_ideal_sinks(loaded, items.applied)
+    if items.held or stranded:
+        raise ValueError(
+            f"Saved setup needs review in FYPA. {len(items.held)} held entries, "
+            f"{len(stranded)} loads without a return path.")
+    logging.getLogger(__name__).info(
+        "Saved setup %s. Restored %d directives, %d copper names, "
+        "%d entries superseded by the schematic.",
+        saved.path, len(items.applied), len(items.copper_names), len(items.superseded))
+    if items.applied or items.copper_names:
+        loaded = clone_loaded_for_edit(loaded)
+        warnings = []
+        if items.copper_names:
+            warnings.extend(apply_copper_names(loaded, items.copper_names))
+        if items.applied:
+            warnings.extend(apply_editor_directives(loaded, items.applied))
+        if warnings:
+            raise ValueError("Saved setup needs review in FYPA. " + " ".join(warnings))
+    return loaded
+
+
 def do_solve(args: argparse.Namespace) -> int:
-    loaded = load_project(args.prjpcb, pcbdoc_selector=args.pcbdoc,
-                          pdn_json=getattr(args, "pdn_json", None),
-                          pdn_corner=getattr(args, "pdn_corner", "typ"),
-                          variant=getattr(args, "variant", None))
+    check = getattr(args, "command", None) == "check"
+    if check:
+        import math
+
+        if any(not math.isfinite(x) or x < 0 for x in args.load_scale or ()):
+            logging.getLogger(__name__).error("Use a nonnegative finite --load-scale.")
+            return 2
+        path = args.json_output
+        if path is None and sys.stdout is None:
+            logging.getLogger(__name__).error("Use check --output FILE.json without a console.")
+            return 2
+        if path is not None and (path.suffix.lower() != ".json"
+                                 or path.name.lower().endswith((".fypa-setup.json", ".pdn.json"))
+                                 or (args.pdn_json and path.resolve() == args.pdn_json.resolve())):
+            logging.getLogger(__name__).error("Choose a separate .json report as --output.")
+            return 2
+    try:
+        loaded = load_project(args.prjpcb, pcbdoc_selector=args.pcbdoc,
+                              pdn_json=getattr(args, "pdn_json", None),
+                              pdn_corner=getattr(args, "pdn_corner", "typ"),
+                              variant=getattr(args, "variant", None),
+                              strict_inputs=check)
+        if check and args.json_output is not None:
+            from fypa.setup_sidecar import fallback_path
+            ex = loaded.extracted
+            fallback = fallback_path(Path(ex.prjpcb_path), Path(ex.pcbdoc_path))
+            if args.json_output.resolve() == fallback.resolve():
+                raise ValueError("Choose a report path separate from the saved setup.")
+        if getattr(args, "saved_setup", False):
+            loaded = _restore_cli_setup(loaded)
+    except (OSError, ValueError) as exc:
+        if sys.stderr is not None:
+            print(exc, file=sys.stderr)
+        else:
+            logging.getLogger(__name__).error("%s", exc)
+        return 2
+    if check:
+        return _check_loads(args, loaded)
     solution, metadata = _solve_loaded(loaded, args)
     # ``mesh_failed``, not the records list: a failure whose geometry was too
     # degenerate to record leaves the list empty, and testing that would pickle
     # an empty stub to args.output and exit 0 as though the board had solved.
     if metadata.get("mesh_failed"):
-        for rec in metadata.get("mesh_failures") or []:
-            summary = rec.get("summary") or "Meshing failed."
-            print(summary, file=sys.stderr)
-        if not metadata.get("mesh_failures"):
-            print("Meshing failed; the offending copper could not be "
-                  "localised.", file=sys.stderr)
-        print(
-            "Meshing failed - solution not written. "
-            "Open the project with `gui` to inspect the bad copper.",
-            file=sys.stderr,
-        )
-        return 1
+        return _mesh_error(metadata)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     # HIGHEST_PROTOCOL: pickle protocol 5 (Python 3.8+) gets out-of-band
     # numpy buffer support automatically for ndarray fields inside the
     # LeanSolution, which shrinks the pickle and speeds up load. Keeps
     # parity with the cache writer below.
     with open(args.output, "wb") as f:
-        pickle.dump({"solution": solution, "metadata": metadata}, f,
-                    protocol=pickle.HIGHEST_PROTOCOL)
+        _dump_solution_pickle(f, solution, metadata)
     print(f"Solution saved to {args.output}")
     return 0
+
+
+def _mesh_error(metadata) -> int:
+    for rec in metadata.get("mesh_failures") or []:
+        summary = rec.get("summary") or "Meshing failed."
+        print(summary, file=sys.stderr)
+    if not metadata.get("mesh_failures"):
+        print("Meshing failed; the offending copper could not be "
+              "localised.", file=sys.stderr)
+    print(
+        "Meshing failed - no result written. "
+        "Open the project with `gui` to inspect the bad copper.",
+        file=sys.stderr,
+    )
+    return 1
+
+
+def _check_loads(args, loaded) -> int:
+    """Each level starts from the original directives and a fresh nonlinear solve."""
+    import json
+
+    from fypa.altium.loader import scaled_current_sinks
+    from fypa.report.model import report_numbers
+
+    cases = []
+    status = 0
+    layers = None
+    for factor in args.load_scale or [None]:
+        case = loaded
+        details = {}
+        if factor is not None:
+            try:
+                case, count = scaled_current_sinks(loaded, factor)
+            except ValueError as exc:
+                logging.getLogger(__name__).error("%s", exc)
+                return 2
+            details = {"load_scale": factor, "scaled_sinks": count}
+            logging.getLogger(__name__).info("Checking %d SINK currents at %.9g x", count, factor)
+
+        # Only current values changed. Keep the same XY inputs. The solver
+        # still checks all numerical stamps before reusing a factor.
+        solution, metadata, layers = _solve_case(case, args, layers)
+        if metadata.get("mesh_failed"):
+            return _mesh_error(metadata)
+        report, code = _build_cli_report(args, solution, metadata)
+        cases.append({**details, **report_numbers(report)})
+        status = max(status, code)
+        del solution, metadata, report
+
+    data = cases[0] if len(cases) == 1 else {"cases": cases}
+    _write_check(json.dumps(data, indent=2, ensure_ascii=False), args.json_output)
+    return status
+
+
+def _write_check(data: str, dest: Path | None) -> None:
+    """Publish only after every case has solved and rendered successfully."""
+    if dest is None:
+        print(data)
+        return
+
+    import tempfile
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=dest.parent, delete_on_close=False) as f:
+        f.write(data + "\n")
+        f.close()
+        Path(f.name).replace(dest)
+    logging.getLogger(__name__).info("Report written to %s", dest)
 
 
 def do_show(args: argparse.Namespace) -> int:
@@ -2080,18 +2285,26 @@ def do_gui(args: argparse.Namespace) -> int:
         "variant": getattr(args, "variant", None),
     }
     # Only override Settings-tab mesh values when the user passed the flags.
+    if getattr(args, "quality", None) is not None:
+        target["quality"] = args.quality
     if getattr(args, "mesh_angle", None) is not None:
         target["mesh_min_angle_deg"] = float(args.mesh_angle)
     if getattr(args, "mesh_size", None) is not None:
         target["mesh_max_size_mm"] = float(args.mesh_size)
-    # A mesh or adaptive-gain flag means nothing without a solve, so passing
-    # one overrides "Solve automatically on Altium import". Without this the
-    # flags are parsed and silently discarded when that preference is off.
-    target["force_solve"] = bool(
-        target.get("mesh_min_angle_deg") is not None
-        or target.get("mesh_max_size_mm") is not None
-        or adaptive is not None
-    )
+    if getattr(args, "micro_scale", False):
+        target["micro_scale"] = True
+    if getattr(args, "electrothermal", False):
+        target["electrothermal"] = True
+    if getattr(args, "thermal_local", False):
+        target["thermal_spreading"] = False
+    if getattr(args, "heat_transfer_w_per_m2k", None) is not None:
+        target["heat_transfer_w_per_m2k"] = float(args.heat_transfer_w_per_m2k)
+    # Explicit solve inputs take precedence over a load-only preference.
+    target["force_solve"] = getattr(args, "backend", None) is not None or any(
+        target.get(key) is not None for key in (
+            "quality", "mesh_min_angle_deg", "mesh_max_size_mm", "adaptive_regulator_gain",
+            "micro_scale", "electrothermal", "thermal_spreading", "heat_transfer_w_per_m2k",
+        ))
     return altium_viewer.main(None, altium_import_target=target) or 0
 
 
@@ -2128,6 +2341,7 @@ def do_paraview(args: argparse.Namespace) -> int:
     from fypa.altium_geometry import solve_copper_conductivity
     from fypa.paraview_export import export_lean_solution
     solution, metadata = _load_solution_pickle(args.solution, lean_ify=True)
+    _warn_if_draft(((metadata or {}).get("mesher_config") or {}).get("quality"))
     args.output_dir.mkdir(parents=True, exist_ok=True)
     n_files = export_lean_solution(
         solution, args.output_dir,
@@ -2138,13 +2352,6 @@ def do_paraview(args: argparse.Namespace) -> int:
 
 
 def do_report(args: argparse.Namespace) -> int:
-    from fypa.report import (
-        ReportSettings,
-        build_report,
-        report_to_json,
-        write_report,
-    )
-    from fypa.report.model import FAIL, WARN
     json_only = args.output is None
     if json_only and not args.json:
         print("Give a report file to write, or --json to print the numbers.",
@@ -2158,6 +2365,25 @@ def do_report(args: argparse.Namespace) -> int:
         print("This solution pickle carries no metadata (a very old run); "
               "re-solve it to generate a report.", file=sys.stderr)
         return 2
+    from fypa.report import report_to_json, write_report
+
+    report, status = _build_cli_report(args, solution, metadata)
+    _warn_if_draft(report.solve_quality)
+    if json_only:
+        print(report_to_json(report))
+    else:
+        written = write_report(report, args.output, args.format,
+                               json_sidecar=args.json)
+        print(f"{report.verdict()[1]}. Report written to "
+              + ", ".join(str(p) for p in written))
+    return status
+
+
+def _build_cli_report(args: argparse.Namespace, solution, metadata):
+    from fypa.report import ReportSettings, build_report
+    from fypa.report.model import FAIL, WARN
+
+    json_only = args.output is None
     settings = ReportSettings(
         via_limit_a=args.via_limit, margin_warn_pct=args.margin_warn_pct,
         drop_budget_pct=args.drop_budget_pct, j_limit_a_per_mm2=args.j_limit,
@@ -2168,20 +2394,10 @@ def do_report(args: argparse.Namespace) -> int:
                         "(Reports > Generate Report…), not from the command "
                         "line.",
         render_figures=not json_only, topology=not json_only)
-    severity, headline, _why = report.verdict()
-    if json_only:
-        # Nothing else may go to stdout: the caller parses it.
-        print(report_to_json(report))
-    else:
-        written = write_report(report, args.output, args.format,
-                               json_sidecar=args.json)
-        print(f"{headline}. Report written to "
-              + ", ".join(str(p) for p in written))
-    if args.fail_on == "fail" and severity == FAIL:
-        return 1
-    if args.fail_on == "warn" and severity in (FAIL, WARN):
-        return 1
-    return 0
+    severity, _, _ = report.verdict()
+    failed = ((args.fail_on == "fail" and severity == FAIL)
+              or (args.fail_on == "warn" and severity in (FAIL, WARN)))
+    return report, int(failed)
 
 
 def _export_z_solution(source: Path, pcbdoc: str | None):
@@ -2200,7 +2416,7 @@ def _export_z_solution(source: Path, pcbdoc: str | None):
         if proj.solve_pickle and Path(proj.solve_pickle).exists():
             return Path(proj.solve_pickle), proj
         if proj.prjpcb_path:
-            cand = _solve_cache_path(
+            cand = _recover_solve_path(
                 Path(proj.prjpcb_path),
                 Path(proj.pcbdoc_path) if proj.pcbdoc_path else None)
             if cand.exists():
@@ -2210,7 +2426,7 @@ def _export_z_solution(source: Path, pcbdoc: str | None):
             "open it in FYPA and solve, then export again.")
     if suffix == ".kicad_pro":
         source = source.with_suffix(".kicad_pcb")
-    cand = _solve_cache_path(source, _resolve_pcbdoc(source, pcbdoc))
+    cand = _recover_solve_path(source, _resolve_pcbdoc(source, pcbdoc))
     if not cand.exists():
         raise FileNotFoundError(
             f"No solve of {source.name} in FYPA's cache - solve it in FYPA "
@@ -2236,6 +2452,10 @@ def do_export_z(args: argparse.Namespace) -> int:
         print(str(e), file=sys.stderr)
         return 2
     solution, metadata = _load_solution_pickle(sol_path, lean_ify=True)
+    if fypa_project is not None:
+        warning = fypa_project.recovered_solve_warning(sol_path, metadata)
+        if warning:
+            print(f"Warning: {warning}", file=sys.stderr)
     if metadata is None:
         print("This solution pickle carries no metadata (a very old run); "
               "re-solve it first.", file=sys.stderr)
@@ -2294,6 +2514,7 @@ _DISPATCH = {
     "annotations": do_annotations,
     "load": do_load,
     "solve": do_solve,
+    "check": do_solve,
     "show": do_show,
     "gui": do_gui,
     "gerber-gui": do_gerber_gui,
@@ -2315,6 +2536,9 @@ def main(argv: list[str] | None = None) -> int:
         from fypa import altium_viewer
         return altium_viewer.main(None) or 0
     args = parser.parse_args(argv)
+    if (getattr(args, "quality", None) in ("draft", "accurate")
+            and (args.mesh_angle is not None or args.mesh_size is not None)):
+        parser.error("Use --quality standard for manual --mesh-size or --mesh-angle values.")
     _setup_logging(args.debug)
     # A KiCad design is keyed by its board everywhere (caches, recents, the
     # .fypa), so a picked .kicad_pro becomes the .kicad_pcb beside it.
@@ -2323,7 +2547,23 @@ def main(argv: list[str] | None = None) -> int:
         args.prjpcb = prj.with_suffix(".kicad_pcb")
     if isinstance(prj, Path):
         _warn_if_board_only(args)
-    return _DISPATCH[args.command](args)
+    dispatch = _DISPATCH[args.command]
+    if getattr(args, "backend", None) is None:
+        return dispatch(args)
+
+    # The importer, Qt workers and solver must agree on both the backend
+    # and its cache file. Scope this process setting to the CLI invocation.
+    previous = os.environ.get("FYPA_CUDSS")
+    os.environ["FYPA_CUDSS"] = "1" if args.backend == "cuda" else "0"
+    try:
+        return dispatch(args)
+    finally:
+        if previous is None:
+            os.environ.pop("FYPA_CUDSS", None)
+        else:
+            os.environ["FYPA_CUDSS"] = previous
+        if args.backend == "cuda" and previous != "1":
+            _pdn_solver._drop_gpu_cache()
 
 
 def _warn_if_board_only(args: argparse.Namespace) -> None:

@@ -126,6 +126,74 @@ def _report(rails, design=()):
                   rails=rails, design_findings=list(design))
 
 
+def test_peak_audit_checks_the_percentile_and_preserves_the_field():
+    import numpy as np
+
+    from fypa.report.collect import _check_peak_density, _peak_density
+
+    def part(n, equal):
+        tri = np.tile(np.arange(3), (n, 1))
+        pot = np.array([3.0, 3.0, 3.0 if equal else 3.1])
+        return None, tri, pot
+
+    # One spurious maximum outside the percentile cannot trigger a warning.
+    current = np.r_[np.ones(1001), 500.0]
+    p = _peak_density(current)
+    assert p == 1.0
+    assert _check_peak_density([part(1001, False), part(1, True)], current, p, 0) == p
+    # At 101 faces the upper neighbour of the interpolated percentile
+    # matters even if the marker is on the genuine lower neighbour.
+    current = np.r_[np.ones(100), 500.0]
+    p = _peak_density(current)
+    assert 400.0 < p < 500.0
+    assert _check_peak_density([part(100, False), part(1, True)], current, p, 0) == 1.0
+    assert _check_peak_density([part(101, False)], current, p, 0) == p
+    assert current[-1] == 500.0
+
+
+@pytest.mark.parametrize("other_peak", [0.2, 0.999, 2.0])
+def test_peak_warning_checks_the_whole_rail_without_changing_verdict(other_peak):
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from fypa.report.collect import _Context
+    from fypa.report.html import render_html
+    from fypa.report.model import design_rows, report_to_json
+
+    def layer(equal, peak):
+        return SimpleNamespace(
+            vertex_xys=[np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])],
+            triangles=[np.array([[0, 1, 2]])],
+            potentials=[np.array([3.0, 3.0, 3.0 if equal else 3.1])],
+            power_densities=[np.array([peak * peak])],
+        )
+
+    solution = SimpleNamespace(
+        layer_solutions=[layer(True, 1.0), layer(False, other_peak)],
+        problem=SimpleNamespace(layers=[SimpleNamespace(conductance=1.0)] * 2))
+    sampler = SimpleNamespace(solution=solution,
+                              index_by_pair={("Top", "VDD"): 0, ("Bottom", "VDD"): 1})
+    ctx = _Context(sampler, {}, [], {}, {"VDD": ["VDD"]}, {}, ReportSettings())
+    rail = _rail([])
+    report = _report([rail])
+    before = report.verdict()
+    ctx._copper(rail)
+    assert report.verdict() == before
+    assert rail.peak_j_a_per_mm2 == max(r.peak_j_a_per_mm2 for r in rail.layers)
+    expected = other_peak < 0.99
+    assert bool(rail.peak_j_note) is expected
+    assert ("Peak current density" in dict(design_rows(report))) is expected
+    assert ("Roundoff may inflate" in render_html(report)) is expected
+    encoded = json.loads(report_to_json(report))
+    assert encoded["rails"][0]["peak_j_note"] == rail.peak_j_note
+    top, bottom = encoded["rails"][0]["layers"]
+    assert top["checked_peak_j_a_per_mm2"] == 0.0
+    assert bottom["checked_peak_j_a_per_mm2"] is None
+    report.settings.detail = "all"
+    assert "The layer check gives Top 0 A/mm²" in render_html(report)
+
+
 @pytest.mark.parametrize("loads, severity, headline", [
     ([_load(0.99, min_v=0.9)], PASS, "All 1 rail passed"),
     ([_load(0.99)], UNCHECKED, "1 rail assessed, 1 result not checked "

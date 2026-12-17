@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import logging
 import threading
 import time
+import weakref
 from pathlib import Path
+from typing import TYPE_CHECKING, NamedTuple
 from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QInputDialog,
@@ -17,7 +20,10 @@ from PySide6.QtWidgets import (
 )
 
 from fypa.viewer.prefs import load_solve_in_subprocess
-from fypa.viewer.session import _retire_thread
+from fypa.viewer.session import _TERMINATING_SOLVERS, _reset_after_terminate, _retire_thread
+
+if TYPE_CHECKING:
+    from fypa.altium._metadata_geometry import ViewerGeometry
 
 
 class _SolveProgressUpdater(QObject):
@@ -320,6 +326,50 @@ class _CapLoopWorker(QThread):
                 self.failed.emit(f"{type(e).__name__}: {e}")
 
 
+class _BoardCopper(NamedTuple):
+    owner: weakref.ReferenceType
+    key: tuple
+    layers: tuple
+    overlays: ViewerGeometry
+
+
+# One pristine LoadedProject owns this slot. A later successful solve can
+# replace it. Never put the geometry in the serializable project itself.
+_last_copper: _BoardCopper | None = None
+_COPPER_BUDGET = 224 * 1024 * 1024
+
+
+def _release_copper(ref):
+    global _last_copper
+    entry = _last_copper
+    if entry is not None and entry.owner is ref:
+        _last_copper = None
+
+
+def _copper_headroom():
+    from pdnsolver.solver import _available_memory
+
+    return _available_memory() >= 2 << 30
+
+
+def _capture_copper(owner, key, layers):
+    """Keep only modest canonical all-net prebuilds, never a lazy solve result."""
+    try:
+        import numpy as np
+        import shapely
+        from fypa.altium._metadata_geometry import ViewerGeometry
+
+        shapes = np.asarray([g.shape for g in layers], dtype=object)
+        # Approximate native retention including polygon and layer overhead.
+        size = (24 * int(shapely.get_num_coordinates(shapes).sum())
+                + 256 * int(shapely.get_num_geometries(shapes).sum())
+                + 512 * len(layers))
+        if size <= _COPPER_BUDGET and not np.any(shapely.get_precision(shapes)):
+            return _BoardCopper(weakref.ref(owner, _release_copper), key,
+                                tuple(layers), ViewerGeometry(owner.extracted))
+    except Exception:
+        logging.getLogger(__name__).debug("Skipping in-memory copper.", exc_info=True)
+    return None
 
 
 class _SolveWorker(QThread):
@@ -713,6 +763,7 @@ class _SolveWorker(QThread):
         with _timer.stage("Build stub metadata"):
             metadata = build_solve_metadata(
                 loaded, None,
+                compact_primitives=True,
                 settings=self._settings,
                 per_net_layers=per_net_layers,
                 stub_pieces_by_pair=stub_pieces_by_pair,
@@ -825,6 +876,9 @@ class _SolveWorker(QThread):
         return self.isInterruptionRequested()
 
     def run(self) -> None:  # type: ignore[override]
+        if _TERMINATING_SOLVERS:
+            self.failed.emit("The previous solve is still stopping. Please try again shortly.")
+            return
         # Bias the OS scheduler toward the GUI thread. The packaging phase
         # (build_solve_metadata + to_lean_solution + cache pickle) is pure
         # Python and holds the GIL continuously; without this the main
@@ -836,7 +890,6 @@ class _SolveWorker(QThread):
                 clone_loaded_for_edit,
                 load_project,
             )
-            from pdnsolver import mesh as _pdn_mesh
 
             # Resolve the PcbDoc up-front so the cache key is stable.
             pcbdoc_resolved: Path | None = None
@@ -909,6 +962,7 @@ class _SolveWorker(QThread):
                     cached = _try_solve_cache(self._prjpcb_path, pcbdoc_resolved,
                                               self._pdn_json, self._pdn_corner,
                                               variant=self._variant,
+                                              settings=self._settings,
                                               setup_hash=self._setup_hash)
                 except Exception as e:
                     logging.getLogger(__name__).warning(
@@ -1060,17 +1114,34 @@ class _SolveWorker(QThread):
                 # Taken before the read, so a save in Altium while it runs
                 # still shows as a change afterwards (design_watch).
                 _files_before = self._design_files_now()
-                with _timer.stage("Extract + load project"):
-                    loaded = load_project(
-                        self._prjpcb_path,
-                        pcbdoc_selector=self._pcbdoc_selector,
-                        no_auto_bridge=self._no_auto_bridge or None,
-                        pdn_json=self._pdn_json,
-                        pdn_corner=self._pdn_corner,
-                        auto_series_max_ohm=self._auto_series_max_ohm,
-                        cache_dir=_extract_cache_dir,
-                        read_cache=self._use_design_cache,
-                        variant=self._variant)
+                # A forced QThread.terminate() here could leave the Python
+                # reader holding the GIL or a child blocked on its pipe. Let
+                # the reader unwind and reap the schematic process first.
+                from concurrent.futures import CancelledError
+                from fypa.altium._schematic_worker import cancellable_import
+
+                def _protect_reader(active: bool) -> None:
+                    self._in_python_packaging = active
+
+                try:
+                    with _timer.stage("Extract + load project"), cancellable_import(
+                            self._cancel_requested, _protect_reader):
+                        loaded = load_project(
+                            self._prjpcb_path,
+                            pcbdoc_selector=self._pcbdoc_selector,
+                            no_auto_bridge=self._no_auto_bridge or None,
+                            pdn_json=self._pdn_json,
+                            pdn_corner=self._pdn_corner,
+                            auto_series_max_ohm=self._auto_series_max_ohm,
+                            cache_dir=_extract_cache_dir,
+                            read_cache=self._use_design_cache,
+                            variant=self._variant)
+                except CancelledError:
+                    if not self._cancel_requested():
+                        raise
+                    return
+                if self._cancel_requested():
+                    return
                 if _files_before:
                     loaded.design_files = _files_before
                 # Persist the freshly-loaded design info so the next run
@@ -1115,12 +1186,14 @@ class _SolveWorker(QThread):
             if self._saved_setup is not None:
                 self._restore_saved_setup(loaded)
 
+            stackup_only = None
             if self._stackup_overrides:
                 self.stage_changed.emit(
                     f"Applying {len(self._stackup_overrides)} stackup "
                     "thickness override(s)…"
                 )
                 loaded = self._apply_stackup_overrides(loaded)
+                stackup_only = loaded.extracted
 
             # Sink overrides and editor directives mutate ``loaded`` in
             # place. Adaptive SMPS gain likewise rewrites regulator gains on
@@ -1299,26 +1372,34 @@ class _SolveWorker(QThread):
 
             if self._cancel_requested():
                 return
-            mesher_config = _pdn_mesh.Mesher.Config(
-                minimum_angle=self._settings.mesh_min_angle_deg,
-                maximum_size=self._settings.mesh_max_size_mm,
-                variable_size_maximum_factor=(
-                    3.0 if getattr(self._settings, "adaptive_mesh", False)
-                    else 1.0
-                ),
-            )
+            mesher_config = self._settings.mesher_config()
 
             # Mesh + solve + package: either in this thread (default) or in a
             # child process (FYPA_SOLVE_SUBPROCESS). Both return the lean
             # ``(solution, metadata)``; ``None`` means cancelled (or, for the
             # subprocess path, a failure that already emitted ``failed``).
+            candidate = None
             if self._use_subprocess:
                 _packaged = self._solve_and_package_subprocess(
                     loaded, mesher_config, _timer,
                     pristine_loaded=pristine_loaded)
             else:
+                self.stage_changed.emit("Loading copper geometry…")
+                with _timer.stage("Load copper geometry"):
+                    # The override changes thickness only. Use the board's
+                    # canonical XY cache while this exact extraction survives.
+                    # build_problem rebinds sheet conductance from the edited
+                    # stackup before meshing. Named copper and punched vias
+                    # must still resolve their own geometry.
+                    source = (pristine_loaded
+                              if stackup_only is loaded.extracted and self._use_design_cache
+                              and not self._copper_names and not self._added_vias
+                              else loaded)
+                    prebuilt, candidate, overlays = self._solve_geometry(
+                        source, pristine_loaded)
                 _packaged = self._solve_and_package_inprocess(
-                    loaded, mesher_config, _timer)
+                    loaded, mesher_config, _timer, prebuilt, overlays)
+                del prebuilt, overlays
             if _packaged is None:
                 return
             new_solution, metadata = _packaged
@@ -1428,6 +1509,11 @@ class _SolveWorker(QThread):
             record_stackup_overrides(metadata, pristine_loaded,
                                      self._stackup_overrides)
             self._attach_restore_report(metadata)
+            global _last_copper
+            if not self._use_subprocess and not _copper_headroom():
+                _last_copper = None
+            elif candidate is not None and not (metadata or {}).get("mesh_failed"):
+                _last_copper = candidate
             self.finished_ok.emit(new_solution, metadata, pristine_loaded)
         except Exception as e:
             import traceback
@@ -1440,7 +1526,44 @@ class _SolveWorker(QThread):
         can kill it directly on cancel."""
         self._solve_child = proc
 
-    def _solve_and_package_inprocess(self, loaded, mesher_config, _timer):
+    def _solve_geometry(self, loaded, pristine):
+        """Read snapped copper. Return a private list, a possible snapshot and overlay inputs."""
+        from fypa import _clipper_fuse
+        from fypa.solve_subprocess import load_per_net_geometry
+
+        global _last_copper
+        key = self._per_net_geometry_key(loaded)
+        # Like the DC matrix, use a low-memory hit once, then let it go.
+        entry = _last_copper
+        room = _copper_headroom()
+        if not room:
+            _last_copper = None
+        token = None
+        # Read-only What-If solves can borrow this entry. Never publish
+        # their results to the base session or its disk cache.
+        if (key is not None and self._use_design_cache
+                and not self._refresh_design_cache and not self._added_vias
+                and not self._copper_names and loaded.extracted is pristine.extracted):
+            token = (key, _clipper_fuse.backend(), _clipper_fuse.clipper_available())
+            if entry is not None and entry.owner() is pristine and entry.key == token:
+                if not entry.overlays.matches(loaded.extracted):
+                    # A replaced extraction with the same net fingerprint may
+                    # have moved vias. Rebuild even if the disk key matches.
+                    return None, None, None
+                # Keep the pristine hover mapping on a hit. Any edited
+                # assignments belong to this solve alone, even on success.
+                overlays = copy.copy(entry.overlays) if room else None
+                return list(entry.layers), None, overlays
+        del entry
+        layers = load_per_net_geometry(
+            loaded, key, read_cache=self._use_design_cache,
+            write_cache=self._write_solve_cache)
+        candidate = (_capture_copper(pristine, token, layers)
+                     if room and self._write_solve_cache and token is not None and layers else None)
+        return layers, candidate, candidate.overlays if candidate else None
+
+    def _solve_and_package_inprocess(self, loaded, mesher_config, _timer,
+                                      prebuilt_layers, overlays):
         """Mesh + solve + build metadata + convert to lean, on this thread.
 
         Returns ``(new_solution, metadata)``, or ``None`` if a cancel was
@@ -1477,16 +1600,21 @@ class _SolveWorker(QThread):
         _mesh_log = logging.getLogger("pdnsolver.mesh")
         _solver_log.addHandler(_substage_handler)
         _mesh_log.addHandler(_substage_handler)
-        # The rails' copper, from the per-net geometry cache when the board
-        # is unchanged since it was written (None: union it as before).
-        from fypa.solve_subprocess import load_per_net_geometry
-        self.stage_changed.emit("Loading copper geometry…")
-        with _timer.stage("Load copper geometry"):
-            prebuilt_layers = load_per_net_geometry(
-                loaded, self._per_net_geometry_key(loaded),
-                read_cache=self._use_design_cache,
-                write_cache=self._write_solve_cache)
-        with _timer.stage("Mesh + solve"):
+        import os
+        from concurrent.futures import CancelledError
+
+        gpu_context = contextlib.nullcontext()
+        if os.getenv("FYPA_CUDSS") == "1":
+            try:
+                from fypa._cudss import interruptible
+            except ImportError:
+                pass  # The solver reports the missing optional module and uses CPU.
+            else:
+                def _protect_gpu_request(active: bool):
+                    self._in_python_packaging = active
+
+                gpu_context = interruptible(self._cancel_requested, _protect_gpu_request)
+        with _timer.stage("Mesh + solve"), gpu_context:
             try:
                 (padne_solution, problem, via_segment_records,
                  stub_pieces_by_pair, per_net_layers,
@@ -1498,6 +1626,10 @@ class _SolveWorker(QThread):
                     thermal_config=self._settings.thermal_config(),
                     per_net_layers=prebuilt_layers,
                 )
+            except CancelledError:
+                if self._cancel_requested():
+                    return None
+                raise
             except _pdn_mesh.MeshingException as mesh_exc:
                 from fypa.altium.loader import package_mesh_failure
 
@@ -1561,6 +1693,8 @@ class _SolveWorker(QThread):
             with _timer.stage("Build solve metadata"):
                 metadata = build_solve_metadata(
                     loaded, problem,
+                    compact_primitives=True,
+                    viewer_geometry=overlays,
                     mesher_config=mesher_config,
                     solver_info=padne_solution.solver_info,
                     via_segment_records=via_segment_records,
@@ -1624,15 +1758,11 @@ class _SolveWorker(QThread):
 
         ExtractedProject + RawStackupLayer are both frozen dataclasses,
         so we rebuild the stackup tuple via :func:`dataclasses.replace`.
-        ``loaded.geometry`` is recomputed too so the displayed per-layer
-        conductance reflects the new thickness - the FEM itself reads
-        ``loaded.extracted.stackup`` directly via
-        :func:`fypa.altium.loader.build_per_net_geometry_layers`, so the
-        solve correctness only depends on the new ExtractedProject.
+        The solver reads the new stackup directly. A later quicklook
+        request will build the legacy layer union from this extraction.
         Skipped overrides (layer not in stackup) are silently ignored.
         """
         from dataclasses import replace as _dc_replace
-        from fypa.altium_geometry import build_layer_geometries
         from fypa.altium.loader import replace_loaded
 
         new_stackup = []
@@ -1645,15 +1775,9 @@ class _SolveWorker(QThread):
         new_extracted = _dc_replace(
             loaded.extracted, stackup=tuple(new_stackup),
         )
-        # Rebuild the legacy single-union geometry - cheap relative to
-        # the solve, and keeps the diagnostic_summary honest about the
-        # new sheet conductance. ``replace_loaded`` carries every other
-        # field across - absorbed low-Ω bridges above all: without them
-        # the merged copper they join floats and the solve goes singular.
-        new_geometry = build_layer_geometries(new_extracted)
-        return replace_loaded(
-            loaded, extracted=new_extracted, geometry=new_geometry,
-        )
+        # Keep the absorbed bridges and all other loader decisions.
+        # A new extraction automatically drops the old lazy geometry.
+        return replace_loaded(loaded, extracted=new_extracted)
 
     def _apply_sink_overrides(self, loaded) -> None:
         """Mutate ``loaded.annotations.directives`` in-place so every
@@ -1768,7 +1892,8 @@ def _try_solve_cache(prjpcb_path: Path,
                      pdn_json=None,
                      pdn_corner: str | None = None,
                      variant: str | None = None,
-                     setup_hash: str | None = None
+                     setup_hash: str | None = None,
+                     settings=None,
                      ) -> tuple[object, dict] | None:
     """Return ``(solution, metadata)`` from the FYPA solve cache if the
     fingerprint matches, else ``None``. Wraps the FYPA helpers so menu
@@ -1782,6 +1907,7 @@ def _try_solve_cache(prjpcb_path: Path,
         from fypa.altium.variants import read_variants, resolve_variant
         variant_name = resolve_variant(read_variants(prjpcb_path), variant).name
         fp = _project_fingerprint(prjpcb_path, pcbdoc_path,
+                                  settings=settings,
                                   pdn_json=pdn_json, pdn_corner=pdn_corner,
                                   variant_name=variant_name,
                                   setup_hash=setup_hash)
@@ -1954,7 +2080,7 @@ def _abort_solve_worker(owner) -> None:
                 if worker.wait(500):
                     reaped = True
                     break
-        if reaped:
+        if reaped and not _TERMINATING_SOLVERS:
             # Clean cooperative stop: run() returned, so the worker released
             # every module lock. The frees are now non-blocking and drop the
             # PARDISO factorisation / mesh assembly so a solve killed mid-way
@@ -1967,7 +2093,7 @@ def _abort_solve_worker(owner) -> None:
                     logging.getLogger(__name__).warning(
                         "%s raised %s; carrying on.", _free_name, _exc,
                     )
-        else:
+        elif not reaped:
             # Stuck in a native scipy/Triangle call we can't interrupt (not in a
             # Python packaging stage - that case kept waiting above). Force it
             # down. terminate() may kill the worker WHILE it holds
@@ -1979,15 +2105,7 @@ def _abort_solve_worker(owner) -> None:
             worker.terminate()
             # 2 s is plenty for the OS to reap the thread; we don't want to
             # block the GUI indefinitely if something pathological happens.
-            reaped = worker.wait(2000)
-            try:
-                from pdnsolver.solver import force_reset_caches_after_terminate
-                force_reset_caches_after_terminate()
-            except Exception as _exc:
-                logging.getLogger(__name__).warning(
-                    "force_reset_caches_after_terminate raised %s; carrying on.",
-                    _exc,
-                )
+            _reset_after_terminate(worker, worker.wait(2000))
     updater = getattr(owner, "_solve_progress_updater", None)
     if updater is not None:
         updater.stop()

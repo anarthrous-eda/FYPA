@@ -602,6 +602,7 @@ class _FileMenuMixin:
             new_win = PdnViewer(
                 stub_solution,
                 metadata=metadata,
+                initial_settings=self._gerber_initial_settings(metadata),
                 loaded_project=loaded,
                 project=pf,
             )
@@ -1031,10 +1032,12 @@ class _FileMenuMixin:
             except OSError:
                 return str(src)
 
+        # A project-only save keeps its linked solve. With no link, save
+        # the displayed result: the shared board cache may hold another
+        # mesh quality or a different run of the same board.
         proj.solve_pickle = _adopt(
-            proj.solve_pickle, sv_cache, "_solve.pkl", "solution")
-        # Fall back to the in-memory solution when no pickle exists on disk
-        # yet (e.g. a board solved this session whose cache was cleared).
+            proj.solve_pickle, sv_cache if solution is None else None,
+            "_solve.pkl", "solution")
         if (not proj.solve_pickle
                 or not Path(proj.solve_pickle).exists()) \
                 and solution is not None:
@@ -1044,8 +1047,9 @@ class _FileMenuMixin:
                 save_solution_file(solve_target, solution, metadata,
                                    status=status)
                 proj.solve_pickle = str(solve_target)
-            except Exception:
-                pass
+            except Exception as exc:
+                raise _SaveStageError(
+                    "Couldn't save solution", solve_target, exc) from exc
 
         proj.design_info_pickle = _adopt(
             proj.design_info_pickle, di_cache, "_design-info.pkl",
@@ -1160,6 +1164,14 @@ class _FileMenuMixin:
             )
             return
 
+        # Use the same base design and pending setup as Run. Otherwise a
+        # mesh-only re-solve can silently lose the project's sources or loads.
+        self._whatif_ensure_base()
+        setup = self._solve_setup_or_none()
+        if setup is None:
+            return
+        editor_directives, copper_names = setup
+
         # 2. Read the form fields into a SolveSettings + display values
         # + stackup overrides.
         try:
@@ -1202,6 +1214,10 @@ class _FileMenuMixin:
             prjpcb_path, new_settings, warn_a, pct,
             stackup_overrides=stackup_overrides,
             pcbdoc_selector=pcbdoc_selector,
+            editor_directives=editor_directives,
+            copper_names=copper_names,
+            loaded_project=self._loaded_project,
+            is_resolve=True,
             dialog_title="Re-running solver",
             dialog_text=("Re-solving with new parameters…\n"
                          "This can take 10-60 s depending on board size "
@@ -1311,6 +1327,7 @@ class _FileMenuMixin:
             pcbdoc_selector=pcbdoc_selector,
             use_design_cache=False,
             refresh_design_cache=True,
+            is_resolve=not load_only,
             editor_directives=editor_directives,
             copper_names=copper_names,
             load_only=load_only,

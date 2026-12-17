@@ -171,3 +171,27 @@ def test_electrothermal_loop_analyses_the_board_once(pardiso_counts):
     assert sol.solver_info.thermal_iterations > 1
     assert pardiso_counts["factorize"] == 1
     assert pardiso_counts["numeric"] == sol.solver_info.thermal_iterations
+
+
+def test_thermal_weights_reuse_only_positions_with_mixed_layers_and_orphans():
+    from types import SimpleNamespace
+
+    xy = np.array([[1., 0.], [0., 0.], [3., 1.], [3., 2.], [6., 5.],
+                   [6., 6.], [6., 7.], [7., 6.], [7., 7.]])
+    tris = np.array([[0, 1, 2], [1, 2, 3], [5, 6, 7]], dtype=np.int32)
+    cond = np.array([2., 4.])
+    tc = cond[[0, 0, 1]]
+    vc = np.repeat(cond, [5, 4])
+    ref = S._unscaled_laplace(xy, tris, tc, vc, np.array([4, 8], dtype=np.int32))
+    row, col = S._laplace_indices(ref)
+    assembly = SimpleNamespace(
+        vindex=SimpleNamespace(mesh_vertex_offsets=np.array([0, 5, 9])),
+        mesh_rows=row, mesh_cols=col,
+    )
+    actual = S._laplace_geometry(assembly, xy, tris, tc, cond)
+    for name in ("rows_off", "cols_off", "orphans", "vert_cond", "tri_cond", "w_off"):
+        assert getattr(ref, name).tobytes() == getattr(actual, name).tobytes()
+    assert np.shares_memory(row, actual.rows_off)
+    assert np.shares_memory(col, actual.cols_off)
+    new_cond = np.array([1.9, 1.8, 3.9])
+    assert S._laplace_values(ref, new_cond).tobytes() == S._laplace_values(actual, new_cond).tobytes()

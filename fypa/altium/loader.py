@@ -28,6 +28,10 @@ import shapely
 import shapely.geometry
 import shapely.strtree
 
+from fypa.altium._metadata_geometry import (
+    ViewerGeometry, copper_rings, pad_exteriors, stub_records,
+)
+from fypa.altium import _problem_geometry
 from fypa.altium.annotations import (
     OPEN_SERIES_OHMS,
     DEFAULT_AUTO_SERIES_MAX_OHM,
@@ -47,11 +51,13 @@ from fypa.altium.extract import (
     ExtractedProject,
     NO_NET,
     extract_project,
+    paused_gc,
     slot_hole_geometry,
 )
 import dataclasses
 from fypa.altium_geometry import (
     GeometryLayer,
+    _batch_pad_outer_shapes,
     _is_multilayer_copper,
     _pad_outer_shape,
     _plane_layer_ids,
@@ -61,6 +67,7 @@ from fypa.altium_geometry import (
 from pdnsolver import problem as _pp
 
 from fypa.altium import diode_curve as _diode_curve
+from fypa.solve_quality import mesh_metadata
 # Via classification lives in fypa.via_kinds so the viewer shares it.
 from fypa.via_kinds import (
     MICROVIA_MAX_DRILL_MM,  # noqa: F401  (re-exported)
@@ -330,6 +337,28 @@ class SolveSettings:
     # and one shared field per rail (the net a load's + pin is on) instead of
     # one per load - far fewer solves on a board with many loads per rail.
     sensitivity_per_rail: bool = False
+    # The manual mesh fields belong to Standard. Keep them intact while
+    # trying a preset so switching back restores the user's exact setup.
+    quality: str = "standard"
+
+    def mesher_config(self):
+        """One policy for the CLI, Qt worker and subprocess solves."""
+        from pdnsolver.mesh import Mesher
+
+        if self.quality == "accurate":
+            return Mesher.Config(maximum_size=0.3)
+        if self.quality == "draft":
+            return Mesher.Config(
+                maximum_size=1.2, small_polygon_maximum_size=0.6,
+                width_refinement_factor=3.0,
+            )
+        if self.quality != "standard":
+            raise ValueError(f"Unknown solve quality {self.quality!r}")
+        return Mesher.Config(
+            minimum_angle=self.mesh_min_angle_deg,
+            maximum_size=self.mesh_max_size_mm,
+            variable_size_maximum_factor=3.0 if self.adaptive_mesh else 1.0,
+        )
 
     def thermal_config(self):
         """Build the solver's :class:`~pdnsolver.solver.ThermalConfig` from
@@ -495,12 +524,15 @@ class SolveSettings:
                 phys["copper_temp_coefficient_per_c"]
             )
         mesher = metadata.get("mesher_config") or {}
-        if "minimum_angle_deg" in mesher:
-            s.mesh_min_angle_deg = float(mesher["minimum_angle_deg"])
-        if "maximum_size_mm" in mesher:
-            s.mesh_max_size_mm = float(mesher["maximum_size_mm"])
-        if "adaptive_mesh" in mesher:
-            s.adaptive_mesh = bool(mesher["adaptive_mesh"])
+        if mesher.get("quality") in ("draft", "accurate"):
+            s.quality = mesher["quality"]
+        manual = mesher if s.quality == "standard" else mesher.get("standard_mesh", {})
+        if "minimum_angle_deg" in manual:
+            s.mesh_min_angle_deg = float(manual["minimum_angle_deg"])
+        if "maximum_size_mm" in manual:
+            s.mesh_max_size_mm = float(manual["maximum_size_mm"])
+        if "adaptive_mesh" in manual:
+            s.adaptive_mesh = bool(manual["adaptive_mesh"])
         if "micro_scale" in mesher:
             s.micro_scale = bool(mesher["micro_scale"])
         thermal = metadata.get("thermal_config") or {}
@@ -527,9 +559,8 @@ class LoadedProject:
     uses :func:`build_per_net_geometry_layers` directly off ``extracted``
     and never touches ``geometry``, so deferring the legacy all-nets-
     unioned per-layer build saves ~0.8 s on every solve. Quicklook PNGs,
-    :meth:`diagnostic_summary`, and the viewer's stackup-override path
-    still trigger the build through the property - they need the unioned
-    shapes for display.
+    and :meth:`diagnostic_summary` trigger the build through the property.
+    A copper thickness edit invalidates the legacy geometry lazily.
     """
 
     extracted: ExtractedProject
@@ -601,8 +632,7 @@ class LoadedProject:
         # Callers that only need is_solveable / the solve pipeline never
         # come through here. Timed at INFO: on a big board this union
         # runs for over a minute, and it is otherwise invisible - it is
-        # triggered lazily (diagnostic_summary / quicklook / stackup
-        # overrides), not from an explicitly-labelled pipeline stage.
+        # triggered lazily by diagnostic_summary or quicklook.
         log.debug(
             "LoadedProject.geometry: lazily building per-layer single-union "
             "geometry (first access)",
@@ -811,6 +841,25 @@ def clone_loaded_for_edit(loaded: LoadedProject) -> LoadedProject:
         getattr(loaded.annotations, "connectivity_breaks", [])
     )
     return replace_loaded(loaded, annotations=new_annotations)
+
+
+def scaled_current_sinks(loaded: LoadedProject, factor: float) -> tuple[LoadedProject, int]:
+    """Create an independent operating point, changing only active SINK currents."""
+    if not math.isfinite(factor) or factor < 0:
+        raise ValueError("Use a nonnegative finite load factor.")
+    edited = clone_loaded_for_edit(loaded)
+    count = 0
+    for i, sink in enumerate(edited.annotations.directives):
+        if not isinstance(sink, SinkSpec) or sink.solve_excluded:
+            continue
+        current = sink.current * factor
+        if not math.isfinite(current):
+            raise ValueError("Scaled current must be finite.")
+        edited.annotations.directives[i] = dataclasses.replace(sink, current=current)
+        count += 1
+    if not count:
+        raise ValueError("No active SINK currents to scale.")
+    return edited, count
 
 
 _UNSET = object()
@@ -1555,6 +1604,84 @@ class _ViaSite:
     kind: str = "through"
 
 
+_NetPieces = dict[int, list[tuple[int, int, shapely.geometry.Polygon]]]
+
+
+def _copper_pieces_by_net(layers: dict[tuple[int, int], _pp.Layer]) -> _NetPieces:
+    """Index (layer, piece number, polygon) in the solver's layer order."""
+    pieces: _NetPieces = {}
+    for (lid, net), layer in layers.items():
+        if layer.geoms:
+            group = pieces.setdefault(net, [])
+            group.extend((lid, i, piece) for i, piece in enumerate(layer.geoms))
+    return pieces
+
+
+@dataclass(slots=True)
+class _ViaContacts:
+    points: np.ndarray
+    regions: np.ndarray
+    landed: list[list[int] | None]
+    missing: int
+    outside: int
+    # Per-net (piece index, global site index) pairs, before span filtering.
+    piece_hits: dict[int, tuple[np.ndarray, np.ndarray]]
+
+
+def _via_site_contacts(sites: list[_ViaSite], pieces_by_net: _NetPieces) -> _ViaContacts:
+    """Query each copper piece once for coupling and connectivity checks.
+
+    Index the points on each net and query with its polygons. This prepares
+    each large outline once for the whole batch. A point on an edge counts.
+    The electrical network uses exact coordinates in the physical span.
+    The connectivity diagnostic separately deduplicates XYs to a micron.
+    """
+    by_net: dict[int, list[int]] = {}
+    for i, site in enumerate(sites):
+        if site.net_index != NO_NET:
+            by_net.setdefault(site.net_index, []).append(i)
+    xy = np.asarray([(s.x_mm, s.y_mm) for s in sites], dtype=np.float64)
+    points = shapely.points(xy.reshape(-1, 2))
+    landed: list[list[int] | None] = [None] * len(sites)
+    piece_hits: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+    missing = outside = 0
+    for net, members in by_net.items():
+        pieces = pieces_by_net.get(net)
+        if not pieces:
+            missing += len(members)
+            continue
+        tree = shapely.strtree.STRtree(points[members])
+        pi, cols = tree.query([p for _, _, p in pieces], predicate="intersects")
+        piece_hits[net] = (pi, np.asarray(members)[cols])
+        # A via may touch several pieces on a single layer. Test each piece
+        # independently so even overlapping outlines count as one contact.
+        row = {lid: i for i, lid in enumerate(dict.fromkeys(lid for lid, _, _ in pieces))}
+        piece_rows = np.fromiter((row[lid] for lid, _, _ in pieces),
+                                 dtype=np.intp, count=len(pieces))
+        hits = np.zeros((len(row), len(members)), dtype=bool)
+        hits[piece_rows[pi], cols] = True
+        by_layer = dict(zip(row, hits, strict=True))
+        for col, i in enumerate(members):
+            span = sites[i].span
+            lids = [lid for lid in span if lid in by_layer and by_layer[lid][col]]
+            if len(lids) >= 2:
+                landed[i] = lids
+            elif any(lid in by_layer for lid in span):
+                outside += 1
+            else:
+                missing += 1
+
+    # Only reached sites need drill patches. Reuse the exact Point objects
+    # already used for coverage. A missing drill keeps the point contact.
+    regions = np.full(len(sites), None, dtype=object)
+    drilled = [i for i, lids in enumerate(landed)
+               if lids is not None and sites[i].drill_diameter_mm > 0.0]
+    if drilled:
+        radii = np.asarray([0.5 * sites[i].drill_diameter_mm for i in drilled])
+        regions[drilled] = shapely.buffer(points[drilled], radii, quad_segs=8)
+    return _ViaContacts(points, regions, landed, missing, outside, piece_hits)
+
+
 def _coupling_networks(
     sites: list[_ViaSite],
     layer_by_layer_and_net: dict[tuple[int, int], _pp.Layer],
@@ -1562,6 +1689,8 @@ def _coupling_networks(
     plating_thickness_mm: float | None = None,
     conductive_fill_resistivity_ohm_mm: float | None = None,
     conductive_fill_mode: str | None = None,
+    *,
+    site_contacts: _ViaContacts | None = None,
 ) -> tuple[list[_pp.Network], list[dict]]:
     """Build small-Resistor networks coupling adjacent enabled copper layers
     at each through-hole / via location.
@@ -1591,12 +1720,6 @@ def _coupling_networks(
     if conductive_fill_mode is None:
         conductive_fill_mode = CONDUCTIVE_FILL_MODE
     networks: list[_pp.Network] = []
-    # Sites bucketed by net - the unit the coverage batch works over.
-    _sites_by_net: dict[int, list] = {}
-    for _st in sites:
-        if _st.net_index != NO_NET:
-            _sites_by_net.setdefault(_st.net_index, []).append(_st)
-
     segment_records: list[dict] = []
     skipped_unknown_net = 0
     # Hops that fell back to the fixed resistance instead of the
@@ -1604,86 +1727,16 @@ def _coupling_networks(
     fallback_hops = 0
     fallback_no_drill = 0
     fallback_no_z = 0
-    skipped_missing_layer = 0
-    skipped_xy_outside_copper = 0
-
-    # Coverage test, batched per (layer, net). Every via/PTH on a net probes
-    # the same handful of (layer, net) MultiPolygons with `covers`; done one
-    # point at a time that is 10⁵-10⁶ Python→GEOS round trips on a stitched
-    # board, even with a prepared geometry making each one O(log n).
-    #
-    # Instead, the first probe against a (layer, net) tests EVERY site on that
-    # net at once with a single vectorised ``shapely.covers`` call, and the
-    # result is memoised as a boolean array. ``covers`` is the same predicate
-    # as before - boundary included, which matters because a via whose centre
-    # sits exactly on the edge of a pad must still count - so the answer is
-    # identical, just computed in one C pass instead of thousands.
-    _site_index_by_net: dict[int, dict[int, int]] = {}
-    _site_points_by_net: dict[int, np.ndarray] = {}
-    for _net, _members in _sites_by_net.items():
-        _site_index_by_net[_net] = {id(st): i for i, st in enumerate(_members)}
-        _site_points_by_net[_net] = shapely.points(
-            np.fromiter((st.x_mm for st in _members), dtype=np.float64,
-                        count=len(_members)),
-            np.fromiter((st.y_mm for st in _members), dtype=np.float64,
-                        count=len(_members)),
-        )
-
-    _covers_cache: dict[tuple[int, int], np.ndarray] = {}
-
-    def _covers(key: tuple[int, int], layer, site) -> bool:
-        hits = _covers_cache.get(key)
-        if hits is None:
-            pts = _site_points_by_net.get(key[1])
-            if pts is None or pts.size == 0:
-                hits = np.zeros(0, dtype=bool)
-            else:
-                hits = np.asarray(
-                    shapely.covers(layer.shape, pts), dtype=bool,
-                )
-            _covers_cache[key] = hits
-        pos = _site_index_by_net[key[1]].get(id(site))
-        return bool(hits[pos]) if pos is not None else False
-
-    for site in sites:
+    if site_contacts is None:
+        site_contacts = _via_site_contacts(sites, _copper_pieces_by_net(layer_by_layer_and_net))
+    skipped_missing_layer = site_contacts.missing
+    skipped_xy_outside_copper = site_contacts.outside
+    for site, pt, drill_region, layers_for_net in zip(
+            sites, site_contacts.points, site_contacts.regions, site_contacts.landed, strict=True):
         if site.net_index == NO_NET:
             skipped_unknown_net += 1
             continue
-        pt = shapely.geometry.Point(site.x_mm, site.y_mm)
-        # ``pt`` is still needed below for the Connection geometry; the
-        # coverage test itself goes through the batched path.
-        # Only chain the via through layers where the net's copper
-        # actually covers the via's (x, y). Checking "net has copper
-        # SOMEWHERE on this layer" isn't enough: a through-hole via
-        # whose rail net also has copper on (say) 6 inner layers far
-        # from the via gets a phantom segment per inner layer. padne
-        # creates a Steiner point at the via xy on each of those
-        # layers - outside their actual copper - and the FEM
-        # interpolates a neighbour voltage there, opening a fake
-        # current path through the via. A test-point via with one
-        # real endpoint then reports a non-zero (and entirely
-        # fictional) current. ``covers`` includes the boundary so
-        # vias whose centre sits on the edge of a pad still count.
-        layers_for_net = [
-            lid for lid in site.span
-            if (L := layer_by_layer_and_net.get((lid, site.net_index))) is not None
-            and not L.shape.is_empty
-            and _covers((lid, site.net_index), L, site)
-        ]
-        if len(layers_for_net) < 2:
-            # Either the net has copper on <2 layers in the span at
-            # all, or - more usefully - the via xy isn't inside the
-            # net's copper on enough of those layers to bridge them.
-            has_copper_anywhere = False
-            for lid in site.span:
-                L_any = layer_by_layer_and_net.get((lid, site.net_index))
-                if L_any is not None and not L_any.shape.is_empty:
-                    has_copper_anywhere = True
-                    break
-            if has_copper_anywhere:
-                skipped_xy_outside_copper += 1
-            else:
-                skipped_missing_layer += 1
+        if layers_for_net is None:
             continue
         is_conductive_fill = _resolve_conductive_fill(
             site.ipc4761_via_type, site.fill_material, conductive_fill_mode,
@@ -1697,10 +1750,6 @@ def _coupling_networks(
         # spurious log-singular spreading resistance (~+80% on a 0.3 mm via
         # into a plane) that grows as the mesh is refined. No drill size →
         # keep the point contact (the hop is on the fallback R anyway).
-        drill_region = (
-            pt.buffer(0.5 * site.drill_diameter_mm, quad_segs=8)
-            if site.drill_diameter_mm > 0.0 else None
-        )
         plating_mm = (plating_override if plating_override is not None
                       else _plating_for_kind(site.kind))
         for lid_a, lid_b in zip(layers_for_net, layers_for_net[1:]):
@@ -1837,65 +1886,58 @@ def _build_stub_record(piece, layer_id: int, net_name: str) -> dict | None:
 
     Returns ``None`` for degenerate pieces (no exterior or <3 vertices).
     """
-    import numpy as np
-    exterior = getattr(piece, "exterior", None)
-    if exterior is None or exterior.is_empty:
+    if not isinstance(piece, shapely.geometry.Polygon) or piece.is_empty:
         return None
-    ext_coords = list(exterior.coords)
-    if len(ext_coords) >= 2 and ext_coords[0] == ext_coords[-1]:
-        ext_coords = ext_coords[:-1]
-    if len(ext_coords) < 3:
+    # GEOS LinearRings are closed. Leave out the repeated last vertex so
+    # Triangle sees one segment per vertex, including each closing edge.
+    rings = shapely.get_rings(piece)
+    lengths = shapely.get_num_coordinates(rings)
+    if not len(lengths) or lengths[0] < 4:
         return None
-    ext_arr = np.asarray(ext_coords, dtype=np.float32)
-
-    holes_arr: list = []
-    hole_rings_for_tri: list[list[tuple[float, float]]] = []
-    for hole in getattr(piece, "interiors", []):
-        if hole.is_empty:
-            continue
-        h_coords = list(hole.coords)
-        if len(h_coords) >= 2 and h_coords[0] == h_coords[-1]:
-            h_coords = h_coords[:-1]
-        if len(h_coords) < 3:
-            continue
-        holes_arr.append(np.asarray(h_coords, dtype=np.float32))
-        hole_rings_for_tri.append([(float(x), float(y)) for x, y in h_coords])
-
+    coords = shapely.get_coordinates(rings)
+    parts = []
+    start = 0
+    for end in np.cumsum(lengths).tolist():
+        if end - start >= 4:
+            parts.append(coords[start:end - 1])
+        start = end
     record: dict = {
         "layer_id": int(layer_id),
         "net": net_name,
-        "exterior": ext_arr,
-        "holes": holes_arr,
+        "exterior": parts[0].astype(np.float32),
+        "holes": [ring.astype(np.float32) for ring in parts[1:]],
     }
 
-    # Pre-triangulate via the triangle library. Same algorithm and switches
-    # the viewer used to call lazily on first open - running it at solve
-    # time means the cached pickle includes the fill geometry and the
-    # viewer just uploads a numpy buffer to the GPU.
+    # Keep double precision until after triangulation, just as the FEM does.
     try:
         import triangle as _tri
-        verts: list[tuple[float, float]] = [(float(x), float(y))
-                                            for x, y in ext_coords]
-        segs: list[tuple[int, int]] = [(i, (i + 1) % len(ext_coords))
-                                       for i in range(len(ext_coords))]
-        hole_markers: list[tuple[float, float]] = []
-        for h_ring in hole_rings_for_tri:
-            base = len(verts)
-            verts.extend(h_ring)
-            n = len(h_ring)
-            for i in range(n):
-                segs.append((base + i, base + (i + 1) % n))
+        verts = np.concatenate(parts) if len(parts) > 1 else parts[0]
+        segs = np.empty((len(verts), 2), dtype=np.int32)
+        segs[:, 0] = np.arange(len(verts))
+        segs[:, 1] = segs[:, 0] + 1
+        start = 0
+        for ring in parts:
+            end = start + len(ring)
+            segs[end - 1, 1] = start
+            start = end
+        tri_input = {"vertices": verts, "segments": segs}
+        if len(parts) > 1:
+            holes = rings[1:][lengths[1:] >= 4]
             try:
-                hp = shapely.geometry.Polygon(h_ring).representative_point()
-                hole_markers.append((float(hp.x), float(hp.y)))
-            except Exception as exc:
-                # Couldn't synthesise a hole marker - leave it; Triangle
-                # will mesh the hole as solid, the viewer renders it.
-                log.debug("stub hole-marker synthesis failed (net %s, layer "
-                          "%s): %s", net_name, layer_id, exc)
-        tri_input: dict = {"vertices": verts, "segments": segs}
-        if hole_markers:
-            tri_input["holes"] = hole_markers
+                points = shapely.point_on_surface(shapely.polygons(holes))
+                tri_input["holes"] = shapely.get_coordinates(points)
+            except Exception:
+                # Isolate bad holes. Preserve the other markers if one fails.
+                markers = []
+                for ring in parts[1:]:
+                    try:
+                        hp = shapely.geometry.Polygon(ring).representative_point()
+                        markers.append((float(hp.x), float(hp.y)))
+                    except Exception as exc:
+                        log.debug("stub hole-marker synthesis failed (net %s, layer "
+                                  "%s): %s", net_name, layer_id, exc)
+                if markers:
+                    tri_input["holes"] = markers
         out = _tri.triangulate(tri_input, "pQ")
         v_arr = np.asarray(out.get("vertices", []), dtype=np.float32)
         t_arr = np.asarray(out.get("triangles", []), dtype=np.int32)
@@ -1932,6 +1974,8 @@ def _primitive_visible_layer_ids(
 def _build_all_copper_records(
     per_net_layers: list[GeometryLayer] | None,
     net_name_fn,
+    *,
+    remember: bool = False,
 ) -> list[dict]:
     """Pack per-(layer, net) copper polygon rings for the Overlays
     control's per-layer "all copper" view.
@@ -1940,65 +1984,47 @@ def _build_all_copper_records(
     as :func:`_build_stub_record`)."""
     if not per_net_layers:
         return []
-    return _build_all_copper_records_vectorised(per_net_layers, net_name_fn)
+    return _build_all_copper_records_vectorised(
+        per_net_layers, net_name_fn, remember=remember)
 
 
-def _build_all_copper_records_vectorised(per_net_layers, net_name_fn) -> list[dict]:
+def _build_all_copper_records_vectorised(
+    per_net_layers, net_name_fn, *, remember: bool = False,
+) -> list[dict]:
     """:func:`_build_all_copper_records` with every polygon and ring of every
-    layer unpacked in three bulk shapely calls instead of ~10 Python-level
-    shapely calls per polygon (~190k polygons on a 16-layer, 81k-bucket board).
+    layer unpacked in bulk instead of ~10 Python-level Shapely calls
+    per polygon (~190k polygons on a 16-layer, 81k-bucket board).
     Same records, same order, same float32 arrays: per layer, each polygon's
     exterior then its non-empty interiors with ≥2 points; a polygon whose
     exterior is empty or shorter than 2 points is skipped with its holes."""
     import numpy as np
 
-    kept = [gl for gl in per_net_layers
-            if gl.shape is not None and not gl.shape.is_empty]
-    if not kept:
-        return []
-    parts, part_layer = shapely.get_parts(
-        np.array([gl.shape for gl in kept], dtype=object), return_index=True)
-    # get_rings yields each polygon's exterior first, then its interiors.
-    rings, ring_part = shapely.get_rings(parts, return_index=True)
-    coords, coord_ring = shapely.get_coordinates(rings, return_index=True)
-    coords = coords.astype(np.float32)
-    ring_start = np.searchsorted(coord_ring, np.arange(len(rings)), "left")
-    ring_end = np.searchsorted(coord_ring, np.arange(len(rings)), "right")
-    # Index of each part's first ring (its exterior); -1 for parts with none
-    # (an empty polygon contributes no rings).
-    first_ring = np.full(len(parts), -1, dtype=np.int64)
-    if len(rings):
-        is_first = np.ones(len(rings), dtype=bool)
-        is_first[1:] = ring_part[1:] != ring_part[:-1]
-        first_ring[ring_part[is_first]] = np.nonzero(is_first)[0]
+    shapes = np.asarray([gl.shape for gl in per_net_layers], dtype=object)
+    coords, ends, ring_parts, ring_layers = copper_rings(shapes, remember=remember)
 
     out: list[dict] = []
-    ring_polys_by_layer: dict[int, list[dict]] = {}
-    for p in range(len(parts)):
-        r0 = first_ring[p]
-        if r0 < 0:
+    current_layer = previous_part = -1
+    polygon = None
+    start = 0
+    # get_rings yields each polygon's exterior first, then its interiors.
+    for end, part, li in zip(ends, ring_parts, ring_layers):
+        ring = coords[start:end] if end - start >= 2 else None
+        start = end
+        if part == previous_part:
+            if polygon is not None and ring is not None:
+                polygon["holes"].append(ring)
             continue
-        n_ext = ring_end[r0] - ring_start[r0]
-        if n_ext < 2:
+        previous_part = part
+        if ring is None:
+            polygon = None
             continue
-        holes_arr = []
-        r = r0 + 1
-        while r < len(rings) and ring_part[r] == p:
-            if ring_end[r] - ring_start[r] >= 2:
-                holes_arr.append(coords[ring_start[r]:ring_end[r]])
-            r += 1
-        ring_polys_by_layer.setdefault(int(part_layer[p]), []).append(
-            {"exterior": coords[ring_start[r0]:ring_end[r0]],
-             "holes": holes_arr})
-    for li, gl in enumerate(kept):
-        ring_polys = ring_polys_by_layer.get(li)
-        if not ring_polys:
-            continue
-        out.append({
-            "layer_id": int(gl.layer_id),
-            "net": net_name_fn(gl.net_index),
-            "polygons": ring_polys,
-        })
+        if li != current_layer:
+            current_layer = li
+            gl = per_net_layers[li]
+            out.append({"layer_id": int(gl.layer_id),
+                        "net": net_name_fn(gl.net_index), "polygons": []})
+        polygon = {"exterior": ring, "holes": []}
+        out[-1]["polygons"].append(polygon)
     return out
 
 
@@ -2872,6 +2898,7 @@ def solve_problem_adaptive(
     stage_callback=None,
     thermal_config=None,
     per_net_layers=None,
+    report_only: bool = False,
 ) -> tuple[object, _pp.Problem, list[dict],
            dict[tuple[int, int], list], list[GeometryLayer], dict]:
     """Build, solve, and optionally iterate SMPS regulator gains.
@@ -2880,14 +2907,15 @@ def solve_problem_adaptive(
     thermal model's factorisation (MKL memory) once every solve is done.
 
     ``per_net_layers`` (optional) is the prebuilt per-net copper - see
-    :func:`build_problem`."""
+    :func:`build_problem`. The JSON-only check can omit sensitivity fields
+    and display geometry. Heat spreading still uses the entire board."""
     boards: list = []
     try:
         return _solve_problem_adaptive_impl(
             loaded, mesher_config,
             adaptive_regulator_gain=adaptive_regulator_gain,
             stage_callback=stage_callback, thermal_config=thermal_config,
-            per_net_layers=per_net_layers,
+            per_net_layers=per_net_layers, report_only=report_only,
             _boards=boards)
     finally:
         for b in boards:
@@ -2903,6 +2931,7 @@ def _solve_problem_adaptive_impl(
     thermal_config=None,
     per_net_layers=None,
     _boards: list | None = None,
+    report_only: bool = False,
 ):
     """Build, solve, and optionally iterate SMPS regulator gains.
 
@@ -2941,6 +2970,12 @@ def _solve_problem_adaptive_impl(
     # Kept under its own name: ``per_net_layers`` is rebound below to what
     # build_problem hands back, and a rebuild further down needs the input.
     prebuilt = per_net_layers
+    if report_only and prebuilt is None and not getattr(thermal_config, "enabled", False):
+        # Only the connected electrical model is sampled by the JSON report.
+        # Keep the normal active-net filter, ordering, snap grid and repair.
+        active = _collect_active_nets(loaded.annotations.directives, loaded.extracted)
+        prebuilt, _ = build_per_net_geometry_layers_split(
+            loaded.extracted, active, include_inactive=False)
     problem, via_segment_records, stub_pieces_by_pair, per_net_layers = (
         build_problem(loaded, prebuilt)
     )
@@ -2961,7 +2996,11 @@ def _solve_problem_adaptive_impl(
         if stage_callback is not None:
             stage_callback(msg)
         try:
-            return _pdn_solver.solve(problem, mesher_config=mesher_config,
+            model = problem
+            if report_only and problem.sensitivity_targets:
+                # Copper ROI is a viewer operation, independent of the DC fields.
+                model = dataclasses.replace(problem, sensitivity_targets=())
+            return _pdn_solver.solve(model, mesher_config=mesher_config,
                                      thermal=thermal_config)
         except _pdn_mesh.MeshingException as exc:
             # Meshing failed after the Problem was already built. Hand the
@@ -3131,6 +3170,10 @@ def _solve_problem_adaptive_impl(
             stub_pieces_by_pair, per_net_layers, adaptive_info)
 
 
+# This builds millions of short coordinate lists on large boards. They are
+# retained by the result and acyclic, so a full GC halfway through the build
+# can do little except rescan them. Restore the caller's GC state on exit.
+@paused_gc()
 def build_solve_metadata(
     loaded: LoadedProject,
     problem: _pp.Problem | None = None,
@@ -3144,6 +3187,10 @@ def build_solve_metadata(
     mesh_failures: list[dict] | None = None,
     mesh_failed: bool = False,
     thermal_config=None,
+    compact_primitives: bool = False,
+    *,
+    viewer_geometry: ViewerGeometry | None = None,
+    report_only: bool = False,
 ) -> dict:
     """Collect every input the solve depended on into a serialisable dict.
 
@@ -3152,11 +3199,22 @@ def build_solve_metadata(
     solver convergence stats - everything the user might want to verify the
     tool is doing the right thing.
 
-    All values are JSON-safe primitives (no padne / shapely objects), so the
-    metadata can be serialised independently if needed.
+    By default primitive holes are writable lists. The viewer and pickle
+    writers can request read-only blocks for dense holes. Pickling those
+    blocks restores ordinary lists, including in earlier FYPA versions.
+    The in-process viewer may supply geometry from its unchanged board.
+    Only the immutable inputs are shared across metadata builds.
+    The JSON-only check requests just the electrical report inputs. Its
+    incomplete metadata must never be used for a solution file.
     """
-    import numpy as np
     proj = loaded.extracted
+    if viewer_geometry is not None and not viewer_geometry.matches(proj):
+        viewer_geometry = None
+    # The solve builds its heat spreading model internally. Read back the
+    # model it used, since requested spreading may fall back to local cooling.
+    if (thermal_config is None and getattr(solver_info, "thermal_iterations", 0)
+            and getattr(settings, "electrothermal", False)):
+        thermal_config = settings.thermal_config()
     nets = proj.nets
     merged_upper = {
         n.upper() for n in getattr(loaded, "merged_net_names", frozenset())
@@ -3462,245 +3520,6 @@ def build_solve_metadata(
             pth_rec.update(_slot_record_fields(p))
             pths.append(pth_rec)
 
-    # Pad outlines for the viewer's Overlays control (the Pads row) -
-    # every SMT or
-    # through-hole pad reduced to its exterior copper polygon (no drill
-    # subtraction) plus the list of enabled copper layer_ids it sits on.
-    # SMT pads live on one layer; through-hole / multi-layer pads span the
-    # full enabled stack. Pickle cost is small (~tens of KB on typical
-    # boards) and the viewer needs no shapely / extract_project access.
-    pads_outline: list[dict] = []
-    if enabled:
-        comp_des_by_idx_p = {i: c.designator
-                             for i, c in enumerate(proj.pcb_components)}
-        for i, p in enumerate(proj.pads):
-            _gil_yield(i)
-            # Non-plated through holes are surfaced as the dedicated
-            # "Non Plated TH" overlay, not as a copper Pad.
-            if p.is_through_hole and not getattr(p, "is_plated", True):
-                continue
-            shape = _pad_outer_shape(p)
-            if shape is None or shape.is_empty:
-                continue
-            exterior = getattr(shape, "exterior", None)
-            if exterior is None or exterior.is_empty:
-                continue
-            # exterior.coords includes the closing vertex (last == first).
-            # get_coordinates copies the ring in C; the .tolist() gives the same
-            # [[x, y], ...] the per-vertex comprehension did.
-            ring = shapely.get_coordinates(exterior).tolist()
-            if len(ring) < 3:
-                continue
-            if p.is_through_hole or p.layer_id == 74:  # 74 = Multi-Layer
-                layer_ids = list(enabled)
-            elif p.layer_id in enabled:
-                layer_ids = [p.layer_id]
-            else:
-                continue
-            # Pads with a per-layer pad stack (different shape/size on
-            # different layers) carry a layer_id → ring map so the overlay
-            # draws the correct shape on each board side. Only populated for
-            # layers whose outline differs from the default (top) ``ring``;
-            # the viewer falls back to ``outline`` for any missing layer.
-            outline_by_layer: dict[str, list] = {}
-            if getattr(p, "layer_variations", ()):
-                for lid in layer_ids:
-                    lshape = _pad_outer_shape(p, lid)
-                    lext = getattr(lshape, "exterior", None) if lshape else None
-                    if lext is None or lext.is_empty:
-                        continue
-                    lring = shapely.get_coordinates(lext).tolist()
-                    if len(lring) >= 3 and lring != ring:
-                        outline_by_layer[str(lid)] = lring
-            comp_des = comp_des_by_idx_p.get(p.component_index, "")
-            designator = (f"{comp_des}-{p.designator}" if comp_des
-                          else str(p.designator))
-            pads_outline.append({
-                "outline": ring,
-                "outline_by_layer": outline_by_layer,
-                "layer_ids": layer_ids,
-                "is_through_hole": bool(p.is_through_hole),
-                "is_smt": bool(p.is_smt),
-                "designator": designator,
-                "net": _net_name(p.net_index),
-                "width_mm": float(p.width_mm),
-                "height_mm": float(p.height_mm),
-                "hole_mm": float(p.hole_mm),
-                "shape_code": int(p.shape),
-                "rotation_deg": float(p.rotation_deg),
-                "corner_radius_pct": int(p.corner_radius_pct),
-                "x_mm": float(p.center.x),
-                "y_mm": float(p.center.y),
-            })
-
-    # Per-primitive copper records for the viewer's click-to-select
-    # feature. Mirrors the per-(layer, net) ``all_copper`` polygons but
-    # preserves individual track / arc / region / shape-based-region /
-    # fill records so the viewer can identify the exact primitive under
-    # the cursor and show its geometric properties. Vias and pads are
-    # already individually recorded above. Netless primitives are
-    # included (with ``net="(none)"``, mirroring ``_net_name``) so
-    # unrouted copper stays selectable in the viewer.
-    primitives: dict[str, list[dict]] = {
-        "tracks": [],
-        "arcs": [],
-        "regions": [],
-        "shape_based_regions": [],
-        "fills": [],
-    }
-    # Artwork on a negative internal-plane layer (boundary / split lines) is not
-    # copper - it's excluded from the rendered geometry (altium_geometry), so
-    # skip it here too, leaving only the selectable plane sheet emitted below.
-    plane_layer_ids = _plane_layer_ids(proj)
-    for i, t in enumerate(proj.tracks):
-        _gil_yield(i)
-        if int(t.layer_id) in plane_layer_ids:
-            continue
-        primitives["tracks"].append({
-            "id": len(primitives["tracks"]),
-            "kind": "track",
-            "layer_id": int(t.layer_id),
-            "layer_ids": _primitive_visible_layer_ids(
-                t.layer_id, t.net_index, enabled, plane_layer_ids),
-            "net": _net_name(t.net_index),
-            "ax": float(t.a.x), "ay": float(t.a.y),
-            "bx": float(t.b.x), "by": float(t.b.y),
-            "width_mm": float(t.width_mm),
-            "is_polygon_outline": bool(t.is_polygon_outline),
-            "is_keepout": bool(t.is_keepout),
-        })
-    for i, a in enumerate(proj.arcs):
-        _gil_yield(i)
-        if int(a.layer_id) in plane_layer_ids:
-            continue
-        primitives["arcs"].append({
-            "id": len(primitives["arcs"]),
-            "kind": "arc",
-            "layer_id": int(a.layer_id),
-            "layer_ids": _primitive_visible_layer_ids(
-                a.layer_id, a.net_index, enabled, plane_layer_ids),
-            "net": _net_name(a.net_index),
-            "cx": float(a.center.x), "cy": float(a.center.y),
-            "radius_mm": float(a.radius_mm),
-            "start_angle_deg": float(a.start_angle_deg),
-            "end_angle_deg": float(a.end_angle_deg),
-            "width_mm": float(a.width_mm),
-            "is_keepout": bool(a.is_keepout),
-        })
-    for i, rg in enumerate(proj.regions):
-        _gil_yield(i)
-        if int(rg.layer_id) in plane_layer_ids:
-            continue
-        primitives["regions"].append({
-            "id": len(primitives["regions"]),
-            "kind": "region",
-            "layer_id": int(rg.layer_id),
-            "layer_ids": _primitive_visible_layer_ids(
-                rg.layer_id, rg.net_index, enabled, plane_layer_ids),
-            "net": _net_name(rg.net_index),
-            "outline": [[float(p.x), float(p.y)] for p in rg.outline],
-            "holes": [[[float(p.x), float(p.y)] for p in h]
-                      for h in rg.holes],
-            "kind_code": int(rg.kind),
-            "is_polygon_outline": bool(rg.is_polygon_outline),
-            "is_keepout": bool(rg.is_keepout),
-            "is_board_cutout": bool(rg.is_board_cutout),
-            "polygon_index": int(rg.polygon_index),
-        })
-    # Shape-based regions: outline can contain arc segments. The saved
-    # ``outline`` is a tessellated polyline (so the viewer can hit-test
-    # with a plain shapely polygon); ``arc_edge_count`` is reported in
-    # the properties panel.
-    for i, rg in enumerate(proj.shape_based_regions):
-        _gil_yield(i)
-        if int(rg.layer_id) in plane_layer_ids:
-            continue
-        pts: list[list[float]] = []
-        arc_count = 0
-        n = len(rg.outline)
-        for vi in range(n):
-            v = rg.outline[vi]
-            pts.append([float(v.pos.x), float(v.pos.y)])
-            if v.is_arc:
-                arc_count += 1
-                start = math.radians(v.start_angle_deg)
-                end = math.radians(v.end_angle_deg)
-                sweep = end - start
-                if sweep <= 1e-9:
-                    sweep += 2.0 * math.pi
-                steps = max(2, int(abs(sweep) / math.radians(12.0)) + 1)
-                # Vectorised over k - same float64 values as the per-point loop.
-                ks = np.arange(1, steps)
-                angs = start + sweep * ks / steps
-                cx, cy = float(v.center.x), float(v.center.y)
-                xs = cx + v.radius_mm * np.cos(angs)
-                ys = cy + v.radius_mm * np.sin(angs)
-                pts.extend([list(p) for p in zip(xs.tolist(), ys.tolist())])
-        primitives["shape_based_regions"].append({
-            "id": len(primitives["shape_based_regions"]),
-            "kind": "shape_based_region",
-            "layer_id": int(rg.layer_id),
-            "layer_ids": _primitive_visible_layer_ids(
-                rg.layer_id, rg.net_index, enabled, plane_layer_ids),
-            "net": _net_name(rg.net_index),
-            "outline": pts,
-            "holes": [[[float(p.x), float(p.y)] for p in h]
-                      for h in rg.holes],
-            "arc_edge_count": arc_count,
-            "kind_code": int(rg.kind),
-            "is_polygon_outline": bool(rg.is_polygon_outline),
-            "is_keepout": bool(rg.is_keepout),
-            "is_board_cutout": bool(rg.is_board_cutout),
-            "polygon_index": int(rg.polygon_index),
-        })
-    for i, f in enumerate(proj.fills):
-        _gil_yield(i)
-        if int(f.layer_id) in plane_layer_ids:
-            continue
-        primitives["fills"].append({
-            "id": len(primitives["fills"]),
-            "kind": "fill",
-            "layer_id": int(f.layer_id),
-            "layer_ids": _primitive_visible_layer_ids(
-                f.layer_id, f.net_index, enabled, plane_layer_ids),
-            "net": _net_name(f.net_index),
-            "x1_mm": float(f.x1_mm), "y1_mm": float(f.y1_mm),
-            "x2_mm": float(f.x2_mm), "y2_mm": float(f.y2_mm),
-            "rotation_deg": float(f.rotation_deg),
-            "is_keepout": bool(f.is_keepout),
-        })
-    # Internal-plane copper is a flooded negative sheet synthesised in
-    # altium_geometry - it has no Altium source primitive, so without this it
-    # would be unselectable in the viewer. Emit one selectable record per plane
-    # polygon (from the computed plane geometry) so a click hit-tests and
-    # selects the plane just like a polygon fill, with its anti-pad holes
-    # carried through for an accurate outline.
-    primitives["planes"] = []
-    for gl in (per_net_layers or []):
-        if not getattr(gl, "is_plane", False):
-            continue
-        shape = getattr(gl, "shape", None)
-        if shape is None or shape.is_empty:
-            continue
-        net = _net_name(gl.plane_net_index)
-        polys = (list(shape.geoms)
-                 if shape.geom_type == "MultiPolygon" else [shape])
-        for poly in polys:
-            ext = getattr(poly, "exterior", None)
-            if ext is None or ext.is_empty:
-                continue
-            primitives["planes"].append({
-                "id": len(primitives["planes"]),
-                "kind": "plane",
-                "layer_id": int(gl.layer_id),
-                "net": net,
-                "outline": shapely.get_coordinates(ext).tolist(),
-                "holes": [shapely.get_coordinates(h).tolist()
-                          for h in getattr(poly, "interiors", [])
-                          if not h.is_empty],
-                "is_keepout": False,
-            })
-
     # ``problem`` is None on the editor-mode stub path (an Altium project
     # loaded without any SOURCE/REGULATOR directive, opened for manual setup
     # like a Gerber import) - no FEM was assembled, so the network-derived
@@ -3711,32 +3530,9 @@ def build_solve_metadata(
         if len(n.connections) == 2 and len(n.elements) == 1
     ) if problem is not None else 0
 
-    # Stub copper - pieces the FEM stub filter dropped. Each entry carries
-    # the layer_id, net name, and the polygon's exterior ring (and any
-    # holes) so the viewer can redraw them as a neutral grey overlay,
-    # preserving the visual "yes, copper exists here" cue even though no
-    # FEM result is computed for them.
-    stubs: list[dict] = []
-    if stub_pieces_by_pair:
-        for (lid, ni), pieces in stub_pieces_by_pair.items():
-            net_name = _net_name(ni)
-            for piece in pieces:
-                stub = _build_stub_record(piece, int(lid), net_name)
-                if stub is not None:
-                    stubs.append(stub)
-
-    # Per-(layer, net) copper outline rings for every net on the board -
-    # active rails, other rails, and signal nets alike. Lets the viewer's
-    # Overlays control draw copper that doesn't belong to the currently
-    # selected rail. Rings stored as float32 (x, y) arrays - same
-    # compact representation used by ``stubs``.
-    all_copper: list[dict] = _build_all_copper_records(
-        per_net_layers, _net_name,
-    )
-
-    # Silkscreen lines, component bounding boxes and reference-designator
-    # text for the viewer's Overlays control (Board tab).
-    overlay_records = _build_overlay_records(proj, _net_name)
+    viewer_records = {} if report_only else _viewer_records(
+        loaded, enabled, _net_name, per_net_layers, stub_pieces_by_pair,
+        compact_primitives, viewer_geometry)
 
     # Give every absorbed link a directive record so it renders exactly like a
     # hand-written PDN_ROLE=SERIES: same RESISTOR role, so the same square
@@ -3932,23 +3728,7 @@ def build_solve_metadata(
         "vias": vias,
         "pths": pths,
         "npth": npth,
-        "pads": pads_outline,
-        "stubs": stubs,
-        "all_copper": all_copper,
-        # Copper of nets the low-Ω merge folded into another, under the
-        # ORIGINAL name - the hover's "Net: HS_SNS → +12V".
-        "premerged_copper": build_premerged_copper_records(loaded),
-        "primitives": primitives,
-        # Overlays-control geometry (Board tab): silkscreen lines,
-        # component bounding boxes, reference-designator text.
-        "silkscreen": overlay_records["silkscreen"],
-        "components": overlay_records["components"],
-        "designators": overlay_records["designators"],
-        # Closed polyline (list of [x_mm, y_mm]) of the PCB's mechanical
-        # board outline. Empty list when the project has no outline.
-        # Drawn as the "Show board outline" overlay in the viewer.
-        "board_outline": [[float(p.x), float(p.y)]
-                          for p in proj.board_outline],
+        **viewer_records,
         "annotation_warnings": list(loaded.annotations.warnings),
         "annotation_errors": list(loaded.annotations.errors),
         # Per-rail "won't be solved" notices (single-type rails) - surfaced as
@@ -3981,14 +3761,7 @@ def build_solve_metadata(
             ),
             "via_coupling_network_count": via_coupling_count,
         },
-        "mesher_config": (
-            {
-                "minimum_angle_deg": mesher_config.minimum_angle,
-                "maximum_size_mm": mesher_config.maximum_size,
-                "adaptive_mesh": mesher_config.is_variable_density,
-                "micro_scale": bool(getattr(settings, "micro_scale", False)),
-            } if mesher_config is not None else None
-        ),
+        "mesher_config": mesh_metadata(settings, mesher_config),
         # Electro-thermal settings actually used, so reopening a cached
         # solve restores the checkbox and the reported rise means something.
         "thermal_config": (
@@ -3998,8 +3771,8 @@ def build_solve_metadata(
                     thermal_config.heat_transfer_w_per_m2k),
                 "max_iterations": int(thermal_config.max_iterations),
                 "tolerance_c": float(thermal_config.tolerance_c),
-                "spreading": bool(getattr(thermal_config, "board", None)
-                                  is not None),
+                "spreading": (getattr(thermal_config, "board", None) is not None
+                              or bool(getattr(solver_info, "thermal_spreading", False))),
             } if thermal_config is not None else None
         ),
         "solver_stats": (
@@ -4009,6 +3782,293 @@ def build_solve_metadata(
             } if solver_info is not None else None
         ),
         "regulator_adaptive_gain": regulator_adaptive_gain,
+    }
+
+
+def _viewer_records(loaded, enabled, _net_name, per_net_layers, stub_pieces_by_pair,
+                    compact_primitives, viewer_geometry):
+    """Build only the extra records needed by the viewer and saved solutions."""
+    import numpy as np
+    from fypa.lean_solution import primitive_holes
+
+    proj = loaded.extracted
+    hole_blocks = None
+    if compact_primitives:
+        hole_blocks = viewer_geometry.hole_blocks() if viewer_geometry is not None else {}
+
+    # Pad outlines for the viewer's Overlays control (the Pads row) -
+    # every SMT or
+    # through-hole pad reduced to its exterior copper polygon (no drill
+    # subtraction) plus the list of enabled copper layer_ids it sits on.
+    # SMT pads live on one layer; through-hole / multi-layer pads span the
+    # full enabled stack. Pickle cost is small (~tens of KB on typical
+    # boards) and the viewer needs no shapely / extract_project access.
+    pads_outline: list[dict] = []
+    if enabled:
+        comp_des_by_idx_p = {i: c.designator
+                             for i, c in enumerate(proj.pcb_components)}
+        # Non-plated through holes have their own overlay. Extract all other
+        # exterior rings in one GEOS pass. Missing shapes and non-polygons
+        # contribute zero points, as on the scalar path.
+        pads = [p for p in proj.pads
+                if not (p.is_through_hole and not getattr(p, "is_plated", True))]
+        points, ends = pad_exteriors(pads, _batch_pad_outer_shapes, viewer_geometry)
+        start = 0
+        for i, (p, end) in enumerate(zip(pads, ends)):
+            _gil_yield(i)
+            ring = points[start:end].tolist()
+            start = end
+            if len(ring) < 3:
+                continue
+            if p.is_through_hole or p.layer_id == 74:  # 74 = Multi-Layer
+                layer_ids = list(enabled)
+            elif p.layer_id in enabled:
+                layer_ids = [p.layer_id]
+            else:
+                continue
+            # Pads with a per-layer pad stack (different shape/size on
+            # different layers) carry a layer_id → ring map so the overlay
+            # draws the correct shape on each board side. Only populated for
+            # layers whose outline differs from the default (top) ``ring``;
+            # the viewer falls back to ``outline`` for any missing layer.
+            outline_by_layer: dict[str, list] = {}
+            if getattr(p, "layer_variations", ()):
+                for lid in layer_ids:
+                    lshape = _pad_outer_shape(p, lid)
+                    lext = getattr(lshape, "exterior", None) if lshape else None
+                    if lext is None or lext.is_empty:
+                        continue
+                    lring = shapely.get_coordinates(lext).tolist()
+                    if len(lring) >= 3 and lring != ring:
+                        outline_by_layer[str(lid)] = lring
+            comp_des = comp_des_by_idx_p.get(p.component_index, "")
+            designator = (f"{comp_des}-{p.designator}" if comp_des
+                          else str(p.designator))
+            pads_outline.append({
+                "outline": ring,
+                "outline_by_layer": outline_by_layer,
+                "layer_ids": layer_ids,
+                "is_through_hole": bool(p.is_through_hole),
+                "is_smt": bool(p.is_smt),
+                "designator": designator,
+                "net": _net_name(p.net_index),
+                "width_mm": float(p.width_mm),
+                "height_mm": float(p.height_mm),
+                "hole_mm": float(p.hole_mm),
+                "shape_code": int(p.shape),
+                "rotation_deg": float(p.rotation_deg),
+                "corner_radius_pct": int(p.corner_radius_pct),
+                "x_mm": float(p.center.x),
+                "y_mm": float(p.center.y),
+            })
+
+    # Per-primitive copper records for the viewer's click-to-select
+    # feature. Mirrors the per-(layer, net) ``all_copper`` polygons but
+    # preserves individual track / arc / region / shape-based-region /
+    # fill records so the viewer can identify the exact primitive under
+    # the cursor and show its geometric properties. Vias and pads are
+    # already individually recorded above. Netless primitives are
+    # included (with ``net="(none)"``, mirroring ``_net_name``) so
+    # unrouted copper stays selectable in the viewer.
+    primitives: dict[str, list[dict]] = {
+        "tracks": [],
+        "arcs": [],
+        "regions": [],
+        "shape_based_regions": [],
+        "fills": [],
+    }
+    # Artwork on a negative internal-plane layer (boundary / split lines) is not
+    # copper - it's excluded from the rendered geometry (altium_geometry), so
+    # skip it here too, leaving only the selectable plane sheet emitted below.
+    plane_layer_ids = _plane_layer_ids(proj)
+    for i, t in enumerate(proj.tracks):
+        _gil_yield(i)
+        if int(t.layer_id) in plane_layer_ids:
+            continue
+        primitives["tracks"].append({
+            "id": len(primitives["tracks"]),
+            "kind": "track",
+            "layer_id": int(t.layer_id),
+            "layer_ids": _primitive_visible_layer_ids(
+                t.layer_id, t.net_index, enabled, plane_layer_ids),
+            "net": _net_name(t.net_index),
+            "ax": float(t.a.x), "ay": float(t.a.y),
+            "bx": float(t.b.x), "by": float(t.b.y),
+            "width_mm": float(t.width_mm),
+            "is_polygon_outline": bool(t.is_polygon_outline),
+            "is_keepout": bool(t.is_keepout),
+        })
+    for i, a in enumerate(proj.arcs):
+        _gil_yield(i)
+        if int(a.layer_id) in plane_layer_ids:
+            continue
+        primitives["arcs"].append({
+            "id": len(primitives["arcs"]),
+            "kind": "arc",
+            "layer_id": int(a.layer_id),
+            "layer_ids": _primitive_visible_layer_ids(
+                a.layer_id, a.net_index, enabled, plane_layer_ids),
+            "net": _net_name(a.net_index),
+            "cx": float(a.center.x), "cy": float(a.center.y),
+            "radius_mm": float(a.radius_mm),
+            "start_angle_deg": float(a.start_angle_deg),
+            "end_angle_deg": float(a.end_angle_deg),
+            "width_mm": float(a.width_mm),
+            "is_keepout": bool(a.is_keepout),
+        })
+    for i, rg in enumerate(proj.regions):
+        _gil_yield(i)
+        if int(rg.layer_id) in plane_layer_ids:
+            continue
+        primitives["regions"].append({
+            "id": len(primitives["regions"]),
+            "kind": "region",
+            "layer_id": int(rg.layer_id),
+            "layer_ids": _primitive_visible_layer_ids(
+                rg.layer_id, rg.net_index, enabled, plane_layer_ids),
+            "net": _net_name(rg.net_index),
+            "outline": [[float(p.x), float(p.y)] for p in rg.outline],
+            "holes": primitive_holes(rg.holes, hole_blocks),
+            "kind_code": int(rg.kind),
+            "is_polygon_outline": bool(rg.is_polygon_outline),
+            "is_keepout": bool(rg.is_keepout),
+            "is_board_cutout": bool(rg.is_board_cutout),
+            "polygon_index": int(rg.polygon_index),
+        })
+    # Shape-based regions: outline can contain arc segments. The saved
+    # ``outline`` is a tessellated polyline (so the viewer can hit-test
+    # with a plain shapely polygon); ``arc_edge_count`` is reported in
+    # the properties panel.
+    for i, rg in enumerate(proj.shape_based_regions):
+        _gil_yield(i)
+        if int(rg.layer_id) in plane_layer_ids:
+            continue
+        pts: list[list[float]] = []
+        arc_count = 0
+        n = len(rg.outline)
+        for vi in range(n):
+            v = rg.outline[vi]
+            pts.append([float(v.pos.x), float(v.pos.y)])
+            if v.is_arc:
+                arc_count += 1
+                start = math.radians(v.start_angle_deg)
+                end = math.radians(v.end_angle_deg)
+                sweep = end - start
+                if sweep <= 1e-9:
+                    sweep += 2.0 * math.pi
+                steps = max(2, int(abs(sweep) / math.radians(12.0)) + 1)
+                # Vectorised over k - same float64 values as the per-point loop.
+                ks = np.arange(1, steps)
+                angs = start + sweep * ks / steps
+                cx, cy = float(v.center.x), float(v.center.y)
+                xs = cx + v.radius_mm * np.cos(angs)
+                ys = cy + v.radius_mm * np.sin(angs)
+                pts.extend([list(p) for p in zip(xs.tolist(), ys.tolist())])
+        primitives["shape_based_regions"].append({
+            "id": len(primitives["shape_based_regions"]),
+            "kind": "shape_based_region",
+            "layer_id": int(rg.layer_id),
+            "layer_ids": _primitive_visible_layer_ids(
+                rg.layer_id, rg.net_index, enabled, plane_layer_ids),
+            "net": _net_name(rg.net_index),
+            "outline": pts,
+            "holes": primitive_holes(rg.holes, hole_blocks),
+            "arc_edge_count": arc_count,
+            "kind_code": int(rg.kind),
+            "is_polygon_outline": bool(rg.is_polygon_outline),
+            "is_keepout": bool(rg.is_keepout),
+            "is_board_cutout": bool(rg.is_board_cutout),
+            "polygon_index": int(rg.polygon_index),
+        })
+    for i, f in enumerate(proj.fills):
+        _gil_yield(i)
+        if int(f.layer_id) in plane_layer_ids:
+            continue
+        primitives["fills"].append({
+            "id": len(primitives["fills"]),
+            "kind": "fill",
+            "layer_id": int(f.layer_id),
+            "layer_ids": _primitive_visible_layer_ids(
+                f.layer_id, f.net_index, enabled, plane_layer_ids),
+            "net": _net_name(f.net_index),
+            "x1_mm": float(f.x1_mm), "y1_mm": float(f.y1_mm),
+            "x2_mm": float(f.x2_mm), "y2_mm": float(f.y2_mm),
+            "rotation_deg": float(f.rotation_deg),
+            "is_keepout": bool(f.is_keepout),
+        })
+    if viewer_geometry is not None and hole_blocks:
+        viewer_geometry.remember_holes(hole_blocks)
+
+    # Internal-plane copper is a flooded negative sheet synthesised in
+    # altium_geometry - it has no Altium source primitive, so without this it
+    # would be unselectable in the viewer. Emit one selectable record per plane
+    # polygon (from the computed plane geometry) so a click hit-tests and
+    # selects the plane just like a polygon fill, with its anti-pad holes
+    # carried through for an accurate outline.
+    primitives["planes"] = []
+    for gl in (per_net_layers or []):
+        if not getattr(gl, "is_plane", False):
+            continue
+        shape = getattr(gl, "shape", None)
+        if shape is None or shape.is_empty:
+            continue
+        net = _net_name(gl.plane_net_index)
+        polys = (list(shape.geoms)
+                 if shape.geom_type == "MultiPolygon" else [shape])
+        for poly in polys:
+            ext = getattr(poly, "exterior", None)
+            if ext is None or ext.is_empty:
+                continue
+            primitives["planes"].append({
+                "id": len(primitives["planes"]),
+                "kind": "plane",
+                "layer_id": int(gl.layer_id),
+                "net": net,
+                "outline": shapely.get_coordinates(ext).tolist(),
+                "holes": [shapely.get_coordinates(h).tolist()
+                          for h in getattr(poly, "interiors", [])
+                          if not h.is_empty],
+                "is_keepout": False,
+            })
+
+    # Stub copper - pieces the FEM stub filter dropped. Each entry carries
+    # the layer_id, net name, and the polygon's exterior ring (and any
+    # holes) so the viewer can redraw them as a neutral grey overlay,
+    # preserving the visual "yes, copper exists here" cue even though no
+    # FEM result is computed for them.
+    stubs = stub_records(stub_pieces_by_pair or {}, _net_name, _build_stub_record)
+
+    # Per-(layer, net) copper outline rings for every net on the board -
+    # active rails, other rails, and signal nets alike. Lets the viewer's
+    # Overlays control draw copper that doesn't belong to the currently
+    # selected rail. Rings stored as float32 (x, y) arrays - same
+    # compact representation used by ``stubs``.
+    all_copper: list[dict] = _build_all_copper_records(
+        per_net_layers, _net_name, remember=True,
+    )
+
+    # Silkscreen lines, component bounding boxes and reference-designator
+    # text for the viewer's Overlays control (Board tab).
+    overlay_records = _build_overlay_records(proj, _net_name)
+
+    return {
+        "pads": pads_outline,
+        "stubs": stubs,
+        "all_copper": all_copper,
+        # Copper of nets the low-Ω merge folded into another, under the
+        # ORIGINAL name - the hover's "Net: HS_SNS → +12V".
+        "premerged_copper": build_premerged_copper_records(loaded, viewer_geometry),
+        "primitives": primitives,
+        # Overlays-control geometry (Board tab): silkscreen lines,
+        # component bounding boxes, reference-designator text.
+        "silkscreen": overlay_records["silkscreen"],
+        "components": overlay_records["components"],
+        "designators": overlay_records["designators"],
+        # Closed polyline (list of [x_mm, y_mm]) of the PCB's mechanical
+        # board outline. Empty list when the project has no outline.
+        # Drawn as the "Show board outline" overlay in the viewer.
+        "board_outline": [[float(p.x), float(p.y)]
+                          for p in proj.board_outline],
     }
 
 
@@ -4115,8 +4175,9 @@ def _collect_via_xys_per_layer_net(
     """
     out: dict[tuple[int, int], list[tuple[float, float]]] = {}
     for s in sites:
+        xy = (s.x_mm, s.y_mm)
         for lid in s.span:
-            out.setdefault((lid, s.net_index), []).append((s.x_mm, s.y_mm))
+            out.setdefault((lid, s.net_index), []).append(xy)
     return out
 
 
@@ -4131,18 +4192,14 @@ def _build_anchor_index(
     touch a single mesh vertex per layer, so they anchor a piece once, not once
     per span. Points ``0..pin_count-1`` are pins; the rest are the unique vias.
 
-    ``_filter_stub_pieces`` and ``_filter_tiny_pieces`` run back-to-back on the
-    same (layer, net) inputs, so the caller builds this once and hands it to
-    both instead of each rebuilding the identical point list, via dedupe, and
-    tree.
+    Construct the geometries in one call for the entire (layer, net).
     """
-    pin_pts = [shapely.geometry.Point(x, y) for x, y in pin_xys]
     unique_via_xys = list({(round(x * 1000), round(y * 1000)): (x, y)
                            for x, y in via_xys}.values())
-    via_pts = [shapely.geometry.Point(x, y) for x, y in unique_via_xys]
-    all_pts = pin_pts + via_pts
-    tree = shapely.strtree.STRtree(all_pts) if all_pts else None
-    return all_pts, len(pin_pts), tree
+    if not pin_xys and not unique_via_xys:
+        return [], 0, None
+    pts = shapely.points(np.asarray([*pin_xys, *unique_via_xys], dtype=np.float64))
+    return pts.tolist(), len(pin_xys), shapely.strtree.STRtree(pts)
 
 
 def _filter_stub_pieces(
@@ -4199,53 +4256,20 @@ def _filter_stub_pieces(
     """
     if shape.is_empty:
         return shape, []
-    geoms = (list(shape.geoms)
-             if shape.geom_type == "MultiPolygon" else [shape])
-    # The point set / via dedupe / STRtree are shared with _filter_tiny_pieces,
-    # so accept a prebuilt index from the caller (see _build_anchor_index) and
-    # only rebuild when called standalone. The tree accelerates the "which
-    # points fall inside which piece" test: without it the naive nested loop is
-    # O(pieces × (pins + vias)); querying one tree per piece is
-    # O((pieces + points) · log(points)) inside C.
-    all_pts, pin_count, tree = (
+    geoms = shapely.get_parts(shape)
+    _, _, tree = (
         anchor_index if anchor_index is not None
         else _build_anchor_index(pin_xys, via_xys))
-
-    kept: list = []
-    dropped: list = []
-    for piece in geoms:
-        if tree is None:
-            # No driver geometry at all on this (layer, net) - every piece
-            # is a stub.
-            dropped.append(piece)
-            continue
-        cand_idx = tree.query(piece)  # bbox-prefilter against this piece
-        has_pin = False
-        n_via = 0
-        for j in cand_idx:
-            j = int(j)
-            pt = all_pts[j]
-            if not piece.intersects(pt):
-                continue
-            if j < pin_count:
-                has_pin = True
-                break  # one pin is enough to keep
-            n_via += 1
-            break  # one via anchors the piece to the rest of the stack
-        if has_pin or n_via >= 1:
-            kept.append(piece)
-        else:
-            dropped.append(piece)
-    # Always return a MultiPolygon - padne's Layer accesses ``shape.geoms``.
-    if not kept:
-        return shapely.geometry.MultiPolygon(), dropped
-    return shapely.geometry.MultiPolygon(kept), dropped
-
-
-# Copper islands smaller than this (mm²) with no directive pin and no via are
-# dropped from the FEM and shown as grey stubs. They are usually union
-# artefacts or micro-slivers that make Triangle fail with "invalid geometry".
-_MIN_FEM_MESH_PIECE_AREA_MM2 = 1e-6
+    if tree is None:
+        return shapely.geometry.MultiPolygon(), geoms.tolist()
+    # A single point of either kind anchors a piece. Query every polygon
+    # at once, including points on its boundary. The mask preserves the
+    # original piece order even when GEOS returns hits out of order.
+    anchored = np.zeros(len(geoms), dtype=bool)
+    anchored[tree.query(geoms, predicate="intersects")[0]] = True
+    if anchored.all() and shape.geom_type == "MultiPolygon":
+        return shape, []
+    return shapely.multipolygons(geoms[anchored]), geoms[~anchored].tolist()
 
 
 def _filter_tiny_pieces(
@@ -4512,6 +4536,12 @@ def _drop_unreachable_layers(
     # Edges come from coupling networks (2 connections = 1 edge).
     neighbours: dict[int, set[int]] = {id(L): set() for L in pp_layers}
     for net in coupling_networks:
+        if len(net.connections) == 2:
+            a, b = id(net.connections[0].layer), id(net.connections[1].layer)
+            if a in neighbours and b in neighbours:
+                neighbours[a].add(b)
+                neighbours[b].add(a)
+            continue
         ids = [id(c.layer) for c in net.connections if id(c.layer) in neighbours]
         for i, a in enumerate(ids):
             for b in ids[i + 1:]:
@@ -4562,11 +4592,8 @@ def _drop_unreachable_layers(
         dropped_layer = layer_by_layer_and_net.pop(key, None)
         if dropped_layer is None or dropped_layer.shape.is_empty:
             continue
-        geoms = (list(dropped_layer.shape.geoms)
-                 if dropped_layer.shape.geom_type == "MultiPolygon"
-                 else [dropped_layer.shape])
         stub_pieces_by_pair.setdefault(key, []).extend(
-            p for p in geoms if not p.is_empty
+            p for p in dropped_layer.geoms if not p.is_empty
         )
 
     kept_layers = [L for L in pp_layers if id(L) not in unreachable_ids]
@@ -5603,7 +5630,6 @@ def build_problem(
       belonging to other rails / signal nets via the Overlays control.
       The FEM itself only uses the active subset.
     """
-    import numpy as np
 
     # Flag (and warn about) single-type rails - only sources or only sinks,
     # which can't carry current. Their directives are marked solve_excluded
@@ -5677,9 +5703,11 @@ def build_problem(
     layer_by_layer_and_net: dict[tuple[int, int], _pp.Layer] = {}
     stub_pieces_by_pair: dict[tuple[int, int], list] = {}
     skipped_empty_pairs = 0
-    for gl in active_layers:
-        if active_nets and gl.net_index not in active_nets:
-            continue  # belt-and-braces - active_layers is already filtered
+    solver_layers = [g for g in active_layers if not active_nets or g.net_index in active_nets]
+    geometry_key, geometry = _problem_geometry.lookup(
+        solver_layers, pin_xys_by_pair, active_sites)
+    filtered_pieces = []
+    for i, gl in enumerate(solver_layers):
         key = (gl.layer_id, gl.net_index)
         # Drop only truly-floating stub pieces - copper sub-islands with no
         # directive pin AND no via touchdown at all. Those have no reference
@@ -5687,29 +5715,20 @@ def build_problem(
         # dead-end island is KEPT: its via anchors it to the layer it
         # bridges to, so the FEM solves it cleanly (it takes that far-side
         # voltage at zero current) - see _filter_stub_pieces for the why.
-        # Both filters query the same pin/via anchor index for this
-        # (layer, net) - build it once and share it.
-        anchor_index = _build_anchor_index(
-            pin_xys_by_pair.get(key, []),
-            via_xys_by_pair.get(key, []),
-        )
-        filtered_shape, dropped_pieces = _filter_stub_pieces(
-            gl.shape,
-            pin_xys_by_pair.get(key, []),
-            via_xys_by_pair.get(key, []),
-            anchor_index=anchor_index,
-        )
+        # The stub filter already requires an anchor for every kept piece,
+        # including tiny slivers. A second area pass cannot drop anything.
+        if geometry is None:
+            filtered_shape, dropped_pieces = _filter_stub_pieces(
+                gl.shape, pin_xys_by_pair.get(key, []), via_xys_by_pair.get(key, []))
+            if geometry_key is not None:
+                filtered_pieces.append((
+                    None if filtered_shape is gl.shape else filtered_shape, tuple(dropped_pieces)))
+        else:
+            filtered_shape, dropped_pieces = geometry.pieces[i]
+            if filtered_shape is None:
+                filtered_shape = gl.shape
         if dropped_pieces:
             stub_pieces_by_pair.setdefault(key, []).extend(dropped_pieces)
-        filtered_shape, tiny_dropped = _filter_tiny_pieces(
-            filtered_shape,
-            _MIN_FEM_MESH_PIECE_AREA_MM2,
-            pin_xys_by_pair.get(key, []),
-            via_xys_by_pair.get(key, []),
-            anchor_index=anchor_index,
-        )
-        if tiny_dropped:
-            stub_pieces_by_pair.setdefault(key, []).extend(tiny_dropped)
         if filtered_shape.is_empty:
             # Every piece on this (layer, net) was a stub - skip the
             # padne Layer entirely. Directives/vias that wanted to land
@@ -5757,9 +5776,7 @@ def build_problem(
         for key, padne_layer in layer_by_layer_and_net.items():
             lid, ni = key
             net_name = _diag_net_name(ni)
-            geoms = (list(padne_layer.shape.geoms)
-                     if padne_layer.shape.geom_type == "MultiPolygon"
-                     else [padne_layer.shape])
+            geoms = padne_layer.geoms
             # Dedupe vias by 1µm to match the stub filter.
             via_xys_raw = via_xys_by_pair.get(key, [])
             via_xys_unique = list(
@@ -5814,30 +5831,28 @@ def build_problem(
     # "ferrite bead's pads aren't on the same electrical island as the loads."
     nets_with_pins: dict[int, list[tuple[int, int, str, str]]] = {}
     # ↑ {net_idx: [(layer_id, piece_idx, designator, role), ...]}
-    pieces_by_net: dict[int, list[tuple[int, int, shapely.geometry.base.BaseGeometry]]] = {}
-    # ↑ {net_idx: [(layer_id, piece_idx, piece_polygon), ...]}
-    via_xys_by_net: dict[int, list[tuple[float, float]]] = {}
+    pieces_by_net = _copper_pieces_by_net(layer_by_layer_and_net)
+    if geometry is None:
+        site_contacts = _via_site_contacts(active_sites, pieces_by_net)
+        if geometry_key is not None:
+            _problem_geometry.remember(
+                solver_layers, geometry_key, filtered_pieces, site_contacts, pp_layers)
+    else:
+        site_contacts = geometry.contacts
+    via_xys_by_net: dict[int, dict[tuple[int, int], tuple[float, float]]] = {}
     for key, padne_layer in layer_by_layer_and_net.items():
         lid, ni = key
-        geoms = (list(padne_layer.shape.geoms)
-                 if padne_layer.shape.geom_type == "MultiPolygon"
-                 else [padne_layer.shape])
-        for pi, piece in enumerate(geoms):
-            pieces_by_net.setdefault(ni, []).append((lid, pi, piece))
+        geoms = padne_layer.geoms
         for x, y, des, role in pin_owner_by_pair.get(key, []):
+            pt = shapely.geometry.Point(x, y)
             for pi, piece in enumerate(geoms):
-                if piece.intersects(shapely.geometry.Point(x, y)):
+                if piece.intersects(pt):
                     nets_with_pins.setdefault(ni, []).append((lid, pi, des, role))
                     break
-        # Collect via XYs for this net (deduped)
-        if ni not in via_xys_by_net:
-            via_xys_by_net[ni] = []
-        seen = {(round(x*1000), round(y*1000)) for x, y in via_xys_by_net[ni]}
-        for x, y in via_xys_by_pair.get(key, []):
-            k_xy = (round(x*1000), round(y*1000))
-            if k_xy not in seen:
-                seen.add(k_xy)
-                via_xys_by_net[ni].append((x, y))
+        # The warning has always used the first XY in each micron cell.
+        first_xy = via_xys_by_net.setdefault(ni, {})
+        for xy in via_xys_by_pair.get(key, []):
+            first_xy.setdefault((round(xy[0]*1000), round(xy[1]*1000)), xy)
 
     # User-facing connectivity warnings - a SOURCE and SINK that should drive
     # current through this net but land on copper islands with no path between
@@ -5847,6 +5862,8 @@ def build_problem(
     # current). The viewer lists them in its Design issues panel.
     connectivity_warnings: list[str] = []
     for ni, pieces in pieces_by_net.items():
+        if len(pieces) < 2 or len(nets_with_pins.get(ni, ())) < 2:
+            continue  # A split across two components requires at least two pins.
         # Union-Find over piece indices for this net.
         parent = list(range(len(pieces)))
         def _find(i: int) -> int:
@@ -5858,33 +5875,20 @@ def build_problem(
             ra, rb = _find(a), _find(b)
             if ra != rb:
                 parent[rb] = ra
-        # For each via XY on this net, union all pieces containing it.
-        # The naive form tested every via against every piece -
-        # O(vias x pieces) Python-level shapely calls, which on a ground net
-        # with tens of thousands of vias and dozens of fragmented pieces was
-        # the dominant cost of build_problem. One STRtree over the net's
-        # pieces plus a single vectorised point query does the whole net's
-        # containment test in C; the (input, piece) pairs come back sorted by
-        # input index, so consecutive equal-input rows are exactly the pieces
-        # one via touches.
-        via_list = via_xys_by_net.get(ni, [])
-        if via_list and len(pieces) > 1:
-            piece_geoms = [piece for (_, _, piece) in pieces]
-            tree = shapely.strtree.STRtree(piece_geoms)
-            via_points = shapely.points(
-                np.asarray(via_list, dtype=np.float64)
-            )
-            qi, ti = tree.query(via_points, predicate="intersects")
-            start = 0
-            n_hits = qi.shape[0]
-            while start < n_hits:
-                end = start + 1
-                while end < n_hits and qi[end] == qi[start]:
-                    end += 1
-                base = int(ti[start])
-                for k in range(start + 1, end):
-                    _union(base, int(ti[k]))
-                start = end
+        # Reuse the exact point-in-piece hits. Only this diagnostic uses the
+        # rounded selection above, including pieces outside a barrel's span.
+        if ni in site_contacts.piece_hits:
+            via_list = set(via_xys_by_net[ni].values())
+            pi, vi = site_contacts.piece_hits[ni]
+            first: dict[tuple[float, float], int] = {}
+            for piece_id, via_id in zip(pi.tolist(), vi.tolist()):
+                site = active_sites[via_id]
+                point_xy = (site.x_mm, site.y_mm)
+                if point_xy not in via_list:
+                    continue
+                base = first.setdefault(point_xy, piece_id)
+                if base != piece_id:
+                    _union(base, piece_id)
 
         _union_absorbed_bridge_ends(loaded.absorbed_bridges, ni, pieces, _union)
 
@@ -6155,17 +6159,11 @@ def build_problem(
         # pieces of the same net - i.e. doing useful work).
         p_pt = shapely.geometry.Point(bridge.p_x_mm, bridge.p_y_mm)
         n_pt = shapely.geometry.Point(bridge.n_x_mm, bridge.n_y_mm)
-        p_geoms = (list(p_layer.shape.geoms)
-                   if p_layer.shape.geom_type == "MultiPolygon"
-                   else [p_layer.shape])
-        n_geoms = (list(n_layer.shape.geoms)
-                   if n_layer.shape.geom_type == "MultiPolygon"
-                   else [n_layer.shape])
         p_piece_idx = next(
-            (i for i, g in enumerate(p_geoms) if g.intersects(p_pt)), None
+            (i for i, g in enumerate(p_layer.geoms) if g.intersects(p_pt)), None
         )
         n_piece_idx = next(
-            (i for i, g in enumerate(n_geoms) if g.intersects(n_pt)), None
+            (i for i, g in enumerate(n_layer.geoms) if g.intersects(n_pt)), None
         )
         log.info(
             "Bridge %s (R=%.4g Ω): P→piece#%s @(%.3f, %.3f), "
@@ -6219,6 +6217,7 @@ def build_problem(
     layer_z_mm = _layer_z_centers_mm(loaded.extracted, enabled)
     coupling, segment_records = _coupling_networks(
         active_sites, layer_by_layer_and_net, layer_z_mm,
+        site_contacts=site_contacts,
     )
     if coupling:
         log.info("Added %d inter-layer coupling network(s) from %d active-net "
@@ -6583,7 +6582,38 @@ def _premerge_primitive_nets(
     return out
 
 
-def build_premerged_copper_records(loaded: LoadedProject) -> list[dict]:
+def _premerged_layers(proj, assignments):
+    """Build just the moved primitives, in the saved order and original nets."""
+    from fypa.altium_geometry import (
+        _shapes_to_geometry_layers,
+        build_net_layer_shapes,
+    )
+    replaced: dict = {}
+    canonical_of: dict[int, int] = {}
+    for kind, idx_map in zip(_REMAPPED_PRIMITIVE_KINDS, assignments, strict=True):
+        items = getattr(proj, kind, ()) or ()
+        keep = []
+        for i, orig in idx_map:
+            if 0 <= i < len(items):
+                canonical_of[orig] = int(items[i].net_index)
+                keep.append(dataclasses.replace(items[i], net_index=orig))
+        replaced[kind] = tuple(keep)
+    # Plane floods are reported as whole-layer records above; building
+    # them here would flood each plane with its (canonical) net again.
+    replaced["stackup"] = tuple(
+        dataclasses.replace(s, plane_net_name=None) if s.is_plane else s
+        for s in proj.stackup)
+    sub = dataclasses.replace(proj, **replaced)
+    enabled = sub.enabled_copper_layer_ids()
+    shapes = build_net_layer_shapes(sub, enabled, include_vias=True)
+    shapes = {k: v for k, v in shapes.items() if k[1] in canonical_of}
+    layers = _shapes_to_geometry_layers(sub, shapes)
+    return layers, canonical_of
+
+
+def build_premerged_copper_records(
+    loaded: LoadedProject, viewer_geometry: ViewerGeometry | None = None,
+) -> list[dict]:
     """Copper outlines of every net the low-Ω merge folded away, under its
     ORIGINAL name, for the viewer's hover ("Net: HS_SNS → +12V").
 
@@ -6614,38 +6644,21 @@ def build_premerged_copper_records(loaded: LoadedProject) -> list[dict]:
                     "canonical": canonical or "", "whole_layer": True,
                     "polygons": []})
     try:
-        from fypa.altium_geometry import (
-            _shapes_to_geometry_layers,
-            build_net_layer_shapes,
-        )
-        replaced: dict = {}
-        canonical_of: dict[int, int] = {}
-        for kind in _REMAPPED_PRIMITIVE_KINDS:
-            idx_map = moved.get(kind)
-            if not idx_map:
-                if kind != "split_planes":
-                    replaced[kind] = ()
-                continue
-            items = getattr(proj, kind, ()) or ()
-            keep = []
-            for i, orig in idx_map.items():
-                if 0 <= i < len(items):
-                    canonical_of[orig] = int(items[i].net_index)
-                    keep.append(dataclasses.replace(items[i], net_index=orig))
-            replaced[kind] = tuple(keep)
-        replaced.setdefault("split_planes", ())
-        # Plane floods are reported as whole-layer records above; building
-        # them here would flood each plane with its (canonical) net again.
-        replaced["stackup"] = tuple(
-            dataclasses.replace(s, plane_net_name=None) if s.is_plane else s
-            for s in proj.stackup)
-        sub = dataclasses.replace(proj, **replaced)
-        enabled = sub.enabled_copper_layer_ids()
-        shapes = build_net_layer_shapes(sub, enabled, include_vias=True)
-        shapes = {k: v for k, v in shapes.items() if k[1] in canonical_of}
-        layers = _shapes_to_geometry_layers(sub, shapes)
+        # The mapping is mutable. Freeze its order and positions once for
+        # both the key and the build, so they cannot describe different edits.
+        key = tuple(tuple((moved.get(k) or {}).items()) for k in _REMAPPED_PRIMITIVE_KINDS)
+        if viewer_geometry is not None and not viewer_geometry.matches(proj):
+            viewer_geometry = None
+        cached = viewer_geometry.hover if viewer_geometry is not None else None
+        if cached is not None and cached[0] == key:
+            _, layers, aliases = cached
+        else:
+            layers, canonical_of = _premerged_layers(proj, key)
+            aliases = canonical_of.items()
+            if viewer_geometry is not None:
+                viewer_geometry.remember_hover(key, layers, canonical_of)
         records = _build_all_copper_records(layers, _name)
-        by_name = {_name(o): _name(c) for o, c in canonical_of.items()}
+        by_name = {_name(o): _name(c) for o, c in aliases}
         for rec in records:
             rec["canonical"] = by_name.get(rec["net"], "")
             out.append(rec)
@@ -6735,6 +6748,8 @@ def load_project(prjpcb_path: str | Path,
                  cache_dir: str | Path | None = None,
                  read_cache: bool = True,
                  variant: str | None = None,
+                 *,
+                 strict_inputs: bool = False,
                  ) -> LoadedProject:
     """Load and prepare an Altium project for PDN analysis.
 
@@ -6771,6 +6786,9 @@ def load_project(prjpcb_path: str | Path,
     parameters replace the base ones. Like ``no_auto_bridge`` it has to act
     here, before the net merge. See :mod:`fypa.altium.variants`.
 
+    With ``strict_inputs``, a missing named variant or a power tree that
+    cannot be read stops a headless check. The GUI can still recover.
+
     Auto-merge pass: SERIES directives below
     :data:`NET_MERGE_RESISTANCE_THRESHOLD_OHM` are detected as electrical
     shorts and their two nets are merged into one before geometry
@@ -6803,6 +6821,8 @@ def load_project(prjpcb_path: str | Path,
             applied = applied_designators(params, extracted)
             new_extracted, more = apply_to_project(extracted, params)
         except Exception as e:
+            if strict_inputs:
+                raise ValueError(f"Cannot apply power tree {pdn_json}. {e}") from e
             pdn_notes = [f"pdn.json: {Path(pdn_json).name} not applied "
                          f"({type(e).__name__}: {e}); the design is loaded without it"]
             log.warning("  %s", pdn_notes[0])
@@ -6818,6 +6838,8 @@ def load_project(prjpcb_path: str | Path,
     from fypa.altium.variants import (apply_param_overrides, bind_to_board,
                                       read_variants, resolve_variant)
     variant_choice = resolve_variant(read_variants(prjpcb_path), variant)
+    if strict_inputs and variant and variant_choice.note:
+        raise ValueError(f"Unknown assembly variant {variant!r}.")
     # Point each entry at the part Altium means (by UniqueId), not the
     # designator the variant was written with - see bind_to_board.
     variant_choice = _dc_replace(variant_choice, variant=bind_to_board(

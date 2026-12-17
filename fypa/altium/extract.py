@@ -31,8 +31,12 @@ import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from fypa.altium._region_holes import PackedHoles, read_pcbdoc
+from fypa.altium._schematic_worker import check_cancelled, schematic_task
 
 if TYPE_CHECKING:
     # altium_monkey takes seconds to import; it is loaded where an Altium
@@ -1066,6 +1070,8 @@ def _split_holes(hole_vertices, hole_count: int,
     or as a list of vertex lists, depending on version. Handle both."""
     if hole_count == 0 or not hole_vertices:
         return ()
+    if isinstance(hole_vertices, PackedHoles):
+        return hole_vertices.points_mm(ox_mm, oy_mm)
     # Case 1: list of lists (preferred shape if altium_monkey already split them)
     if hole_vertices and isinstance(hole_vertices[0], (list, tuple)):
         return tuple(
@@ -1212,7 +1218,9 @@ def _extract_shape_based_regions(pcb, ox_mm: float, oy_mm: float,
                 and int(verts[0].y) == int(verts[-1].y)):
             verts = verts[:-1]
         outline = tuple(_shape_based_vertex(v, ox_mm, oy_mm) for v in verts)
-        holes = tuple(_shape_based_hole(h, ox_mm, oy_mm) for h in r.holes)
+        holes = (r.holes.points_mm(ox_mm, oy_mm)
+                 if isinstance(r.holes, PackedHoles) else
+                 tuple(_shape_based_hole(h, ox_mm, oy_mm) for h in r.holes))
         raw_net = r.net_index
         poly_idx = int(getattr(r, "polygon_index", NO_POLYGON))
         # ShapeBasedRegion sets net_index = 0xFFFF for "unassigned" rather
@@ -2203,6 +2211,11 @@ def extract_project(prjpcb_path: str | Path,
     ``read_cache=False`` forces both halves to be re-extracted (a clean load)
     but still refreshes the caches. ``None`` disables caching.
 
+    Large cold loads may start one private schematic reader using Windows
+    multiprocessing's spawn convention. A script embedding FYPA should
+    guard its entry point with ``if __name__ == "__main__":``. Set
+    ``FYPA_PARALLEL_IMPORT=0`` for an in-process read.
+
     A KiCad ``.kicad_pcb`` / ``.kicad_pro`` path is read by
     :func:`fypa.kicad.extract.extract_kicad_project` instead (one board per
     project, so ``pcbdoc_selector`` is ignored; the read is fast enough that
@@ -2237,12 +2250,56 @@ def extract_project(prjpcb_path: str | Path,
     # whole growing heap again and again for nothing - measured ~40% of the
     # PcbDoc parse - so it is paused for the extract. No data is affected.
     with paused_gc():
-        return _extract_project(prjpcb_path, pcbdoc_selector,
-                                cache_dir, read_cache)
+        hint = None if board_only else _cold_board_hint(prjpcb_path, cache_dir, read_cache)
+        if hint is not None:
+            with schematic_task(prjpcb_path, hint, need_header=cache_dir is not None) as pending:
+                return _extract_project(prjpcb_path, pcbdoc_selector, cache_dir, read_cache,
+                                        early_task=contextlib.nullcontext(pending))
+        return _extract_project(prjpcb_path, pcbdoc_selector, cache_dir, read_cache)
+
+
+def _cold_board_hint(project: Path, cache_dir, read_cache: bool) -> Path | None:
+    """Scheduling hint only. The reader always chooses the actual board.
+
+    For a first import both interpreters can load the parser concurrently.
+    Limit this shortcut to an unambiguous local board and no cache files.
+    """
+    import os
+    import sys
+
+    if ("altium_monkey" in sys.modules or project.suffix.lower() != ".prjpcb"
+            or os.getenv("FYPA_PARALLEL_IMPORT") == "0"):
+        return None
+    try:
+        if read_cache and cache_dir is not None and any(
+            (Path(cache_dir) / name).exists()
+            for name in (PCB_EXTRACT_CACHE_NAME, SCH_EXTRACT_CACHE_NAME)
+        ):
+            return None
+        with project.open("rb") as source:
+            data = source.read(512 * 1024)
+            if source.read(1):
+                return None
+        board = None
+        for line in data.splitlines():
+            key, _, raw = line.partition(b"=")
+            if key.strip().lower() != b"documentpath":
+                continue
+            raw = raw.strip()
+            if not raw.lower().endswith(b".pcbdoc"):
+                continue
+            name = raw.decode("ascii")
+            if board is not None or any(c in name for c in "\\/:\0") or Path(name).is_reserved():
+                return None
+            board = project.with_name(name)
+        return board
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 def _extract_project(prjpcb_path: Path, pcbdoc_selector, cache_dir,
-                     read_cache: bool) -> ExtractedProject:
+                     read_cache: bool, *, early_task=None) -> ExtractedProject:
     design = None
 
     def get_design():
@@ -2250,7 +2307,9 @@ def _extract_project(prjpcb_path: Path, pcbdoc_selector, cache_dir,
         nonlocal design
         if design is None:
             from altium_monkey import AltiumDesign
+            check_cancelled()
             design = AltiumDesign.from_prjpcb(str(prjpcb_path))
+            check_cancelled()
         return design
 
     cache_dir = Path(cache_dir) if cache_dir is not None else None
@@ -2272,22 +2331,42 @@ def _extract_project(prjpcb_path: Path, pcbdoc_selector, cache_dir,
     if read_cache and pcb_fp is not None:
         pcb_fields = _load_two_part_cache(
             cache_dir / PCB_EXTRACT_CACHE_NAME, pcb_fp, "PCB extract")
+    # Check both halves before spawning. A cache hit on either side leaves
+    # no work to overlap. A project with an ambiguous board selector may
+    # have parsed its schematics already to locate that board.
+    sch_path = (cache_dir / SCH_EXTRACT_CACHE_NAME
+                if cache_dir is not None and not board_only else None)
+    sch_fields = (_load_sch_extract_cache(sch_path, prjpcb_path)
+                  if read_cache and sch_path is not None else None)
     if pcb_fields is None:
-        if target is not None:
-            from altium_monkey.altium_pcbdoc import AltiumPcbDoc
-            pcb = AltiumPcbDoc.from_file(target)
+        if target is not None and not board_only and design is None and sch_fields is None:
+            task = early_task or schematic_task(prjpcb_path, target, need_header=sch_path is not None)
         else:
-            pcb = get_design().load_pcbdoc(selector=pcbdoc_selector)
-        if pcb is None:
-            raise RuntimeError(
-                f"Project {prjpcb_path.name} does not reference a PcbDoc; "
-                "FYPA needs a PCB document for power analysis."
-            )
-        pcb_fields = _extract_pcb_fields(pcb, prjpcb_path)
-        del pcb
-        if pcb_fp is not None:
-            _save_two_part_cache(cache_dir / PCB_EXTRACT_CACHE_NAME, pcb_fp,
-                                 pcb_fields, "PCB extract")
+            task = contextlib.nullcontext()
+        with task as read_schematic:
+            check_cancelled()
+            if target is not None:
+                pcb = read_pcbdoc(target)
+            else:
+                pcb = get_design().load_pcbdoc(selector=pcbdoc_selector)
+            if pcb is None:
+                raise RuntimeError(
+                    f"Project {prjpcb_path.name} does not reference a PcbDoc; "
+                    "FYPA needs a PCB document for power analysis."
+                )
+            check_cancelled()
+            pcb_fields = _extract_pcb_fields(pcb, prjpcb_path)
+            del pcb
+            check_cancelled()
+            if pcb_fp is not None:
+                _save_two_part_cache(cache_dir / PCB_EXTRACT_CACHE_NAME, pcb_fp,
+                                     pcb_fields, "PCB extract")
+            if read_schematic is not None:
+                result = read_schematic()
+                if result is not None:
+                    sch_fields, header = result
+                    if sch_path is not None:
+                        _save_two_part_cache(sch_path, header, sch_fields, "Schematic extract")
 
     # --- schematic half ------------------------------------------------------
     if board_only:
@@ -2297,15 +2376,13 @@ def _extract_project(prjpcb_path: Path, pcbdoc_selector, cache_dir,
             **{**BOARD_ONLY_SCH_FIELDS, "schdoc_paths": {}},
             **pcb_fields,
         )
-    sch_fields = None
-    sch_path = cache_dir / SCH_EXTRACT_CACHE_NAME if cache_dir is not None else None
-    if read_cache and sch_path is not None:
-        sch_fields = _load_sch_extract_cache(sch_path, prjpcb_path)
+    check_cancelled()
     if sch_fields is None:
         sch_fields = _extract_sch_fields(get_design(), prjpcb_path)
+        check_cancelled()
         if sch_path is not None:
-            _save_sch_extract_cache(sch_path, prjpcb_path, get_design(),
-                                    sch_fields)
+            _save_two_part_cache(sch_path, _schematic_header(prjpcb_path, get_design()),
+                                 sch_fields, "Schematic extract")
 
     return ExtractedProject(
         prjpcb_path=prjpcb_path,
@@ -2480,16 +2557,42 @@ def _target_pcbdoc_path_from_project(prjpcb_path: Path,
     return Path(paths[0]).resolve() if paths else None
 
 
-def _code_identity() -> dict:
-    """The code that turns Altium files into these records: this file (which
-    also defines them) and the package versions."""
+@lru_cache(maxsize=1)
+def _frozen_tool_hash(executable: str) -> str:
+    """Fingerprint the embedded Python archive once per application launch.
+
+    PyInstaller keeps the bytecode in the executable. No individual
+    extract.py or solver.py is available to hash in the distribution.
+    """
     import hashlib
-    from importlib.metadata import version
+    import os
 
     try:
-        src_hash = hashlib.sha1(Path(__file__).read_bytes()).hexdigest()
+        with open(executable, "rb") as f:
+            return hashlib.file_digest(f, "sha256").hexdigest()
     except OSError:
-        src_hash = None   # frozen build: covered by the package versions
+        # Reuse within this process only. Never match an unknown release.
+        return os.urandom(32).hex()
+
+
+def _code_identity() -> dict:
+    """The code that turns Altium files into these records: this file (which
+    also defines them), its read-only parser helpers and package versions."""
+    import hashlib
+    import sys
+    from importlib.metadata import version
+
+    if getattr(sys, "frozen", False):
+        src_hash = _frozen_tool_hash(sys.executable)
+    else:
+        try:
+            source = Path(__file__)
+            digest = hashlib.sha1(source.read_bytes())
+            digest.update(source.with_name("_region_holes.py").read_bytes())
+            digest.update(source.with_name("_schematic_worker.py").read_bytes())
+            src_hash = digest.hexdigest()
+        except OSError:
+            src_hash = None
     versions = {}
     for dist in ("altium-monkey", "fypa"):
         try:
@@ -2581,12 +2684,10 @@ def _load_sch_extract_cache(path: Path, prjpcb_path: Path) -> dict | None:
         return None
 
 
-def _save_sch_extract_cache(path: Path, prjpcb_path: Path, design,
-                            fields: dict) -> None:
+def _schematic_header(prjpcb_path: Path, design) -> dict:
     files = _schematic_source_files(prjpcb_path, design)
-    header = {"code": _code_identity(),
-              "files": {str(f): _stat(f) for f in sorted(files)}}
-    _save_two_part_cache(path, header, fields, "Schematic extract")
+    return {"code": _code_identity(),
+            "files": {str(f): _stat(f) for f in sorted(files)}}
 
 
 def _load_payload(f, path: Path, label: str):

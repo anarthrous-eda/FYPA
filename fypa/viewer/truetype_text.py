@@ -38,6 +38,7 @@ def _glyph_polygons(text: str, font_name: str, bold: bool, italic: bool):
     from PySide6.QtGui import QFont, QFontMetricsF, QPainterPath
     from shapely.geometry import Polygon
     from shapely.ops import unary_union
+    from fypa._pour_repair import is_valid
 
     font = QFont(font_name)
     font.setPixelSize(_LAYOUT_PX)
@@ -59,7 +60,7 @@ def _glyph_polygons(text: str, font_name: str, bold: bool, italic: bool):
             ring = Polygon(pts)
         except Exception:
             continue
-        if not ring.is_valid:
+        if not is_valid(ring):
             ring = ring.buffer(0)
         if ring.is_empty or ring.area <= 0.0:
             continue

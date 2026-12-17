@@ -139,6 +139,33 @@ def test_solved_rows_reuse_the_rails_own_eyes(qapp):
     assert widget.styleSheet() == ""
 
 
+@pytest.mark.parametrize("collapsed", [False, True])
+def test_replacing_rail_list_retires_parked_and_visible_eyes(qapp, collapsed):
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from shiboken6 import isValid
+
+    v, parent = _viewer_stub(pending=False)
+    v._insert_subnet_rows("VIN", after_item=parent)
+    eyes = list(v._subnet_eye_buttons["VIN"].values())
+    if collapsed:
+        v._remove_subnet_rows("VIN")
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        assert all(isValid(eye) for eye in eyes)
+        assert set(v._subnet_eye_holder.findChildren(EyeButton)) == set(eyes)
+
+    v._rails = []
+    v._rail_eye_buttons = []
+    v._rail_expand_buttons = {}
+    v._sync_all_rails_eye = lambda: None
+    v._sync_rail_eyes_enabled = lambda: None
+    for name in ("_silence_rail_list_widgets", "_rails_unsolved", "_populate_rail_list"):
+        setattr(v, name, getattr(av.PdnViewer, name).__get__(v, type(v)))
+    v._populate_rail_list()
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    assert not any(isValid(eye) for eye in eyes)
+    assert not v._subnet_eye_holder.findChildren(EyeButton)
+
+
 def test_expand_toggle_defers_the_rebuild(qapp):
     """The slot runs on the button that the rebuild destroys."""
     v, parent = _viewer_stub(pending=False)

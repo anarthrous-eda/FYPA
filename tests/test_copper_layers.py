@@ -552,3 +552,85 @@ def test_via_positions_match_the_per_via_filter(qapp):
                 got = s._collect_via_positions(
                     layer, members, rail_scoped=scoped)
                 assert got == reference(layer, members, scoped)
+
+
+def test_reused_triangles_compare_holes_signed_zeros_and_missing_values():
+    from fypa.viewer.copper_layers import _same_rings
+
+    xy = np.array([[0., 1.], [1., 2.], [3., 2.], [0., 1.]], dtype=np.float32)
+    for src in (xy, xy[::-1], xy.astype(np.float64),
+                xy.astype(xy.dtype.newbyteorder("S")), xy.tolist(), xy[:0]):
+        a = {"exterior": src, "holes": [xy]}
+        b = {"exterior": src.copy(), "holes": [xy.copy()]}
+        b["holes"][0][0, 0] = -0.
+        assert _same_rings(a, b)
+        b["holes"][0][2, 0] += 1.
+        assert not _same_rings(a, b)
+        b["holes"] = []
+        assert not _same_rings(a, b)
+        b["holes"] = [xy]
+        b["exterior"] = xy[:, :1]
+        assert not _same_rings(a, b)
+
+    invalid = np.array([[np.nan, 1.0]], dtype=np.float32)
+    assert not _same_rings({"exterior": invalid}, {"exterior": invalid.copy()})
+    assert not _same_rings({"exterior": xy}, {})
+
+
+def test_reordering_nets_preserves_only_matching_polygons():
+    from fypa.viewer.copper_layers import _CopperLayersMixin
+
+    cache = np.ones((3, 2), dtype=np.float32)
+    key = CT.CACHE_KEY[CT.SOLID]
+
+    def records(names):
+        return [{"net": name, "polygons": [_square(i, 0)]} for i, name in enumerate(names)]
+
+    old = _LayerCopper(1, records(["GND", "B"]))
+    old.polys[0][key] = cache
+    old.polys[1][key] = cache
+    changed = _LayerCopper(1, records(["GND", "A"]))
+    _CopperLayersMixin._carry_over_copper_triangles({1: old}, {1: changed})
+    assert key not in changed.polys[0]
+    assert changed.polys[1][key] is cache
+    already = cache.copy()
+    saved = _LayerCopper(1, records(["GND", "B"]))
+    saved.polys[0][key] = already
+    _CopperLayersMixin._carry_over_copper_triangles({1: old}, {1: saved})
+    assert saved.polys[0][key] is already
+    assert saved.polys[1][key] is cache
+
+
+@pytest.mark.parametrize("failed_worker", [False, True])
+def test_serial_batches_reuse_exact_fills_and_preserve_cached_parts(qapp, failed_worker):
+    from types import SimpleNamespace
+    polys = [_square(i * 2, 0) for i in range(100)]
+    repeats = [_square(i * 2, 0) for i in range(12)]
+    host = _host(qapp, {"all_copper": [
+        {"layer_id": 1, "net": "V", "polygons": polys},
+        {"layer_id": 2, "net": "G", "polygons": repeats},
+    ]})
+    index = host._copper_layer_index()
+    if failed_worker:
+        host._copper_triangulator = SimpleNamespace(active=False)
+    pumps = []
+    host._pump_busy_ui = lambda: pumps.append(1)
+    prebuilt = np.array([(0, 0), (1, 0), (1, 1)], dtype=np.float32)
+    retained = prebuilt + 1
+    polys[17]["triangles_xy"] = prebuilt
+    polys[43]["_tris_cache"] = retained
+    reference = [CT.triangulate_rings(p["exterior"], []) for p in polys]
+    reference[17], reference[43] = prebuilt, retained
+
+    xy = host._copper_layer_xy(index[1], CT.SOLID)
+    assert xy.tobytes() == np.concatenate(reference).tobytes()
+    assert np.diff(index[1].offsets[CT.SOLID]).tolist() == list(map(len, reference))
+    assert polys[17]["_tris_cache"] is prebuilt and polys[43]["_tris_cache"] is retained
+    assert 1 < len(pumps) < 30 and host._serial_fills is not None
+    other = host._copper_layer_xy(index[2], CT.SOLID)
+    assert other.tobytes() == np.concatenate(reference[:12]).tobytes()
+    assert all(not p["_tris_cache"].flags.writeable for p in repeats)
+    assert host._serial_fills is None
+    pumps.clear()
+    assert host._copper_layer_xy(index[1], CT.SOLID).tobytes() == xy.tobytes()
+    assert not pumps

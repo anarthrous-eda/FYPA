@@ -202,3 +202,175 @@ def test_coverage_reads_a_collection_of_per_net_multipolygons():
     b = MultiPolygon([box(5, 0, 10, 10)])
     cov = TH._coverage(shapely.GeometryCollection([a, b]), 0, 0, 0.5, 20, 20)
     assert cov.mean() == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_prepared_triangle_cells_match_scatter_with_moving_point_sources(missing, monkeypatch):
+    # The identity "solve" exposes the exact heat deposited in each cell.
+    # A cutout also exercises the nearest-inside fallback.
+    unknowns = np.array([[[0, 1, 2], [3, -1, 4]], [[5, 6, 7], [8, -1, 9]]])
+    board = TH.ThermalBoard(0., 0., 1., 3, 2, 2, unknowns, 10, _factor=lambda h: h)
+    rng = np.random.default_rng(155)
+    xy = rng.uniform(-1., 4., size=(2, 2079))
+    layers = rng.integers(-1 if missing else 0, 2, size=xy.shape[1])
+    original = board.unknown_at
+    u = original(layers, *xy)
+    known = u >= 0
+    visited = []
+
+    def trace(layer, x, y):
+        visited.append(len(layer))
+        return original(layer, x, y)
+
+    monkeypatch.setattr(board, "unknown_at", trace)
+    evaluate = board.prepare_triangles(layers, *xy)
+    assert visited == [len(u)]
+    for i in range(5):
+        watts = rng.random(len(u))
+        heat = np.zeros(10)
+        np.add.at(heat, u[known], watts[known])
+        point_xy = rng.uniform(0., 3., size=(2, 5))
+        p = rng.integers(-1, 2, size=5)
+        q = rng.random(len(p))
+        index = original(p, *point_xy)
+        np.add.at(heat, index[index >= 0], q[index >= 0])
+        expected = np.zeros(len(u))
+        expected[known] = heat[u[known]]
+        actual = evaluate(watts, p, *point_xy, q)
+        assert actual.tobytes() == expected.tobytes()
+        assert visited == [len(u)] + [5] * (i + 1)
+    once = board.rise_for(layers, *xy, watts)
+    assert once.tobytes() == evaluate(watts).tobytes()
+    board.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        evaluate(watts)
+
+
+def test_solver_prepares_thermal_centroids_only_once(monkeypatch):
+    seen = []
+    prepare = TH.ThermalBoard.prepare_triangles
+
+    def trace(self, *args):
+        seen.append(len(args[0]))
+        return prepare(self, *args)
+
+    monkeypatch.setattr(TH.ThermalBoard, "prepare_triangles", trace)
+    sol, rises, _, _ = _hot_trace_solve(True)
+    assert sol.solver_info.thermal_iterations > 1
+    assert seen == [rises.size]
+
+
+@pytest.mark.parametrize("scale", (0.1, 1.0, 1.13))
+def test_coverage_respects_mask_origins_and_nested_geometry(scale):
+    from PIL import Image, ImageDraw
+    from shapely.geometry import GeometryCollection, MultiPolygon, Polygon
+
+    # Include clipped holes, a negative origin, subpixel edges and multiple
+    # batches. The second net deposits copper inside the first net's hole.
+    x0, y0 = -1.7, -0.3
+    rim = Polygon(
+        [(-1.05, -0.1), (6.1, 0.5), (5.05, 7.99), (0.3, 2.55)],
+        holes=[[(0.8, 0.65), (4.11, 1.7), (1.15, 1.75)]],
+    )
+    pad = box(1.11, 1.1, 1.18, 1.66)
+    copper = GeometryCollection([
+        GeometryCollection([MultiPolygon([rim]), GeometryCollection([pad])]),
+        *[box(0., 0., .25, .13)] * 515, Point(10, 11),
+    ])
+    ss = TH._COVERAGE_SUPERSAMPLE
+    target = Image.new("L", (20 * ss, 15 * ss), 0)
+
+    def px(ring):
+        return [((x - x0) * (ss / scale), (y - y0) * (ss / scale))
+                for x, y in ring.coords]
+
+    ext = px(rim.exterior)
+    a = max(math.floor(min(x for x, y in ext)), 0)
+    b = max(math.floor(min(y for x, y in ext)), 0)
+    c = min(math.ceil(max(x for x, y in ext)) + 1, target.width)
+    d = min(math.ceil(max(y for x, y in ext)) + 1, target.height)
+    mask = Image.new("L", (c-a, d-b), 0)
+    draw = ImageDraw.Draw(mask)
+    draw.polygon([(x-a, y-b) for x, y in ext], fill=255)
+    draw.polygon([(x-a, y-b) for x, y in px(rim.interiors[0])], fill=0)
+    target.paste(255, (a, b, c, d), mask)
+    for shape in (pad, box(0., 0., .25, .13)):
+        ImageDraw.Draw(target).polygon(px(shape.exterior), fill=255)
+    expected = np.asarray(target, dtype=np.float64).reshape(15, ss, 20, ss)
+    actual = TH._coverage(copper, x0, y0, scale, 20, 15)
+    np.testing.assert_array_equal(actual, expected.mean(axis=(1, 3)) / 255.0)
+
+
+def test_thermal_barrels_cover_their_span_in_input_order(monkeypatch):
+    records = []
+
+    def capture(matrix):
+        records.append(matrix)
+        return lambda h: h, None, "test"
+
+    monkeypatch.setattr(TH, "_factorize_spd", capture)
+    shape = box(-2, -1, 2, 2)
+    layers = [TH.ThermalLayer(t, shape, d)
+              for t, d in ((.035, .17), (.07, .28), (.018, 0.))]
+    vias = [
+        TH.ThermalVia(-1.15, -.25, -2, 7, .035),
+        TH.ThermalVia(-1.25, -.45, 0, 1, .0888),
+        TH.ThermalVia(2.1, 1.99, 1, 2, .071),
+        TH.ThermalVia(-1.15, -.25, 0, 2, .01),
+        TH.ThermalVia(1.7, 1.7, 0, 2, 0.),
+    ]
+    board = TH.build_thermal_board(shape, layers, vias, 20., cell_mm=1.)
+    for layer in range(2):
+        t = layers[layer].dielectric_below_mm
+        length = t + .5 * (layers[layer].copper_thickness_mm +
+                           layers[layer + 1].copper_thickness_mm)
+        for row, col in np.ndindex(3, 4):
+            barrel = 0.
+            for via in vias:
+                r = int(np.clip(via.y_mm + 1., 0, 2))
+                c = int(np.clip(via.x_mm + 2., 0, 3))
+                if via.top <= layer < via.bottom and (r, c) == (row, col):
+                    barrel += TH.K_COPPER_W_PER_MK * .001 * via.copper_area_mm2 / length
+            i, j = board.unknown_of[layer:layer + 2, row, col]
+            g = TH.K_LAMINATE_Z_W_PER_MK * .001 / t + barrel
+            assert records[0][i, j] == records[0][j, i] == -g
+    board.close()
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_discarding_thermal_solver_releases_symbolic_and_numeric_storage(monkeypatch, fails):
+    import sys
+    from types import SimpleNamespace
+
+    events = []
+
+    class Factor:
+        def factorize(self, matrix):
+            if fails:
+                raise ArithmeticError("cannot factor")
+
+        def solve(self, matrix, rhs):
+            return rhs
+
+        def free_memory(self, everything=False):
+            events.append(everything)
+
+    mock = SimpleNamespace(PyPardisoSolver=lambda mtype: Factor())
+    monkeypatch.setitem(sys.modules, "pypardiso", mock)
+    shape = box(0, 0, 2, 2)
+    layer = TH.ThermalLayer(0.035, shape)
+    board = TH.build_thermal_board(shape, [layer], [], 20., cell_mm=1.)
+    assert board.info["factor"] == ("superlu" if fails else "pardiso")
+    assert events == ([True] if fails else [])
+    board.close()
+    board.close()
+    assert events == [True]
+
+
+@pytest.mark.parametrize("x, y, area", [(np.nan, 0, 1), (0, np.inf, 1), (0, 0, np.nan)])
+def test_invalid_thermal_via_does_not_silently_drop_heat_paths(x, y, area):
+    shape = box(0, 0, 2, 2)
+    layers = [TH.ThermalLayer(.035, shape, .1), TH.ThermalLayer(.035, shape)]
+    via = TH.ThermalVia(x, y, 0, 1, area)
+    with pytest.raises(ValueError, match="thermal via"):
+        TH.build_thermal_board(shape, layers, [via], 20., cell_mm=1.)

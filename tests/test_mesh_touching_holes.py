@@ -17,6 +17,7 @@ import shapely.geometry
 from pdnsolver.mesh import (
     _MESH_VERTEX_SIMPLIFY_TOL_MM,
     _prepare_polygon_for_triangle_arrays,
+    _triangle_rings,
     _triangulate_adaptive,
     _triangulate_arrays,
     repair_polygon_for_triangulation,
@@ -122,6 +123,26 @@ def _assert_no_coincident_vertices(vertices: np.ndarray) -> None:
 def _assert_segments_valid(vertices: np.ndarray, segments: np.ndarray) -> None:
     assert segments.min() >= 0 and segments.max() < vertices.shape[0]
     assert np.all(segments[:, 0] != segments[:, 1])
+
+
+def test_triangle_rings_keep_mixed_orientation_starts_and_hole_centres():
+    outer = [(0, 0), (0, 8), (8, 8), (8, 0)]
+    a = [(1, 1), (2, 1), (2, 2), (1, 2)]
+    b = [(4, 4), (4, 6), (6, 6), (6, 4)]
+    v, segments, holes = _triangle_rings(shapely.geometry.Polygon(outer, [a, b]))
+    np.testing.assert_array_equal(v, outer[::-1] + a + b[::-1])
+    np.testing.assert_array_equal(segments[:, 0], np.arange(12))
+    np.testing.assert_array_equal(segments[:, 1], [1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8])
+    np.testing.assert_array_equal(holes, [[1.5, 1.5], [5, 5]])
+
+
+def test_short_edges_compare_against_last_kept_vertex_and_closure():
+    d = 0.75 * _MESH_VERTEX_SIMPLIFY_TOL_MM
+    ring = [(0, 0), (d, 0), (2*d, 0), (2, 0), (2, 2), (0, 2), (0, d)]
+    v, segments, holes = _triangle_rings(shapely.geometry.Polygon(ring))
+    np.testing.assert_array_equal(v, [ring[0], *ring[2:6]])
+    np.testing.assert_array_equal(segments[:, 1], [1, 2, 3, 4, 0])
+    assert holes.shape == (0, 2)
 
 
 def test_altium_gnd_pinched_pour_prepares_without_duplicate_vertices():

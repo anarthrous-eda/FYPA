@@ -1199,6 +1199,7 @@ def apply_copper_names(loaded, copper_names) -> list[str]:
     # discretising arcs has to happen per-region anyway.
     import numpy as _np
     import shapely as _shp
+    from fypa._pour_repair import is_valid
 
     sbr_fast: list = []          # (prim, outline_xy, [hole_xy, ...])
     sbr_slow: list = []          # primitives that need the slow path
@@ -1281,7 +1282,7 @@ def apply_copper_names(loaded, copper_names) -> list[str]:
             # from GEOS boolean output (Gerber) and are valid by
             # construction; the rare invalid ones fall back to the
             # per-instance sanitiser.
-            valid_mask = _shp.is_valid(batch_polys)
+            valid_mask = is_valid(batch_polys)
             for i, prim in enumerate(sbr_fast):
                 poly = batch_polys[i]
                 if poly is None or poly.is_empty:

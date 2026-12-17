@@ -7,12 +7,32 @@ pre-triangulate a board's copper (:mod:`fypa.viewer.copper_triangulator`).
 from __future__ import annotations
 
 import math
+import os
 
 import numpy as np
 
 from fypa.viewer.overlays import _overlay_outline_tris, _OVERLAY_WIRE_HALF_MM
 
 _EMPTY_XY = np.empty((0, 2), dtype=np.float32)
+_SOLID_EPS_MM = 1e-4
+# Above this size a single plane dominates even a multi-process queue.
+_MANY_HOLES = 8192
+_MAX_BATCH_COORDS = 300_000
+
+
+def _worker_init() -> None:
+    """Lower worker priority without importing Qt in the spawned process."""
+    try:
+        if os.name == "nt":
+            import ctypes
+            k32 = ctypes.windll.kernel32
+            k32.GetCurrentProcess.restype = ctypes.c_void_p
+            k32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            k32.SetPriorityClass(k32.GetCurrentProcess(), 0x00004000)
+        else:
+            os.nice(5)
+    except Exception:
+        pass
 
 
 def poly_to_triangle_input(poly) -> tuple[
@@ -27,90 +47,53 @@ def poly_to_triangle_input(poly) -> tuple[
     duplicated closing vertex is dropped) and a closed loop of
     segment indices. Hole markers are representative points inside
     each interior ring, which tells Triangle to leave the hole
-    region un-meshed. Shared with the stub-outline builder so the
-    outline and the triangulation see exactly the same geometry.
+    region un-meshed. Empty lists request the GEOS fallback when the
+    boundaries cannot safely be submitted as separate closed loops.
     """
     from shapely.geometry import Polygon as _Polygon
     verts: list[tuple[float, float]] = []
     segs: list[tuple[int, int]] = []
     hole_markers: list[tuple[float, float]] = []
 
-    # Float32-rounded pour rings can carry coincident vertices that
-    # survive as zero-length PSLG edges; Triangle's C core aborts on
-    # those, so merge anything closer than this (0.1 µm - far below
-    # the finest real copper feature).
-    eps = 1e-4
-
-    def _add_ring(ring) -> None:
-        if ring is None or ring.is_empty:
-            return
+    # Rounding a pour to float32 can collapse short edges. Triangle's
+    # native core cannot accept coincident vertices. Dropping a *distinct*
+    # point can move an edge through a hole, so let GEOS handle short
+    # edges, touching boundaries and collapsed rings without a partial PSLG.
+    if poly.is_empty or (poly.interiors and not poly.boundary.is_simple):
+        return [], [], []
+    for index, ring in enumerate((poly.exterior, *poly.interiors)):
         coords = list(ring.coords)
         if len(coords) >= 2 and coords[0] == coords[-1]:
-            coords = coords[:-1]
-        # Drop consecutive coincident vertices (and the wrap-around
-        # duplicate) so every PSLG segment has non-zero length.
-        cleaned: list[tuple[float, float]] = []
+            coords.pop()
+        start = len(verts)
         for x, y in coords:
-            fx, fy = float(x), float(y)
-            if cleaned and abs(fx - cleaned[-1][0]) <= eps \
-                    and abs(fy - cleaned[-1][1]) <= eps:
+            if not (math.isfinite(x) and math.isfinite(y)):
+                return [], [], []
+            if len(verts) > start and verts[-1] == (x, y):
                 continue
-            cleaned.append((fx, fy))
-        while len(cleaned) >= 2 \
-                and abs(cleaned[0][0] - cleaned[-1][0]) <= eps \
-                and abs(cleaned[0][1] - cleaned[-1][1]) <= eps:
-            cleaned.pop()
-        if len(cleaned) < 3:
-            return
-        i_first = len(verts)
-        verts.extend(cleaned)
-        n = len(cleaned)
-        for i in range(n):
-            segs.append((i_first + i, i_first + (i + 1) % n))
+            verts.append((x, y))
+        if len(verts) - start >= 2 and verts[-1] == verts[start]:
+            verts.pop()
+        if len(verts) - start < 3:
+            return [], [], []
+        for a in range(start, len(verts)):
+            b = a + 1 if a + 1 < len(verts) else start
+            if (abs(verts[a][0] - verts[b][0]) <= _SOLID_EPS_MM
+                    and abs(verts[a][1] - verts[b][1]) <= _SOLID_EPS_MM):
+                return [], [], []
+            segs.append((a, b))
+        if index:
+            try:
+                hp = _Polygon(ring).representative_point()
+                marker = float(hp.x), float(hp.y)
+            except Exception:
+                return [], [], []
+            if not all(map(math.isfinite, marker)):
+                return [], [], []
+            hole_markers.append(marker)
 
-    _add_ring(poly.exterior)
-    for hole_ring in poly.interiors:
-        _add_ring(hole_ring)
-        try:
-            hp = _Polygon(hole_ring).representative_point()
-            hole_markers.append((float(hp.x), float(hp.y)))
-        except Exception:
-            continue
-
-    # Weld globally-coincident vertices. The per-ring pass above only
-    # drops *consecutive* duplicates; float32-stored pour rings also
-    # round genuinely-distinct, non-adjacent vertices onto the exact
-    # same coordinate (within and across rings). Shewchuk's Triangle
-    # segfaults - silently, no traceback, taking the GUI with it - the
-    # instant its vertex list holds a duplicate or any non-finite
-    # coordinate, so collapse exact duplicates and bail on NaN/Inf
-    # before the PSLG ever reaches the C core.
-    if verts:
-        welded: list[tuple[float, float]] = []
-        index_of: dict[tuple[float, float], int] = {}
-        remap: list[int] = []
-        for vx, vy in verts:
-            if not (math.isfinite(vx) and math.isfinite(vy)):
-                return [], [], []   # Triangle would segfault on NaN/Inf
-            key = (vx, vy)
-            idx = index_of.get(key)
-            if idx is None:
-                idx = len(welded)
-                index_of[key] = idx
-                welded.append(key)
-            remap.append(idx)
-        clean_segs: list[tuple[int, int]] = []
-        seen_segs: set[tuple[int, int]] = set()
-        for a, b in segs:
-            ra, rb = remap[a], remap[b]
-            if ra == rb:
-                continue                       # collapsed to zero length
-            ordered = (ra, rb) if ra < rb else (rb, ra)
-            if ordered in seen_segs:
-                continue                       # duplicate constraint edge
-            seen_segs.add(ordered)
-            clean_segs.append((ra, rb))
-        verts, segs = welded, clean_segs
+    if len(set(verts)) != len(verts):
+        return [], [], []
     return verts, segs, hole_markers
 
 
@@ -162,10 +145,14 @@ def triangulate_simple_polygon(poly) -> np.ndarray:
     verts, segs, hole_markers = poly_to_triangle_input(poly)
     if not verts or not segs:
         return triangulate_via_geos(poly)
+    return _triangulate_prepared(poly, verts, segs, hole_markers)
+
+
+def _triangulate_prepared(poly, verts, segs, hole_markers) -> np.ndarray:
     try:
         import triangle as _triangle
         tri_input: dict = {"vertices": verts, "segments": segs}
-        if hole_markers:
+        if len(hole_markers):
             tri_input["holes"] = hole_markers
         # ``p`` = constrained planar straight-line graph triangulation;
         # ``Q`` silences Triangle's stdout. No ``q`` / ``a`` quality
@@ -199,6 +186,7 @@ def triangulate_rings(exterior, holes) -> np.ndarray:
     holes) exactly.
     """
     from shapely.geometry import Polygon as _Polygon
+    from fypa._pour_repair import is_valid
     if exterior is None or (hasattr(exterior, "size") and exterior.size == 0) \
             or (not hasattr(exterior, "size") and not exterior):
         exterior = []
@@ -219,7 +207,11 @@ def triangulate_rings(exterior, holes) -> np.ndarray:
     # strict OGC validity before meshing it. This is exactly why
     # solid-fill "show all copper" crashed where wire-mesh - a
     # pure-numpy path that never touches Triangle - did not.
-    if not poly.is_valid:
+    needs_repair = not is_valid(poly)
+    if needs_repair:
+        from shapely import get_coordinates
+        if not np.isfinite(get_coordinates(poly)).all():
+            return _EMPTY_XY
         try:
             repaired = poly.buffer(0)
         except Exception:
@@ -239,13 +231,17 @@ def triangulate_rings(exterior, holes) -> np.ndarray:
     # 1e-4 mm = 100 nm welds the noise out without visibly shifting
     # any real curve or corner.
     try:
-        simplified = poly.simplify(1e-4, preserve_topology=True)
+        simplified = poly.simplify(_SOLID_EPS_MM, preserve_topology=True)
     except Exception:
         simplified = None
     if (simplified is not None
             and not simplified.is_empty
-            and simplified.is_valid):
+            and is_valid(simplified)):
         poly = simplified
+    elif needs_repair and not is_valid(poly):
+        # A collinear or retraced ring can yield an empty buffer(0).
+        # Never pass an unrepaired boundary to Triangle's native core.
+        return np.empty((0, 2), dtype=np.float32)
 
     # buffer(0) can split an invalid polygon into several pieces; mesh
     # each component polygon on its own PSLG and concatenate (a single
@@ -295,6 +291,7 @@ def merged_triangles(rings: list) -> np.ndarray:
     empty array when nothing usable is left.
     """
     from shapely.geometry import Polygon as _Polygon
+    from fypa._pour_repair import is_valid
     from shapely.ops import unary_union
 
     polys = []
@@ -312,7 +309,7 @@ def merged_triangles(rings: list) -> np.ndarray:
             continue
         if p.is_empty:
             continue
-        if not p.is_valid:
+        if not is_valid(p):
             try:
                 from shapely.validation import make_valid
                 p = make_valid(p)
@@ -365,6 +362,156 @@ def build_polygon(kind: str, exterior, holes) -> np.ndarray:
     return _BUILDERS[kind](exterior, holes)
 
 
+def _separate_rings(xy, offsets):
+    """Return true only when each ring has clear space to simplify alone.
+
+    Check whole segments, including the closing edge. Short blocks keep the
+    boxes local, even when a plane surrounds thousands of holes. Expand the
+    boxes on both sides, then test the candidate pairs with GEOS.
+    """
+    import shapely
+
+    # For each ring, cover all its segments in blocks sharing one
+    # endpoint. Pad a partial last block with the actual closing point.
+    block = 8
+    pieces = (np.diff(offsets) - 2) // block + 1
+    owner = np.repeat(np.arange(len(pieces)), pieces)
+    start = offsets[owner] + block * (
+        np.arange(len(owner)) - (np.cumsum(pieces) - pieces)[owner])
+    at = np.minimum(start[:, None] + np.arange(block + 1), offsets[owner + 1, None] - 1)
+    lines = shapely.linestrings(xy[at])
+    # Leave room for both boundaries to move at the simplification
+    # tolerance. Nearby rings must be simplified together.
+    gap = 10 * _SOLID_EPS_MM
+    boxes = shapely.box(*(shapely.bounds(lines) + [-gap, -gap, gap, gap]).T)
+    tree = shapely.STRtree(boxes)
+    # A tangled input can have quadratically many candidate pairs.
+    for i in range(0, len(boxes), 64):
+        a, b = tree.query(boxes[i:i + 64])
+        if len(a) > 8192:
+            return False
+        a += i
+        mask = owner[a] < owner[b]
+        if shapely.dwithin(lines[a[mask]], lines[b[mask]], gap).any():
+            return False
+    return True
+
+
+def _prepare_solids(rings: list) -> dict[int, tuple]:
+    """Batch the GEOS work on ordinary all-copper arrays.
+
+    Only return polygons with unchanged Triangle input after every guard
+    in poly_to_triangle_input. The usual scalar path handles all others,
+    including invalid copper that needs buffer(0) and any split pieces.
+    """
+    import shapely
+    from fypa._pour_repair import is_valid
+
+    if not rings or any(not isinstance(h, list | tuple) for _, h in rings):
+        return {}
+    arrays = [ring for ext, holes in rings for ring in (ext, *holes)]
+    if any(type(r) is not np.ndarray or r.dtype not in (np.float32, np.float64)
+           or r.ndim != 2 or r.shape[1] != 2 or len(r) < 4 for r in arrays):
+        return {}
+    ring_at = np.cumsum([0, *(len(a) for a in arrays)])
+    if ring_at[-1] > _MAX_BATCH_COORDS:
+        return {}
+    xy = np.concatenate(arrays, dtype=np.float64)
+    if (not np.isfinite(xy).all()
+            or not np.array_equal(xy[ring_at[:-1]], xy[ring_at[1:] - 1])):
+        return {}
+    poly_at = np.cumsum([0, *(1 + len(h) for _, h in rings)])
+    polys = shapely.from_ragged_array(
+        shapely.GeometryType.POLYGON, xy, (ring_at, poly_at))
+    source = np.flatnonzero(is_valid(polys) & ~shapely.is_empty(polys))
+    if not len(source):
+        return {}
+    if len(rings) == 1 and len(arrays) > _MANY_HOLES and _separate_rings(xy, ring_at):
+        # A clearance plane can have tens of thousands of holes. For
+        # isolated rings GEOS can do the same topology-preserving work
+        # independently. Recheck the entire polygon before using it.
+        loops = shapely.simplify(shapely.get_rings(polys), _SOLID_EPS_MM,
+                                 preserve_topology=True)
+        plane = shapely.polygons(loops[0], holes=loops[1:])
+        if shapely.get_num_interior_rings(plane) != len(arrays) - 1:
+            return {}
+        simplified = np.array([plane])
+    else:
+        simplified = shapely.simplify(polys[source], _SOLID_EPS_MM, preserve_topology=True)
+    keep = (is_valid(simplified) & ~shapely.is_empty(simplified)
+            & (shapely.get_type_id(simplified) == shapely.GeometryType.POLYGON))
+    # OGC validity allows point contact with the interior of an edge,
+    # including a hole meeting its shell. Triangle needs disjoint loops.
+    holes = keep & (shapely.get_num_interior_rings(simplified) > 0)
+    if holes.any():
+        keep[holes] &= shapely.is_simple(shapely.boundary(simplified[holes]))
+    if not keep.any():
+        return {}
+    return _triangle_arrays(source[keep], simplified[keep])
+
+
+def _triangle_arrays(source, polys) -> dict[int, tuple]:
+    """Make the same closed loops and hole markers, in polygon and ring order."""
+    import shapely
+
+    rings, owner = shapely.get_rings(polys, return_index=True)
+    xy = shapely.get_coordinates(rings)
+    lengths = shapely.get_num_points(rings)
+    ends = np.cumsum(lengths)
+    if (np.any(lengths < 4) or not np.isfinite(xy).all()
+            or not np.array_equal(xy[ends - lengths], xy[ends - 1])):
+        return {}
+
+    # Drop exactly one closing point per ring. Every remaining point has
+    # one successor, which wraps back to the start within its own ring.
+    keep = np.ones(len(xy), dtype=bool)
+    keep[ends - 1] = False
+    vertices = xy[keep]
+    sizes = lengths - 1
+    stops = np.cumsum(sizes)
+    starts = stops - sizes
+    edges = np.empty((len(vertices), 2), dtype=np.int32)
+    edges[:, 0] = np.arange(len(vertices))
+    edges[:, 1] = edges[:, 0] + 1
+    edges[stops - 1, 1] = starts
+
+    # Reject whole polygons with any short edge (including the wrap) or
+    # repeated coordinate, even across rings. Distinct vertices in cycles
+    # of at least three points also guarantee distinct undirected edges.
+    ids = np.repeat(owner, sizes)
+    reject = np.zeros(len(polys), dtype=bool)
+    short = (np.abs(vertices - vertices[edges[:, 1]]) <= _SOLID_EPS_MM).all(axis=1)
+    reject[ids[short]] = True
+    order = np.lexsort((vertices[:, 1], vertices[:, 0], ids))
+    a, b = order[:-1], order[1:]
+    same = (ids[a] == ids[b]) & (vertices[a] == vertices[b]).all(axis=1)
+    reject[ids[a[same]]] = True
+
+    exterior = np.r_[True, owner[1:] != owner[:-1]]
+    ring_at = np.r_[np.flatnonzero(exterior), len(rings)]
+    vertex_at = np.r_[starts, len(vertices)][ring_at]
+    edges -= vertex_at[ids, None]
+    # Every ring except the first of each polygon contributes one hole.
+    hole_at = ring_at - np.arange(len(polys) + 1)
+    markers = shapely.get_coordinates(
+        shapely.point_on_surface(shapely.polygons(rings[~exterior])))
+    if len(markers) != hole_at[-1] or not np.isfinite(markers).all():
+        return {}
+
+    prepared = {}
+    for i in np.flatnonzero(~reject):
+        lo, hi = vertex_at[i:i + 2]
+        prepared[int(source[i])] = (polys[i], vertices[lo:hi], edges[lo:hi],
+                                    markers[hole_at[i]:hole_at[i + 1]])
+    return prepared
+
+
+def build_pour(exterior: np.ndarray, points: np.ndarray, offsets: np.ndarray):
+    """Unpack a single pour whose many holes travelled as two arrays."""
+    holes = [points[i:j] for i, j in zip(offsets, offsets[1:])]
+    return build_chunk(SOLID, [(exterior, holes)])
+
+
 def build_chunk(kind: str, rings: list) -> tuple[np.ndarray, np.ndarray]:
     """Worker-process entry point: triangulate a run of polygons.
 
@@ -374,11 +521,21 @@ def build_chunk(kind: str, rings: list) -> tuple[np.ndarray, np.ndarray]:
     two arrays rather than one small array per polygon.
     """
     build = _BUILDERS[kind]
+    prepared = {}
+    if kind == SOLID and rings:
+        try:
+            prepared = _prepare_solids(rings)
+        except Exception:
+            # Keep the scalar per-polygon failure handling on a GEOS error.
+            pass
     parts: list[np.ndarray] = []
     counts = np.zeros(len(rings), dtype=np.int64)
     for i, (exterior, holes) in enumerate(rings):
         try:
-            arr = build(exterior, holes)
+            if i in prepared:
+                arr = _triangulate_prepared(*prepared[i])
+            else:
+                arr = build(exterior, holes)
         except Exception:
             arr = _EMPTY_XY
         counts[i] = arr.shape[0]

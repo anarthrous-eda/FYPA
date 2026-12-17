@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from types import SimpleNamespace
 
-import fypa.altium_geometry as _geom
+from fypa.altium import loader
 from fypa.altium.annotations import AnnotationResult
 from fypa.altium.loader import LoadedProject, clone_loaded_for_edit, replace_loaded
 from fypa.viewer.solve_worker import _SolveWorker
@@ -51,7 +51,7 @@ def _assert_fields_carried(new: LoadedProject, old: LoadedProject) -> None:
 
 
 def test_stackup_override_keeps_absorbed_bridges(monkeypatch):
-    monkeypatch.setattr(_geom, "build_layer_geometries",
+    monkeypatch.setattr(loader, "build_layer_geometries",
                         lambda extracted: ["new-geometry"])
     old = _loaded()
     worker = _SolveWorker.__new__(_SolveWorker)
@@ -61,6 +61,7 @@ def test_stackup_override_keeps_absorbed_bridges(monkeypatch):
 
     _assert_fields_carried(new, old)
     assert new.annotations is old.annotations
+    assert "geometry" not in new.__dict__
     assert new.geometry == ["new-geometry"]
     thk = {s.layer_id: s.copper_thickness_mm for s in new.extracted.stackup}
     assert thk == {1: 0.035, 6: 0.350012}
