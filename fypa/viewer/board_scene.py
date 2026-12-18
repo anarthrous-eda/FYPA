@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import logging
+import time
 from types import SimpleNamespace
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QThreadPool, Signal, Slot
+from PySide6.QtCore import QCoreApplication, QObject, QThreadPool, Signal, Slot
 from PySide6.QtWidgets import QCheckBox, QLabel, QVBoxLayout, QWidget
 from shapely.geometry import Polygon
 
@@ -14,7 +15,7 @@ from fypa.viewer import prefs
 from fypa.viewer.features import FeatureStyle, build_features
 from fypa.viewer.lit_surface import SurfaceDraw
 from fypa.viewer.models_panel import ModelsPanel
-from fypa.viewer.component_models import component_meshes
+from fypa.viewer.component_models import Cancelled, component_meshes
 from fypa.viewer.realistic import RealisticBoard, _tris, look_from_dict
 from fypa.viewer.sections import section
 
@@ -78,6 +79,38 @@ def artwork(extract, ids):
     return build_features(SimpleNamespace(extract=extract, stackup=SimpleNamespace(copper=layers)))
 
 
+#: The toast key of the 3D bodies' progress card.
+_BODIES_TOAST = "bodies"
+#: A bodies load that ends sooner than this shows no card at all.
+_BODIES_TOAST_DELAY_MS = 600
+#: Fewest seconds between progress updates sent to the window.
+_PROGRESS_INTERVAL_S = 0.1
+
+
+def _plural(n, one, many):
+    return f"{n} {one if n == 1 else many}"
+
+
+def bodies_progress_text(stage, done, total):
+    """The progress card's text for a :func:`component_meshes` stage."""
+    if stage == "design":
+        return "Loading 3D bodies: reading the design…"
+    if stage == "convert":
+        return f"Converting new 3D models: {done} / {total}"
+    if stage == "place":
+        return f"Placing 3D bodies: {done} / {total}"
+    return "Loading 3D bodies…"
+
+
+def bodies_done_text(models):
+    """The closing message once the bodies are loaded."""
+    approx = sum(1 for _side, _mesh, a in models.values() if a)
+    text = f"Loaded {_plural(len(models), '3D body', '3D bodies')}"
+    if approx:
+        text += f" ({approx} approximate: no model found)"
+    return text + "."
+
+
 def manufactured(md, features, ids):
     outline = Polygon(md["board_outline"]).buffer(0)
     if not outline.area or not ids:
@@ -98,6 +131,8 @@ def manufactured(md, features, ids):
 
 class BoardScene(QObject):
     ready = Signal(object, str, object, str)
+    #: (token, stage, done, total) from a job given ``progress=True``.
+    progress = Signal(object, str, int, int)
 
     def __init__(self, win):
         super().__init__(win)
@@ -106,9 +141,25 @@ class BoardScene(QObject):
         self.data = {}
         self.notes = {}
         self.pending = set()
+        #: The bodies load's last (stage, done, total), while it runs.
+        self.bodies_stage = None
+        self._quitting = False
         self.ready.connect(self.accept)
+        self.progress.connect(self._on_progress)
+        app = QCoreApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._on_quit)
 
-    def request(self, key, fn):
+    def _on_quit(self):
+        # A load running on: let it stop at its next progress report, so
+        # closing does not wait for every model to convert.
+        self._quitting = True
+
+    def request(self, key, fn, progress=False):
+        """Run ``fn(md, extract)`` on a worker thread; with ``progress``,
+        ``fn(md, extract, report)`` where ``report(stage, done, total)``
+        sends :attr:`progress` and raises :class:`Cancelled` once the
+        result is no longer wanted (another design, or the app closing)."""
         if key in self.pending or key in self.data:
             return
         self.pending.add(key)
@@ -118,11 +169,25 @@ class BoardScene(QObject):
             extract = self.data.get("design")
             if md.get("board_artwork"):
                 extract = SimpleNamespace(**md["board_artwork"])
+        last = [0.0]
+
+        def report(stage, done, total):
+            if self._quitting or self.token is not token:
+                raise Cancelled
+            now = time.monotonic()
+            if done in (0, total) or now - last[0] >= _PROGRESS_INTERVAL_S:
+                last[0] = now
+                try:
+                    self.progress.emit(token, stage, done, total)
+                except RuntimeError:
+                    raise Cancelled from None  # Viewer already closed.
 
         def work():
             result, note = None, ""
             try:
-                result = fn(md, extract)
+                result = fn(md, extract, report) if progress else fn(md, extract)
+            except Cancelled:
+                return
                 if key == "artwork" and extract is None:
                     note = (
                         "Mask openings and silk unavailable. Reopen the source board for artwork."
@@ -135,7 +200,7 @@ class BoardScene(QObject):
                     note = "No Gerber mask supplied. Openings are unavailable."
                 if key == "models" and any(b[2] for b in result.values()):
                     note = "Missing models use approximate component outlines."
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - shown as the note
                 logging.exception("Building %s", key)
                 note = f"Cannot build {key}. {exc}"
             try:
@@ -144,6 +209,20 @@ class BoardScene(QObject):
                 pass  # Viewer already closed.
 
         QThreadPool.globalInstance().start(work)
+
+    @Slot(object, str, int, int)
+    def _on_progress(self, token, stage, done, total):
+        if self.token is not token or "models" not in self.pending:
+            return
+        self.bodies_stage = stage, done, total
+        self._show_bodies_progress()
+
+    def _show_bodies_progress(self):
+        stage, done, total = self.bodies_stage or ("", 0, 0)
+        value = (done, total) if stage in ("convert", "place") else (None, None)
+        self.w.statusBar().progress(
+            _BODIES_TOAST, bodies_progress_text(stage, done, total), *value,
+            delay_ms=_BODIES_TOAST_DELAY_MS)
 
     @Slot(object, str, object, str)
     def accept(self, token, key, result, note):
@@ -155,7 +234,13 @@ class BoardScene(QObject):
         if key == "artwork":
             self.w._overlay_geom_sig = None
         if key == "models":
+            self.bodies_stage = None
             self.w._models.populate(result or {})
+            if result is None:
+                self.w.statusBar().end_progress(
+                    _BODIES_TOAST, note or "Cannot load the 3D bodies.", 15000, always=True)
+            else:
+                self.w.statusBar().end_progress(_BODIES_TOAST, bodies_done_text(result))
         self.w._render()
 
     def update(self, real, three, bodies):
@@ -169,6 +254,8 @@ class BoardScene(QObject):
             self.data.clear()
             self.notes.clear()
             self.pending.clear()
+            self.bodies_stage = None
+            w.statusBar().end_progress(_BODIES_TOAST)
             gl.retain_surface_geometry([])
         stack = (md or {}).get("stackup") or []
         ids = [r["layer_id"] for r in stack]
@@ -198,7 +285,20 @@ class BoardScene(QObject):
             features = self.data["artwork"]
             self.request("board", lambda m, x: manufactured(m, features, ids))
         if three and bodies and has_parts and "design" not in self.pending:
-            self.request("models", component_meshes)
+            self.request("models", component_meshes, progress=True)
+        # The bodies' progress card: shown while they load, through the
+        # design read they wait for; gone if they are no longer wanted
+        # before they start. Once started they finish, shown or not.
+        if "models" in self.pending:
+            if self.bodies_stage and self.bodies_stage[0] == "design":
+                self.bodies_stage = None
+            self._show_bodies_progress()
+        elif three and bodies and has_parts and "design" in self.pending:
+            self.bodies_stage = "design", 0, 0
+            self._show_bodies_progress()
+        elif "models" not in self.data:
+            self.bodies_stage = None
+            w.statusBar().end_progress(_BODIES_TOAST)
         board = self.data.get("board") if real else None
         models = self.data.get("models") or {}
         notes = []

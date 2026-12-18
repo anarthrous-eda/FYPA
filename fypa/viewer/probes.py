@@ -183,7 +183,8 @@ class _ProbeMixin:
         box = getattr(self, "view_3d_box", None)
         if tag is None or gl is None or box is None:
             return
-        if not box.isChecked():
+        from fypa.viewer import prefs as _prefs
+        if not box.isChecked() or not _prefs.view_option("view_3d_hint", True):
             tag.hide()
             return
         margin = 12

@@ -11,7 +11,7 @@ import os
 import struct
 import threading
 from collections import OrderedDict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -158,13 +158,20 @@ def prefetch(
     linear_deflection_mm: float = 0.05,
     angular_deflection_rad: float = 0.5,
     workers: int | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> int:
     """Convert the models among *sources* (paths or bytes, repeats allowed)
     that are cached neither in memory nor on disk, several at once on worker
     processes, so the :func:`read_step` calls that follow find them cached.
     Returns how many were converted. A model that cannot be read is left for
     :func:`read_step` to report; fewer than two to convert are left to it
-    too (starting a pool would take longer)."""
+    too (starting a pool would take longer).
+
+    ``on_progress(finished, total)`` is called on the calling thread once
+    the pool starts (``finished`` 0) and as each conversion ends, failed
+    ones included. An exception it raises stops the prefetch: conversions
+    not yet started are cancelled, the running ones are waited for, and the
+    exception propagates."""
     todo: dict[tuple[str, float, float], tuple[bytes, str]] = {}
     seen: set = set()
     for src in sources:
@@ -199,22 +206,28 @@ def prefetch(
     except Exception:  # noqa: BLE001 - read_step converts them one by one
         log.debug("No STEP converter pool", exc_info=True)
         return 0
-    done = 0
+    done = finished = 0
     try:
+        if on_progress is not None:
+            on_progress(0, len(todo))
         # Largest first, so the longest conversion starts earliest.
         order = sorted(todo, key=lambda k: -len(todo[k][0]))
         futures = {pool.submit(_convert_arrays, *todo[k], linear_deflection_mm,
                                angular_deflection_rad): k for k in order}
         for f in concurrent.futures.as_completed(futures):
+            finished += 1
             try:
                 arrays = f.result()
             except Exception:  # noqa: BLE001 - unreadable, or the pool broke
-                continue
-            key = futures[f]
-            mesh = _mesh(*arrays)
-            _disk_put(key, mesh)
-            _keep(key, mesh)
-            done += 1
+                arrays = None
+            if arrays is not None:
+                key = futures[f]
+                mesh = _mesh(*arrays)
+                _disk_put(key, mesh)
+                _keep(key, mesh)
+                done += 1
+            if on_progress is not None:
+                on_progress(finished, len(todo))
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
     return done

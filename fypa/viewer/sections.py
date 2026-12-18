@@ -28,6 +28,11 @@ class SectionButton(QToolButton):
         self.setIcon(viewer_icons.icon(self.glyph, _T()["accent"]))
         self.setText(self.title + ("  ▾" if self.isChecked() else "  ▸"))
         self.setStyleSheet("QToolButton {background: transparent; border: none; font-weight:600;}")
+        if self.isChecked() and self.body.isWindow():
+            # Not in the sidebar yet (the button is made before section()
+            # adds the body): it shows with the sidebar. Shown now, it would
+            # open as a window of its own and flash white on screen.
+            return
         self.body.setVisible(self.isChecked())
 
 

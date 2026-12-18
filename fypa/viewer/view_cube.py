@@ -220,14 +220,18 @@ class ViewCube(QWidget):
 
     def position(self) -> None:
         """Bottom right of the board view, right-aligned with the readout
-        box and just above it."""
+        box and just above it. With no readout box it sits above the 3D
+        view controls hint, or drops into the corner when the hint is
+        turned off in Settings > Appearance."""
         v = self.viewer
         chip = v.bottom_right_chip_rect()
         if chip is not None:
             right, bottom = chip.right(), chip.top() - _GAP
         else:
+            from fypa.viewer import prefs
             right = v.width() - _MARGIN - v._legend_right_inset
-            bottom = v.height() - _MARGIN - 34
+            hint = 34 if prefs.view_option("view_3d_hint", True) else 0
+            bottom = v.height() - _MARGIN - hint
         self.move(int(round(right - SIZE)), max(0, int(round(bottom - SIZE))))
         self.raise_()
 

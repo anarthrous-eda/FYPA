@@ -1,5 +1,5 @@
 # Copied from FYTA (github.com/anarthrous-eda/FYTA) fyta/viewer/title_bar.py at commit 2b5ca36,
-# with FYPA's icon colour. AGPL-3.0-or-later; see NOTICE.
+# with FYPA's icon colour, and FYTA's white-flash fixes (86dafc9). AGPL-3.0-or-later; see NOTICE.
 """A VS Code-style title bar: the menu bar shares one row with the window buttons.
 
 Built on PySide6-Frameless-Window (``qframelesswindow``, LGPLv3). The library
@@ -13,7 +13,7 @@ from __future__ import annotations
 import sys
 
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
-from PySide6.QtGui import QColor, QIcon
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPalette
 from PySide6.QtWidgets import QLabel, QMenu, QMenuBar, QSizePolicy, QWidget
 from qframelesswindow import FramelessMainWindow, TitleBar
 from qframelesswindow.utils import startSystemMove, toggleMaxState
@@ -220,7 +220,43 @@ class TitledWindow(FramelessMainWindow):
             result = _client_area(int(message))
             if result is not None:
                 return True, result
+            if self._first_erase(int(message)):
+                return True, 1
         return super().nativeEvent(event_type, message)
+
+    def _first_erase(self, message: int) -> bool:
+        """A new native window's first WM_ERASEBKGND: clear it (see
+        :func:`_clear_client`). Qt's own fills it with Windows' palette
+        colour, which lands on top of the frame colour: white in either
+        theme. Later erases go to Qt, which ignores them (as Qt does its own
+        first one only), so a resize does not flash a colour over the window."""
+        from ctypes import wintypes
+        msg = wintypes.MSG.from_address(message)
+        if (msg.message != _WM_ERASEBKGND or msg.hWnd is None
+                or msg.hWnd == getattr(self, "_erased_hwnd", None)):
+            return False
+        self._erased_hwnd = msg.hWnd
+        _clear_client(msg.hWnd, msg.wParam)
+        return True
+
+    def setVisible(self, visible: bool) -> None:  # noqa: N802 (Qt override)
+        """Clear the window the moment it is on screen. Windows sends the
+        first WM_ERASEBKGND only when the event loop next runs, and a design
+        window is built and its load started before then: until Qt's first
+        paint Windows would show the bare window white."""
+        super().setVisible(visible)
+        hwnd = _native_hwnd(self) if visible else None
+        if hwnd is not None:
+            import ctypes
+            from ctypes import wintypes
+            user32 = ctypes.windll.user32
+            user32.GetDC.argtypes = (wintypes.HWND,)
+            user32.GetDC.restype = wintypes.HDC
+            user32.ReleaseDC.argtypes = (wintypes.HWND, wintypes.HDC)
+            hdc = user32.GetDC(hwnd)
+            if hdc:
+                _clear_client(hwnd, hdc)
+                user32.ReleaseDC(hwnd, hdc)
 
     def event(self, e) -> bool:
         # A rebuilt native window (Qt makes a new one when the window flags
@@ -228,21 +264,101 @@ class TitledWindow(FramelessMainWindow):
         # WS_CAPTION Windows will not resize, snap or Win+arrow it. Put them
         # back (and the shadow) on every rebuild. Not updateFrameless(): its
         # setWindowFlags would hide a window that is on screen.
-        if e.type() == QEvent.Type.WinIdChange and sys.platform == "win32":
-            self._restore_frame()
-            QTimer.singleShot(0, self, self._restore_frame)
+        if sys.platform == "win32":
+            if e.type() == QEvent.Type.WinIdChange:
+                self._restore_frame()
+                QTimer.singleShot(0, self, self._restore_frame)
+            elif (e.type() in (QEvent.Type.PaletteChange,
+                               QEvent.Type.ApplicationPaletteChange)
+                  and self.internalWinId()):
+                self._paint_frame()     # a theme switch
         return super().event(e)
 
     def _restore_frame(self) -> None:
         effect = getattr(self, "windowEffect", None)    # None: a test stub, never framed
-        if effect is None or not self.internalWinId():
+        hwnd = _native_hwnd(self)
+        if effect is None or hwnd is None:
             return
-        hwnd = self.winId()
         effect.addWindowAnimation(hwnd)
         effect.addShadowEffect(hwnd)
+        self._paint_frame()
+
+    def _paint_frame(self) -> None:
+        """The shadow effect makes the whole window Windows' own frame, and
+        that frame shows wherever Qt has not painted yet: the whole window
+        before its first paint, and the strip a fast resize uncovers. Windows
+        draws it white; give it the theme's window colour so it blends in."""
+        hwnd = _native_hwnd(self)
+        if hwnd is None:
+            return
+        bg = self.palette().color(QPalette.ColorRole.Window)
+        _set_frame_colour(hwnd, bg, dark=bg.lightness() < 128)
+
+
+def _native_hwnd(widget) -> int | None:
+    """*widget*'s Win32 window handle, without making one: None off the
+    Windows platform (the offscreen one in tests numbers its windows 1, 2,
+    3..., which must never reach a Win32 call), before Qt has created the
+    native window, or once Windows no longer knows it."""
+    if sys.platform != "win32" or QGuiApplication.platformName() != "windows":
+        return None
+    hwnd = int(widget.internalWinId())
+    if not hwnd:
+        return None
+    import ctypes
+    from ctypes import wintypes
+    is_window = ctypes.WinDLL("user32").IsWindow
+    is_window.argtypes = (wintypes.HWND,)
+    is_window.restype = wintypes.BOOL
+    return hwnd if is_window(hwnd) else None
 
 
 _WM_NCCALCSIZE = 0x0083
+_WM_ERASEBKGND = 0x0014
+_BLACK_BRUSH = 4
+
+
+def _clear_client(hwnd: int, hdc: int) -> None:
+    """Fill *hwnd*'s client area on the device context *hdc* with black.
+
+    The shadow effect makes the whole window Windows' frame, and the window
+    manager adds what GDI draws to the frame colour (GDI leaves alpha at
+    zero, so the pixels count as premultiplied and transparent). Black adds
+    nothing, so the frame colour, the theme's window colour (see
+    ``_paint_frame``), is what shows until Qt paints; a fill in that colour
+    would show it doubled."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32, gdi32 = ctypes.windll.user32, ctypes.windll.gdi32
+    gdi32.GetStockObject.restype = wintypes.HGDIOBJ
+    user32.FillRect.argtypes = (wintypes.HDC, wintypes.LPRECT, wintypes.HBRUSH)
+    rect = wintypes.RECT()
+    user32.GetClientRect(wintypes.HWND(hwnd), ctypes.byref(rect))
+    user32.FillRect(hdc, ctypes.byref(rect), gdi32.GetStockObject(_BLACK_BRUSH))
+
+
+# Windows' DWM attributes: the frame's caption colour (Windows 11) fills the
+# whole frame; dark mode (Windows 10 2004 on, 19 before) darkens it where the
+# caption colour is not offered.
+_DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+_DWMWA_USE_IMMERSIVE_DARK_MODE_OLD = 19
+_DWMWA_CAPTION_COLOR = 35
+
+
+def _set_frame_colour(hwnd: int, color: QColor, *, dark: bool) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    def put(attr: int, value: int) -> bool:
+        val = wintypes.DWORD(value)
+        return ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            wintypes.HWND(hwnd), attr, ctypes.byref(val), ctypes.sizeof(val)) == 0
+
+    if not put(_DWMWA_USE_IMMERSIVE_DARK_MODE, int(dark)):
+        put(_DWMWA_USE_IMMERSIVE_DARK_MODE_OLD, int(dark))
+    put(_DWMWA_CAPTION_COLOR,
+        color.red() | (color.green() << 8) | (color.blue() << 16))
 
 
 def _client_area(message: int) -> int | None:

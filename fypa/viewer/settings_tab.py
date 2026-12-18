@@ -1049,6 +1049,7 @@ class _SettingsTabMixin:
             with QSignalBlocker(self._scheme_combo):
                 self._scheme_combo.setCurrentIndex(self._scheme_combo.findData(scheme))
             self._toolbar_labels.setChecked(prefs.view_option("captions"))
+            self._view_3d_hint.setChecked(prefs.view_option("view_3d_hint", True))
             for key, box in self._appearance_choices.items():
                 box.setCurrentIndex(max(0, box.findData(prefs.view_option(key, ""))))
         if combo is None or (theme == current_theme_mode() and scheme == current_colour_scheme()):
@@ -1833,6 +1834,15 @@ class _SettingsTabMixin:
         self._toolbar_labels.setChecked(prefs.view_option("captions"))
         self._toolbar_labels.toggled.connect(lambda on: self._view_pref("captions", on))
         form.addRow("Canvas", self._toolbar_labels)
+        self._view_3d_hint = QCheckBox("Show the 3D view controls hint")
+        self._view_3d_hint.setChecked(prefs.view_option("view_3d_hint", True))
+        self._view_3d_hint.setToolTip(
+            "When checked, the 3D view shows a small box in the bottom-right "
+            "corner of the canvas with its mouse and key controls. Applies "
+            "immediately; persists across launches.")
+        self._view_3d_hint.toggled.connect(
+            lambda on: self._view_pref("view_3d_hint", bool(on)))
+        form.addRow("3D view", self._view_3d_hint)
         from fypa.viewer.realistic import MASK_COLOURS, FINISHES, SILK_COLOURS
         self._appearance_choices = {}
         for key, title, choices in (("mask", "Solder mask", MASK_COLOURS),
@@ -1890,6 +1900,9 @@ class _SettingsTabMixin:
             if getattr(window, "_canvas", None) is not None:
                 window._canvas.sync()
                 window._gl_viewer.update()
+            position_tag = getattr(window, "_position_view_mode_tag", None)
+            if callable(position_tag):
+                position_tag()
 
     def _on_theme_combo_changed(self, _idx: int) -> None:
         """Handle the user picking a different theme from the combobox.

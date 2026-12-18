@@ -9,11 +9,15 @@ import re
 import numpy as np
 from shapely.geometry import Polygon, box
 from fypa.altium.extract import embedded_models
-from fypa.viewer.step_model import read_step, placement_matrix
+from fypa.viewer.step_model import placement_matrix, prefetch, read_step
 from fypa.viewer.realistic import _tris
 from fypa.viewer.lit_surface import flat_vertices, wall_vertices, STRIDE
 
 _VAR = re.compile(r"\$\{([^}]+)\}|\$\(([^)]+)\)")
+
+
+class Cancelled(Exception):
+    """Raised by a :func:`component_meshes` progress callback to stop it."""
 
 
 def _kicad_model_dirs(name: str) -> list[Path]:
@@ -94,8 +98,7 @@ def _place(local_xyz: np.ndarray, cx: float, cy: float, rot_deg: float, bottom: 
     return v
 
 
-def _model(source, rec, component, bottom):
-    mesh = read_step(source)
+def _model(mesh, rec, component, bottom):
     xyz = mesh.vertices
     xf = rec.model_transform
     if rec.source.startswith("altium") and len(xf) >= 7:
@@ -133,8 +136,10 @@ def _extrude(shape, low, high, bottom):
     return np.concatenate([top, base, wall_vertices(shape, z1, z0)])
 
 
-def component_meshes(md, extract):
-    parts = {}
+def _sources(extract):
+    """``[(record, component, side, model source or None)]`` for each body
+    of a fitted component."""
+    out = []
     embedded = None
     for rec in getattr(extract, "component_bodies", ()):
         if not 0 <= rec.component_index < len(extract.pcb_components):
@@ -143,19 +148,56 @@ def component_meshes(md, extract):
         name = comp.designator
         if not name or name in getattr(extract, "not_fitted_designators", ()):
             continue
-        side = comp.layer_name.lower()
-        bottom = side == "bottom"
-        mesh = None
+        source = None
         if rec.model:
             try:
                 if rec.model.startswith("embedded:"):
                     if embedded is None:
+                        embedded = {}  # not read again for each body if it fails
                         embedded = embedded_models(extract.pcbdoc_path)
                     source = embedded.get(rec.model.split(":", 1)[1])
                 else:
                     source = resolve_model_path(rec.model, Path(extract.pcbdoc_path).parent)
-                if source:
-                    mesh = _model(source, rec, comp, bottom)
+            except Exception:
+                logging.warning("Cannot find %s for %s", rec.model, name, exc_info=True)
+        out.append((rec, comp, comp.layer_name.lower(), source or None))
+    return out
+
+
+def component_meshes(md, extract, progress=None):
+    """``{designator: (side, vertices, approximate)}`` for the board's
+    components: their 3D models placed on the board, or extruded outlines
+    where a model is missing or unreadable.
+
+    ``progress(stage, done, total)``, when given, is called as the work
+    goes: stage ``"convert"`` while models not yet cached are converted
+    (several at once), then ``"place"`` per body. It may raise
+    :class:`Cancelled` to stop."""
+    report = progress or (lambda *_: None)
+    jobs = _sources(extract)
+    try:
+        prefetch([s for *_, s in jobs if s is not None],
+                 on_progress=lambda done, total: report("convert", done, total))
+    except Cancelled:
+        raise
+    except Exception:
+        # read_step converts them one by one instead.
+        logging.warning("Cannot convert 3D models in parallel", exc_info=True)
+    parts = {}
+    meshes = {}  # model source -> Mesh, or None when it cannot be read
+    for i, (rec, comp, side, source) in enumerate(jobs):
+        report("place", i, len(jobs))
+        name = comp.designator
+        bottom = side == "bottom"
+        mesh = None
+        if source is not None:
+            ident = id(source) if isinstance(source, bytes | bytearray) else str(source)
+            try:
+                if ident not in meshes:
+                    meshes[ident] = None
+                    meshes[ident] = read_step(source)
+                if meshes[ident] is not None:
+                    mesh = _model(meshes[ident], rec, comp, bottom)
             except Exception:
                 logging.warning("Cannot load %s for %s", rec.model, name, exc_info=True)
         approximate = mesh is None
@@ -167,6 +209,7 @@ def component_meshes(md, extract):
                 )
         if mesh is not None:
             parts.setdefault(name, []).append((side, mesh, approximate))
+    report("place", len(jobs), len(jobs))
     for c in md.get("components") or ():
         name = c.get("designator")
         if not name or name in parts or name in getattr(extract, "not_fitted_designators", ()):
