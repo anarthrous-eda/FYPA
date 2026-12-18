@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from fypa.viewer import prefs
+from fypa.viewer.realistic import MASK_COLOURS, FINISHES, SILK_COLOURS
 
 FORMAT = "fypa-settings"
 VERSION = 1
@@ -160,9 +161,22 @@ def _flag(group: str, name: str, label: str, load, save, applies: str = "") -> S
     return Setting(group, name, label, load, save, _bool, _on_off, applies)
 
 
+def _surface_setting(key, title, choices, default):
+    return Setting("appearance", key, title, lambda: prefs.view_option(key,default),
+                   lambda x: prefs.save_view_option(key,x),
+                   _choice(*(k for k, _, _ in choices)), str.capitalize)
+
+
 SETTINGS: tuple[Setting, ...] = (
+    _surface_setting("mask", "Solder mask",MASK_COLOURS,"green"),
+    _surface_setting("finish", "Surface finish",FINISHES,"enig"),
+    _surface_setting("silk", "Silkscreen",SILK_COLOURS,"white"),
     Setting("appearance", "theme", "Appearance: colour theme", _read_theme,
             _write_theme, _choice("dark", "light"), lambda v: v.capitalize()),
+    Setting("appearance", "colour_scheme", "Appearance: colour scheme", prefs.load_colour_scheme,
+            prefs.save_colour_scheme, _choice("original", "blue"), str.capitalize),
+    _flag("appearance", "toolbar_captions", "Canvas captions",
+          lambda: prefs.view_option("captions"), lambda x: prefs.save_view_option("captions", x)),
     Setting("appearance", "product_mode", "Appearance: product mode",
             _read_product_mode, _write_product_mode, _choice("dc", "ac"),
             _show_product_mode),

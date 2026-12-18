@@ -473,6 +473,10 @@ class _CopperLayersMixin:
         lookups however large the board is.
         """
         gv = getattr(self, "_gl_viewer", None)
+        canvas = getattr(self,"_canvas",None)
+        if (canvas and getattr(canvas.scene,"real_active",False) and canvas.real
+                and self._plain_copper and not self._editor_mode):
+            return
         if gv is None or not hasattr(gv, "set_copper_draws"):
             return
         md = self.metadata
@@ -503,7 +507,9 @@ class _CopperLayersMixin:
         # solved-rail heatmap / geometry still paints on top: opaque
         # all-copper is drawn before the mesh in 2D, and depth ordering
         # handles it in 3D.
-        skip_nets: set = set() if self._editor_mode else rail_members
+        plain = getattr(self, "_plain_copper", False)
+        unmapped: set = set() if self._editor_mode or plain else rail_members
+        primary = dict(getattr(self, "_layer_eye_buttons", ()))
         sel_layer = self._selected_layer
         editor_dim_active = bool(self._editor_mode and (
             self._editor_highlight_nets or self._editor_highlight_polys))
@@ -543,8 +549,12 @@ class _CopperLayersMixin:
             # A layer's buffer stays on the GPU while its eye is off, so
             # switching it back on costs nothing.
             keep.add(key)
-            if not eye2.isVisibleState():
+            primary_only = (plain and name in primary and primary[name].isVisibleState()
+                            and not eye2.isVisibleState())
+            if not eye2.isVisibleState() and not primary_only:
                 continue
+            skip_nets = (set(lc.nets) - rail_members if primary_only and not self._editor_mode
+                         else unmapped)
             tb = transp_by_name.get(name)
             layer_alpha = tb.alpha() if tb is not None else 1.0
             if layer_alpha <= 0.0:

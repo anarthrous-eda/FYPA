@@ -40,11 +40,25 @@ def launcher(qapp, monkeypatch):
 
 def test_settings_tab_and_file_menu_offer_export_and_import(launcher):
     from PySide6.QtGui import QAction
-    from PySide6.QtWidgets import QGroupBox
-    titles = [b.title() for b in launcher.findChildren(QGroupBox)]
-    assert "Share settings" in titles
+    from fypa.viewer.page_list import PagedTab
+    pages = launcher.findChild(PagedTab)
+    assert "share" in pages.page_keys()
+    pages.show_page("share")
+    assert pages.pages.currentItem().text() == "Share settings"
     texts = [a.text().replace("&", "") for a in launcher.findChildren(QAction)]
     assert "Export Settings…" in texts and "Import Settings…" in texts
+
+
+def test_settings_pages_supply_the_only_outer_margin(launcher):
+    pages = launcher._settings_pages
+    assert pages.parentWidget().layout().contentsMargins().isNull()
+    assert pages.pages.width() == 220
+    status = launcher._prefs_status_label
+    assert status.isHidden()
+    status.setText("Settings saved")
+    assert not status.isHidden()
+    status.clear()
+    assert status.isHidden()
 
 
 def test_import_settings_preview_and_live_apply(launcher, tmp_path):
@@ -153,3 +167,29 @@ def test_viewer_follows_imported_view_options_and_mode(qapp):
         v.close()
         v.deleteLater()
         qapp.processEvents()
+
+def test_colour_scheme_is_independent_and_shareable(launcher, qapp, tmp_path):
+    from fypa.viewer import prefs, settings_file, theme
+    old_mode = theme.current_theme_mode()
+    old_scheme = theme.current_colour_scheme()
+    try:
+        launcher._scheme_combo.setCurrentIndex(launcher._scheme_combo.findData("blue"))
+        qapp.processEvents()
+        assert theme.current_colour_scheme() == "blue"
+        assert theme.current_theme_mode() == old_mode
+        appearance = launcher._appearance_choices
+        appearance["finish"].setCurrentIndex(appearance["finish"].findData("hasl"))
+        path = settings_file.export_settings(tmp_path / "appearance")
+        saved = json.loads(path.read_text(encoding="utf-8"))["settings"]["appearance"]
+        assert saved["colour_scheme"] == "blue" and saved["finish"] == "hasl"
+        launcher._scheme_combo.setCurrentIndex(launcher._scheme_combo.findData("original"))
+        qapp.processEvents()
+        prefs.save_view_option("finish", "enig")
+        changes = settings_file.read_settings_file(path).differing
+        launcher._after_settings_import(settings_file.apply_changes(changes))
+        qapp.processEvents()
+        assert theme.current_colour_scheme() == "blue"
+        assert launcher._appearance_choices["finish"].currentData() == "hasl"
+    finally:
+        prefs.save_colour_scheme(old_scheme)
+        theme.apply_app_theme(qapp, old_mode)

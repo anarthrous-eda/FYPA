@@ -1,3 +1,5 @@
+# Adapted from FYTA fyta/importers/altium/extract.py at be1b92b for FYPA display and controls.
+# AGPL-3.0-or-later. See NOTICE.
 """Altium project extractor for FYPA.
 
 Loads a `.PrjPcb` via altium_monkey and produces typed, mm-normalised raw record
@@ -148,6 +150,9 @@ class RawVia:
     # no pad data; the Altium path leaves it empty. Such a layer gets no pad
     # disc and no barrel coupling - see :func:`via_connected_layers`.
     unconnected_layer_ids: tuple[int, ...] = ()
+    mask_open_top: bool = False
+    mask_open_bottom: bool = False
+    mask_expansion_mm: float = 0.0
 
 
 def via_connected_layers(v, span) -> list[int]:
@@ -217,6 +222,9 @@ class RawPad:
     # Empty for an ordinary pad.
     custom_outlines: tuple[
         tuple[int, tuple[Pt2D, ...], tuple[tuple[Pt2D, ...], ...]], ...] = ()
+    mask_open_top: bool = True
+    mask_open_bottom: bool = True
+    mask_expansion_mm: float = 0.0
 
 
 def slot_hole_geometry(pad) -> tuple[str, float, float, float] | None:
@@ -567,6 +575,31 @@ del _record_cls
 
 
 @dataclass(frozen=True, slots=True)
+class RawComponentBody:
+    """FYTA: one 3D body of a part, as the design file describes it.
+
+    ``outline`` is the body seen from above (from below for a bottom-side
+    part), in board mm. ``z_bottom_mm`` (the standoff) and ``z_top_mm`` (the
+    overall height) are heights above the part's mounting face. ``model``
+    names a 3D model when there is one: ``"embedded:<id>"`` for a model
+    stored in the design file, else a path (``${VARS}`` left unexpanded);
+    ``model_transform`` is the placement as each format defines it
+    (``source`` says which): Altium ``(x, y, dz, rx, ry, rz, rot2d)`` with x,
+    y the model's board position and dz its lift in mm, rx..rz the model's
+    own rotation and rot2d its turn on the board (degrees); KiCad ``(dx, dy,
+    dz, rx, ry, rz, sx, sy, sz)`` from the footprint's ``(model ...)``.
+    """
+    component_index: int
+    outline: tuple[Pt2D, ...]
+    z_bottom_mm: float
+    z_top_mm: float
+    source: str                       # "altium body", "kicad model", "gerber X3", ...
+    model: str = ""
+    model_transform: tuple[float, ...] = ()
+
+
+
+@dataclass(frozen=True, slots=True)
 class ExtractedProject:
     prjpcb_path: Path
     pcbdoc_path: Path           # which .PcbDoc was actually loaded (multi-PCB projects)
@@ -641,6 +674,8 @@ class ExtractedProject:
     # populate). ``load_project`` leaves them out like an assembly variant's
     # Not Fitted parts. Altium's equivalent lives in its variants instead.
     not_fitted_designators: tuple[str, ...] = ()
+    component_bodies: tuple[RawComponentBody, ...] = ()
+    mask_from_layer: tuple[str,...] = ()
     # Net names the schematic puts a power symbol on (KiCad's ``power:``
     # symbols). Altium's come from the compiled netlist and the SchDocs.
     power_port_nets: tuple[str, ...] = ()
@@ -912,6 +947,9 @@ def _extract_vias(pcb, ox_mm: float, oy_mm: float) -> tuple[RawVia, ...]:
             net_index=_net_index(v.net_index),
             ipc4761_via_type=int(getattr(v, "ipc4761_via_type", 0) or 0),
             fill_material=_via_fill_material(v),
+            mask_open_top=not bool(getattr(v, "is_tent_top", False)),
+            mask_open_bottom=not bool(getattr(v, "is_tent_bottom", False)),
+            mask_expansion_mm=_mask_expansion_mm(v, "top"),
         ))
     return tuple(out)
 
@@ -1023,6 +1061,9 @@ def _extract_pads(pcb, ox_mm: float, oy_mm: float) -> tuple[RawPad, ...]:
             layer_variations=_pad_layer_variations(
                 p, shape, width_mm, height_mm, corner_pct),
             custom_outlines=_pad_custom_outlines(p, ox_mm, oy_mm),
+            mask_open_top=not bool(getattr(p, "is_tenting_top", False)),
+            mask_open_bottom=not bool(getattr(p, "is_tenting_bottom", False)),
+            mask_expansion_mm=_mask_expansion_mm(p, None),
         ))
     return tuple(out)
 
@@ -2501,6 +2542,7 @@ def _extract_pcb_fields(pcb, prjpcb_path: Path) -> dict[str, Any]:
         shape_based_regions=_extract_shape_based_regions(pcb, ox_mm, oy_mm),
         fills=_extract_fills(pcb, ox_mm, oy_mm),
         pcb_components=_extract_pcb_components(pcb, ox_mm, oy_mm),
+        component_bodies=_extract_component_bodies(pcb, ox_mm, oy_mm),
         nets=_extract_nets(pcb),
         stackup=_extract_stackup(pcb),
         board_origin_mm=Pt2D(ox_mm, oy_mm),
@@ -2808,3 +2850,108 @@ if __name__ == "__main__":
         sys.exit(2)
     proj = extract_project(sys.argv[1])
     print(_summarise(proj))
+
+
+DEFAULT_MASK_EXPANSION_MM = 0.1016
+
+
+def _mask_expansion_mm(obj, side: str | None) -> float:
+    """A pad's (*side* None) or a via's solder mask expansion (mm), as
+    altium_monkey's exporters resolve it: the object's own, else Altium's
+    default. The board's mask expansion rule is not read."""
+    try:
+        from altium_monkey.altium_pcb_mask_paste_rules import (
+            get_pad_mask_expansion_iu,
+            get_via_mask_expansion_iu,
+        )
+        iu = (get_pad_mask_expansion_iu(obj) if side is None
+              else get_via_mask_expansion_iu(obj, side))
+        return region_raw_to_mm(float(iu))
+    except Exception:  # noqa: BLE001 - an older altium_monkey: the default
+        return DEFAULT_MASK_EXPANSION_MM
+
+
+def _extract_component_bodies(pcb, ox_mm: float, oy_mm: float
+                              ) -> tuple[RawComponentBody, ...]:
+    """FYTA: every component's 3D bodies (ComponentBodies6 and the
+    shape-based ones). Heights and positions are Altium internal units
+    (10000 per mil). A body the reader cannot place is skipped with a
+    warning: it only costs that part its 3D shape."""
+    seen: set[tuple] = set()
+    out: list[RawComponentBody] = []
+    bodies = list(getattr(pcb, "component_bodies", []) or []) +         list(getattr(pcb, "shapebased_component_bodies", []) or [])
+    for b in bodies:
+        try:
+            ci = b.component_index
+            if ci is None or ci >= 0xFFFF or not b.outline:
+                continue
+            outline = tuple(Pt2D(region_raw_to_mm(v.x) - ox_mm,
+                                 region_raw_to_mm(v.y) - oy_mm) for v in b.outline)
+            model = ""
+            if b.model_id or b.model_name:
+                model = (f"embedded:{b.model_id}" if b.model_is_embedded and b.model_id
+                         else str(b.model_name or ""))
+            kind = {0: "extruded", 1: "model", 2: "cylinder", 3: "sphere"}.get(
+                int(b.model_type), str(b.model_type))
+            key = (int(ci), outline, int(b.standoff_height), int(b.overall_height), model)
+            if key in seen:   # the same body listed in both streams
+                continue
+            seen.add(key)
+            out.append(RawComponentBody(
+                component_index=int(ci), outline=outline,
+                z_bottom_mm=region_raw_to_mm(b.standoff_height),
+                z_top_mm=region_raw_to_mm(b.overall_height),
+                source=f"altium body ({kind})", model=model if kind == "model" else "",
+                model_transform=(region_raw_to_mm(b.model_2d_x) - ox_mm,
+                                 region_raw_to_mm(b.model_2d_y) - oy_mm,
+                                 region_raw_to_mm(b.model_3d_dz),
+                                 float(b.model_3d_rotx), float(b.model_3d_roty),
+                                 float(b.model_3d_rotz), float(b.model_2d_rotation))))
+        except Exception as exc:  # noqa: BLE001 - one bad body must not stop a load
+            log.warning("Skipping a 3D body the reader cannot place: %s", exc)
+    return tuple(out)
+
+
+def embedded_models(pcbdoc_path: str | Path) -> dict[str, bytes]:
+    """FYTA: the 3D models stored in a PcbDoc, ``{model id: STEP bytes}``
+    (the streams are zlib-compressed; a payload that is not is kept as is).
+    Read on demand, not cached with the extract: models can be large."""
+    import zlib
+
+    out: dict[str, bytes] = {}
+    # Only the model streams: their records (Models/Data) and payloads
+    # (Models/<n>), as altium_monkey's own collector pairs them; parsing the
+    # whole document for them took about a second on a large board.
+    try:
+        from altium_monkey.altium_ole import AltiumOleFile
+        from altium_monkey.altium_pcb_embedded_model_compose import (
+            parse_model_records_from_bytes,
+        )
+        with AltiumOleFile(str(Path(pcbdoc_path))) as ole:
+            if ole.exists(["Models", "Data"]):
+                records = parse_model_records_from_bytes(ole.openstream(["Models", "Data"]))
+                for i, model in enumerate(records):
+                    if not ole.exists(["Models", str(i)]):
+                        continue
+                    data = bytes(ole.openstream(["Models", str(i)]) or b"")
+                    try:
+                        data = zlib.decompress(data)
+                    except zlib.error:
+                        pass
+                    if model.id and data:
+                        out[str(model.id)] = data
+                return out
+    except ImportError:
+        pass
+    from altium_monkey.altium_pcbdoc import AltiumPcbDoc
+
+    pcb = AltiumPcbDoc.from_file(Path(pcbdoc_path))
+    for model, payload in pcb.get_embedded_model_entries():
+        data = bytes(payload or b"")
+        try:
+            data = zlib.decompress(data)
+        except zlib.error:
+            pass
+        if model.id and data:
+            out[str(model.id)] = data
+    return out

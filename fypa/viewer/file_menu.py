@@ -782,6 +782,9 @@ class _FileMenuMixin:
         # materialised (reading them is what the Capacitors tab / Settings
         # group does on first use). Overlay visibility is stored even when
         # overlay colours are not yet initialised.
+        canvas = getattr(self, "_canvas", None)
+        if canvas is not None:
+            proj.viewer_settings["canvas"] = canvas.state()
         caploop = getattr(self, "_caploop_settings_obj", None)
         if caploop is not None:
             proj.viewer_settings["caploop"] = caploop.to_dict()

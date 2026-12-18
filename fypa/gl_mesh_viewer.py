@@ -1,3 +1,28 @@
+# Adapted from FYTA fyta/viewer/fypa_copies/gl_mesh_viewer.py at be1b92b for FYPA display and controls.
+# AGPL-3.0-or-later. See NOTICE.
+# Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/gl_mesh_viewer.py at commit
+# e37b443; the navlib_camera import path differs, FYTA can draw the top-left chip
+# in the bottom-right corner (set_overlay_text_right), and FYTA adds the "flame"
+# marker symbol and LegendRow.symbol (both to go back to FYPA); set_outlines takes
+# RGBA as well as RGB and the thick lines blend by it (FYTA's Board Features rows
+# fade their lines); FYTA adds the 2D scale bar (set_show_scale_bar). The mesh
+# wireframe is drawn after the after-mesh copper, can be lifted
+# (set_mesh_edges_lift) and is depth-tested with LEQUAL in 3D. FYTA adds the
+# editor's snap grid: its lines over the board while placing (set_snap_grid), a snapped rubber band (set_marquee_snap,
+# editorMarqueeMoved) and a readout beside the cursor (set_cursor_readout).
+# For FYTA's air region: the editor grid can follow a snap step (editor_snap_mm),
+# 3D editor handles can be dragged (set_editor_handle_hit_test,
+# editorHandleDrag*) and overlay fills can end in a veil drawn without depth
+# (set_overlay_fills veil_count). set_arrows takes a colour per vertex (colors), for
+# the solved air's velocity arrows. The orthographic depth slab also holds an extra
+# box (set_scene_extra_box: the air region, which can reach well past the board).
+# FYTA adds a lit pass drawn first in every scene, for the realistic board
+# (fypa.viewer.lit_surface: set_surface_geometry, set_surface_draws), and an
+# overlay label may name its printed face ("face") and use outline lettering ("wire").
+# The heatmap shader can trace isotherms on one layer, including its relief.
+# The host draws an editor grid in both projections and part callouts after the labels.
+# Overlay chips keep light text in both themes.
+# AGPL-3.0-or-later; see NOTICE.
 """Custom QOpenGLWidget that renders a 2D FEM mesh natively on the GPU.
 
 This is the high-performance replacement for the pyqtgraph
@@ -46,6 +71,7 @@ import ctypes
 import logging
 import math
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -104,12 +130,19 @@ uniform float u_relief;
 // same value. u_z_scale = 1 leaves layer positions untouched.
 uniform float u_z_pivot;
 uniform float u_z_scale;
+// Plane z before relief, layer minimum, inverse interval and contour count.
+uniform vec4 u_isotherms;
+out float v_iso;
 out float v_norm;
 out float v_alpha;
 out float v_neutral;
 void main() {
     float span = max(u_levels.y - u_levels.x, 1e-30);
     v_norm = clamp((a_value - u_levels.x) / span, 0.0, 1.0);
+    // The plane and its vertices share the same float z. Interpolate the
+    // unclipped field so moving a colour handle cannot move an isotherm.
+    v_iso = a_position.z == u_isotherms.x
+          ? (a_value - u_isotherms.y) * u_isotherms.z : 0.0;
     vec3 p = a_position;
     p.z = u_z_pivot + u_z_scale * (p.z - u_z_pivot) + u_relief * v_norm;
     gl_Position = u_mvp * vec4(p, 1.0);
@@ -126,15 +159,16 @@ void main() {
 # "Grey no current copper".
 _FRAGMENT_SHADER_SRC = """
 #version 330 core
+in float v_iso;
 in float v_norm;
 in float v_alpha;
 in float v_neutral;
+uniform vec4 u_isotherms;
+uniform float u_iso_width;
 uniform sampler1D u_cmap;
 // 0: every fragment (the normal scene pass). 1: opaque copper only (the
-// marker layer's occluder depth; in 2D the scene's first mesh pass). 2:
-// see-through copper only, premultiplied (laid over the markers it sits
-// above - see _render_marker_layer). 3: see-through copper only (in 2D the
-// scene's second mesh pass, writing no depth - see _draw_mesh).
+// marker layer's occluder depth). 2: see-through copper only, premultiplied
+// (laid over the markers it sits above - see _render_marker_layer).
 uniform int u_alpha_pass;
 out vec4 frag_color;
 const vec3 NO_CURRENT_GREY = vec3(0.376, 0.376, 0.376);
@@ -143,6 +177,22 @@ void main() {
     if ((u_alpha_pass == 2 || u_alpha_pass == 3) && v_alpha >= 0.999) discard;
     vec4 c = texture(u_cmap, v_norm);
     vec3 rgb = mix(c.rgb, NO_CURRENT_GREY, clamp(v_neutral, 0.0, 1.0));
+    if (u_isotherms.w > 0.0) {
+        // Distance to the nearest interior level in screen pixels. Reduce
+        // contrast when several lines would fall on the same pixel edge-on.
+        float slope = length(vec2(dFdx(v_iso), dFdy(v_iso)));
+        float nearest = clamp(floor(v_iso + 0.5), 1.0, u_isotherms.w);
+        float dist = abs(v_iso - nearest) / max(slope, 1e-8);
+        float ink = clamp(0.5 * (u_iso_width + 1.0) - dist, 0.0, 1.0);
+        ink *= 1.0 - smoothstep(0.4, 1.0, slope * u_iso_width);
+        // White disappears near the pale centre of a diverging map. Use
+        // dark ink there and over other bright fills (ITU-R BT.601 luma).
+        float luma = dot(rgb, vec3(0.299, 0.587, 0.114));
+        if (slope > 0.0) {
+            vec3 stroke = luma > 0.72 ? vec3(0.10, 0.15, 0.22) : vec3(1.0);
+            rgb = mix(rgb, stroke, ink * (luma > 0.72 ? 0.32 : 106.0 / 255.0));
+        }
+    }
     frag_color = vec4(rgb, c.a * v_alpha);
     if (u_alpha_pass == 2) frag_color.rgb *= frag_color.a;
 }
@@ -237,14 +287,14 @@ void main() {
 _THICK_LINE_VERTEX_SHADER_SRC = """
 #version 330 core
 layout(location = 0) in vec3 a_position;
-layout(location = 1) in vec3 a_color;
+layout(location = 1) in vec4 a_color;
 layout(location = 2) in vec2 a_relief;
 uniform mat4 u_mvp;
 uniform vec2 u_levels;
 uniform float u_relief;
 uniform float u_z_pivot;
 uniform float u_z_scale;
-out vec3 v_color;
+out vec4 v_color;
 void main() {
     float span = max(u_levels.y - u_levels.x, 1e-30);
     float t = clamp((a_relief.x - u_levels.x) / span, 0.0, 1.0);
@@ -260,8 +310,8 @@ _THICK_LINE_GEOMETRY_SHADER_SRC = """
 #version 330 core
 layout(lines) in;
 layout(triangle_strip, max_vertices = 4) out;
-in vec3 v_color[];
-out vec3 g_color;
+in vec4 v_color[];
+out vec4 g_color;
 uniform vec2 u_viewport;   // render-target size in pixels
 uniform float u_half_px;   // half the desired line width, in pixels
 void main() {
@@ -290,10 +340,10 @@ void main() {
 
 _THICK_LINE_FRAGMENT_SHADER_SRC = """
 #version 330 core
-in vec3 g_color;
+in vec4 g_color;
 out vec4 frag_color;
 void main() {
-    frag_color = vec4(g_color, 1.0);
+    frag_color = g_color;
 }
 """
 
@@ -446,6 +496,17 @@ def _windows_arrow_image(px: int):
         return None
 
 
+def grid_multiple(pitch: float, at_least: float) -> float:
+    """FYTA: the smallest of 1, 5, 10, 50, 100 ... times *pitch* that is at
+    least *at_least*, so a coarser grid drawn for the zoom still falls on
+    the snap grid's points (and its every-5th line on whole steps)."""
+    k, five = 1.0, True
+    while pitch * k < at_least and k < 1e9:
+        k *= 5.0 if five else 2.0
+        five = not five
+    return pitch * k
+
+
 def _marker_drop_cursor(color: str, up: bool, dpr: float,
                         via: bool = False) -> QCursor:
     """Arrow cursor badged with a small filled role triangle (up for
@@ -531,6 +592,10 @@ class LegendRow:
     glyph: str
     color: str
     hidden: bool = False
+    #: FYTA: a marker symbol (:meth:`GLMeshViewer._draw_symbol`) drawn in
+    #: ``color`` instead of the ``glyph`` text, for a shape with no
+    #: one-colour character (the flame).
+    symbol: str = ""
 
 
 @dataclass
@@ -607,11 +672,22 @@ _MARKER_ATTRIBS = (
 )
 _MARKER_SHAPES = {
     "o": 0, "s": 1, "d": 2, "star": 3, "tri_up": 4, "tri_down": 5,
-    "_rect": 6, "_capsule": 7, "bolt": 8, "target": 9,
+    "_rect": 6, "_capsule": 7, "bolt": 8, "target": 9, "flame": 10,
 }
 # Farthest the glyph reaches from its centre, in units of r (square
 # corners; the bolt's top corners sit at (+/-0.5, -1)).
-_MARKER_SHAPE_REACH = {1: 1.415, 8: 1.12}
+_MARKER_SHAPE_REACH = {1: 1.415, 8: 1.12, 10: 1.01}
+# FYTA: a flame (the hottest point), normalised to +/-1 from the marker
+# centre, y down: a rounded base, the main tongue up and a smaller one to
+# its left. One list for the shader and the QPainter path.
+_FLAME_PTS = (
+    (0.12, -1.00), (0.40, -0.56), (0.63, -0.16), (0.72, 0.22),
+    (0.66, 0.56), (0.46, 0.85), (0.20, 0.99), (0.00, 1.00),
+    (-0.22, 0.98), (-0.50, 0.82), (-0.68, 0.52), (-0.72, 0.14),
+    (-0.64, -0.26), (-0.50, -0.74), (-0.26, -0.20), (-0.08, -0.60),
+)
+_FLAME_GLSL = (f"const vec2 FLAME[{len(_FLAME_PTS)}] = vec2[{len(_FLAME_PTS)}]("
+               + ", ".join(f"vec2({x:.2f}, {y:.2f})" for x, y in _FLAME_PTS) + ");")
 
 _MARKER_VERTEX_SHADER_SRC = """
 #version 330 core
@@ -688,12 +764,14 @@ const vec2 BOLT[7] = vec2[7](vec2(-0.5, -1.0), vec2(-0.2, -0.2),
                              vec2(0.1, -0.2), vec2(0.5, -1.0),
                              vec2(0.2, 0.1), vec2(0.5, 0.1),
                              vec2(-0.2, 1.0));
+__FLAME__
 
 vec2 vtx(int shape, int i) {
     if (shape == 2) return DIAMOND[i];
     if (shape == 4) return TRI_UP[i];
     if (shape == 5) return TRI_DOWN[i];
     if (shape == 8) return BOLT[i];
+    if (shape == 10) return FLAME[i];
     // 3: 5-pointed star, outer radius 1, inner 0.4, first point up.
     float a = -1.5707963 + float(i) * 0.6283185;
     float rad = (i % 2 == 0) ? 1.0 : 0.4;
@@ -704,6 +782,7 @@ int vcount(int shape) {
     if (shape == 2) return 4;
     if (shape == 3) return 10;
     if (shape == 8) return 7;
+    if (shape == 10) return __FLAME_N__;
     return 3;
 }
 
@@ -761,7 +840,8 @@ vec4 over(vec4 dst, vec4 c, float a) {
 float marker_depth() {
     if (u_occlude == 0 || v_params.w < 0.5) return 0.0;
     vec3 p = v_world;
-    if (u_persp == 1) {
+    // u_persp: 1 = perspective 3D, 2 = orthographic 3D, 0 = 2D.
+    if (u_persp >= 1) {
         // Where this pixel's view ray meets the marker's copper plane, so
         // the whole glyph lies on that plane: its own layer can't cut it
         // at an oblique angle, copper above the plane still does.
@@ -801,7 +881,7 @@ void main() {
     if (col.a < 0.002) discard;
     frag_color = col;
 }
-"""
+""".replace("__FLAME__", _FLAME_GLSL).replace("__FLAME_N__", str(len(_FLAME_PTS)))
 
 
 def _install_default_surface_format() -> None:
@@ -838,18 +918,23 @@ class CopperDraw:
     ``None`` draws the whole buffer). ``under`` routes the layer to the
     depth-sorted pass drawn before the heatmap mesh (2D, opaque copper);
     otherwise it draws after the mesh.
+
+    FYTA: ``depth`` (2D, after the mesh) also writes the layer's ``z`` to
+    the depth buffer, so the outline pass, depth-tested, is hidden where
+    it lies behind this copper.
     """
     key: object
     z: float
     under: bool
     passes: list = field(default_factory=list)
+    depth: bool = False
 
 
 class GLMeshViewer(OffscreenGLWidget):
     """OpenGL-backed FEM mesh viewer with pan/zoom and overlays.
 
-    Rendered off screen (:mod:`fypa.offscreen_gl`) rather than as a
-    QOpenGLWidget, which would switch the whole main window to OpenGL
+    FYTA: rendered off screen (:mod:`fypa.offscreen_gl`) rather than
+    as a QOpenGLWidget, which would switch the whole main window to OpenGL
     composition and make every tab stretch and jump while it is resized."""
 
     viewChanged = Signal()
@@ -868,6 +953,11 @@ class GLMeshViewer(OffscreenGLWidget):
     editorDragStarted = Signal(float, float)
     editorDragMoved = Signal(float, float)
     editorDragReleased = Signal(float, float)
+    # FYTA: a 3D editor handle dragged (the air region's walls), in widget
+    # pixels: pressed on a handle (set_editor_handle_hit_test), moved, released.
+    editorHandleDragStarted = Signal(float, float)
+    editorHandleDragMoved = Signal(float, float)
+    editorHandleDragReleased = Signal(float, float)
     # Editor-mode marquee (rubber-band) selection. A left drag that starts
     # on empty space - not on a draggable marker - sweeps a dashed box;
     # the release fires this with the box in world mm plus the modifier
@@ -876,6 +966,10 @@ class GLMeshViewer(OffscreenGLWidget):
     # (past the drag threshold the click is already suppressed).
     #   x0_mm, y0_mm, x1_mm, y1_mm, additive, toggle
     editorMarqueeSelected = Signal(float, float, float, float, bool, bool)
+    # FYTA: the editor-mode rubber band while it is dragged, in world mm,
+    # press corner first, as the cursor gives it (not snapped).
+    #   x0_mm, y0_mm, x1_mm, y1_mm
+    editorMarqueeMoved = Signal(float, float, float, float)
     # The same rubber band in What-If punch mode (set_punch_mode): the box
     # in world mm, press corner first, and whether Shift was held at the
     # press (remove the punched vias in the box rather than add a grid).
@@ -940,6 +1034,9 @@ class GLMeshViewer(OffscreenGLWidget):
         self._cmap_tex: QOpenGLTexture | None = None
         self._u_mvp_loc: int = -1
         self._u_levels_loc: int = -1
+        self._u_isotherms_loc = -1
+        self._u_iso_width_loc = -1
+        self._isotherms = (0.0, 0.0, 0.0, 0.0)
         self._u_cmap_loc: int = -1
         # Line / outline rendering (GL_LINES, flat per-vertex colour).
         self._line_program: QOpenGLShaderProgram | None = None
@@ -1016,6 +1113,9 @@ class GLMeshViewer(OffscreenGLWidget):
         self._n_vertices: int = 0
         # Index-buffer runs to draw (see set_mesh_draw_ranges); None = all.
         self._mesh_ranges: tuple[list[int], list[int]] | None = None
+        # FYTA: per run of _mesh_ranges, whether it writes depth in 2D
+        # (see set_mesh_draw_ranges); None = every run does.
+        self._mesh_range_depth: list[bool] | None = None
         self._pending_positions: np.ndarray | None = None
         self._pending_indices: np.ndarray | None = None
         self._pending_values: np.ndarray | None = None
@@ -1079,6 +1179,14 @@ class GLMeshViewer(OffscreenGLWidget):
         # rest after, on top.
         self._n_ovl_vertices: int = 0
         self._n_ovl_under_vertices: int = 0
+        # FYTA: the trailing ``_n_ovl_veil_vertices`` are a veil - drawn last,
+        # blended, without writing depth, so they never hide what is behind
+        # them (the air region's faint faces).
+        self._n_ovl_veil_vertices: int = 0
+        # FYTA: a box (world mm, (lo, hi)) the 3D depth range must hold besides
+        # the board: the air region. None when there is none.
+        self._scene_extra_box: tuple[tuple[float, float, float],
+                                     tuple[float, float, float]] | None = None
         self._pending_ovl_positions: np.ndarray | None = None
         self._pending_ovl_colors: np.ndarray | None = None
         # Per-layer all-copper buffers (see CopperDraw). ``_copper_bufs`` maps
@@ -1092,12 +1200,18 @@ class GLMeshViewer(OffscreenGLWidget):
         self._copper_bufs: dict = {}
         self._copper_trash: list = []
         self._copper_draws: list[CopperDraw] = []
+        # FYTA: the lit pass (the realistic board), drawn first.
+        from fypa.viewer.lit_surface import LitSurfacePass
+        self._lit = LitSurfacePass()
 
         # Wireframe overlay over the main heatmap mesh. Off by default;
         # toggled by :meth:`set_show_mesh_edges`. When on, paintGL redraws
         # the mesh's triangles as line segments using the line shader with
         # a constant attribute colour, on top of the filled heatmap.
         self._show_mesh_edges: bool = False
+        # FYTA: model z the wireframe is raised by (set_mesh_edges_lift), to
+        # sit on copper drawn lifted off its layer's board.
+        self._mesh_edges_lift: float = 0.0
 
         # Supersampling (SSAA). Off until the host calls
         # :meth:`set_supersampling`. The two offscreen FBOs and the
@@ -1109,6 +1223,8 @@ class GLMeshViewer(OffscreenGLWidget):
         self._ss_blit_program: QOpenGLShaderProgram | None = None
         self._ss_blit_u_tex_loc: int = -1
         self._ss_blit_vao: QOpenGLVertexArrayObject | None = None
+        self.draw_backdrop: Callable[[], None] | None = None
+        self.draw_callouts: Callable[[QPainter], None] | None = None
         self._ss_ms_fbo: QOpenGLFramebufferObject | None = None
         self._ss_resolve_fbo: QOpenGLFramebufferObject | None = None
         self._ss_fbo_size: tuple[int, int] = (0, 0)
@@ -1156,6 +1272,11 @@ class GLMeshViewer(OffscreenGLWidget):
         self._cam_yaw_deg: float = self._CAM_DEFAULT_YAW_DEG
         self._cam_pitch_deg: float = self._CAM_DEFAULT_PITCH_DEG  # 0 = side view, 90 = top
         self._cam_distance: float = 1.0    # mm
+        # 3D projection: "perspective" or "orthographic". The orthographic
+        # view shows the same height at the target as the perspective
+        # one (distance * tan(fov / 2)), so zoom, pan and the switch
+        # between the two keep working off ``_cam_distance``.
+        self._cam_projection: str = "perspective"
         # Vertical exaggeration applied ONLY in 3D mode so layer
         # separation is visually distinguishable on a 1-2 mm thick
         # stackup vs a 200+ mm wide board.
@@ -1226,6 +1347,10 @@ class GLMeshViewer(OffscreenGLWidget):
         # can push the legend left when a floating side panel overlays
         # the right edge. Set via :meth:`set_legend_right_inset`.
         self._legend_right_inset: float = 0.0
+        # FYTA: draw the top-left chip in the bottom-right corner instead
+        # (the editor buttons keep the top-left corner, the legend the top
+        # right).
+        self._overlay_text_right: bool = False
         # Hit-test rects for the structured legend, rebuilt each paint by
         # :meth:`_draw_legend_chip`. Each entry: (widget-pixel rect, key).
         self._legend_row_rects: list[tuple[QRectF, str]] = []
@@ -1258,6 +1383,18 @@ class GLMeshViewer(OffscreenGLWidget):
         # world (0 mm, 0 mm) - the board's user origin, since every
         # coordinate is already relative to it.
         self._show_board_origin: bool = False
+        # FYTA: editor mode's snap step (mm), or None. Set, the editor grid's
+        # lines fall on its multiples (see _draw_editor_grid).
+        self.editor_snap_mm: float | None = None
+        # FYTA: View > Scale bar - a round length (1, 2 or 5 x 10^n, see
+        # fypa.viewer.scale_bar) in a chip at the bottom centre, 2D only
+        # (a tilted or perspective view has no one scale). Imperial picks
+        # mil / in. ``_bottom_left_inset`` is how far the host's own widget
+        # in the bottom-left corner (the colour scale) reaches, so the bar
+        # keeps clear of it.
+        self._show_scale_bar: bool = True
+        self._scale_bar_imperial: bool = False
+        self._bottom_left_inset: float = 0.0
 
         # --- Background (clear) colour - dark theme to match the rest ---
         self._bg_r = 0x1f / 255.0
@@ -1315,12 +1452,25 @@ class GLMeshViewer(OffscreenGLWidget):
         # marker (constrained to copper) without rebuilding the mesh.
         self._editor_drag_hit_test = None
         self._editor_drag_active: bool = False
+        # FYTA: 3D editor handles - a ``(x_px, y_px) -> bool`` hit test and
+        # whether one is being dragged.
+        self._editor_handle_hit_test = None
+        self._editor_handle_drag: bool = False
         self._editor_cursor_state: str = "default"
         # Armed free-marker drop - ``(role, colour)`` while the host's
         # SOURCE / SINK button (or S / L hotkey) waits for a copper click,
         # else ``None``. Swaps the idle cursor for an arrow badged with the
         # role's triangle so the armed state is visible at the pointer.
         self._armed_marker: tuple[str, str] | None = None
+        # FYTA's snap grid (set_snap_grid): its pitch in mm while its lines
+        # are drawn over the board (None: not drawn); the host's callable
+        # snapping the rubber band's corners (set_marquee_snap); the text
+        # and snapped point beside the cursor (set_cursor_readout), hidden
+        # while the cursor is outside the view.
+        self._snap_pitch_mm: float | None = None
+        self._marquee_snap = None
+        self._cursor_readout: tuple[str, tuple[float, float] | None] | None = None
+        self._cursor_inside: bool = True
         self._bg_normal = (self._bg_r, self._bg_g, self._bg_b)
         # Editor-mode clear colour, from the coder-tunable _EDITOR_BG_HEX.
         self._bg_editor = QColor(_EDITOR_BG_HEX).getRgbF()[:3]
@@ -1367,6 +1517,7 @@ class GLMeshViewer(OffscreenGLWidget):
         self._n_indices = indices.size
         # A new mesh draws whole until the host narrows it again.
         self._mesh_ranges = None
+        self._mesh_range_depth = None
         # A new mesh invalidates any per-vertex alpha (vertex count and
         # ordering changed); the host re-pushes it via set_vertex_alpha.
         self._pending_alpha = None
@@ -1386,7 +1537,7 @@ class GLMeshViewer(OffscreenGLWidget):
         self._pending_values = np.zeros(self._n_vertices, dtype=np.float32)
         self.update()
 
-    def set_mesh_draw_ranges(self, firsts, counts) -> None:
+    def set_mesh_draw_ranges(self, firsts, counts, depth_write=None) -> None:
         """Draw only these runs of the uploaded mesh's index buffer.
 
         ``firsts`` / ``counts`` are in indices (three per triangle). The
@@ -1394,14 +1545,22 @@ class GLMeshViewer(OffscreenGLWidget):
         hides a layer by leaving its run in or out of this list, so a layer
         toggle moves no vertex data. ``None`` for ``firsts`` draws the whole
         buffer; empty arrays draw nothing while keeping the mesh uploaded.
+
+        FYTA: ``depth_write`` (one bool per run) lets a run draw in 2D
+        without writing its depth, so a see-through layer's surface does not
+        hide the outlines drawn behind it later; ``None``: every run writes.
         """
         if firsts is None:
             self._mesh_ranges = None
+            self._mesh_range_depth = None
         else:
             self._mesh_ranges = (
                 [int(f) for f in np.asarray(firsts).ravel()],
                 [int(c) for c in np.asarray(counts).ravel()],
             )
+            self._mesh_range_depth = (
+                None if depth_write is None
+                else [bool(w) for w in np.asarray(depth_write).ravel()])
         self.update()
 
     def set_mesh_extent(self, data_bounds, z_max: float) -> None:
@@ -1419,20 +1578,28 @@ class GLMeshViewer(OffscreenGLWidget):
             return False
         return self._mesh_ranges is None or bool(self._mesh_ranges[0])
 
-    def _draw_mesh_elements(self) -> None:
+    def _draw_mesh_elements(self, *, per_run_depth: bool = False) -> None:
         """Issue the indexed draw for the mesh (the index buffer is bound):
-        the whole buffer, or just the runs the host left visible."""
+        the whole buffer, or just the runs the host left visible.
+        *per_run_depth* applies the runs' own depth writes (2D, the main
+        pass); the depth mask is left on after."""
         if self._mesh_ranges is None:
             GL.glDrawElements(GL.GL_TRIANGLES, self._n_indices,
                               GL.GL_UNSIGNED_INT, None)
             return
         n = self._n_indices
-        for first, count in zip(*self._mesh_ranges):
+        writes = self._mesh_range_depth if per_run_depth else None
+        for j, (first, count) in enumerate(zip(*self._mesh_ranges)):
             if first < 0 or count <= 0 or first + count > n:
                 continue
+            if writes is not None:
+                GL.glDepthMask(GL.GL_TRUE if j >= len(writes) or writes[j]
+                               else GL.GL_FALSE)
             # The offset is in bytes into the uint32 index buffer.
             GL.glDrawElements(GL.GL_TRIANGLES, count, GL.GL_UNSIGNED_INT,
                               ctypes.c_void_p(first * 4))
+        if writes is not None:
+            GL.glDepthMask(GL.GL_TRUE)
 
     def set_view_mode(self, mode: str) -> None:
         """Switch between ``"2d"`` (orthographic top-down) and ``"3d"``
@@ -1952,6 +2119,18 @@ class GLMeshViewer(OffscreenGLWidget):
         self._pending_values = arr
         self.update()
 
+    def set_isotherms(self, plane_z: float = 0.0, limits: tuple[float, float] | None = None,
+                      *, count: int = 10) -> None:
+        """Trace equally spaced interior levels on one mesh plane. None clears them."""
+        state = (0.0, 0.0, 0.0, 0.0)
+        if limits is not None and count > 0:
+            lo, hi = limits
+            if np.isfinite(lo) and np.isfinite(hi) and hi > lo:
+                state = (float(plane_z), lo, (count + 1) / (hi - lo), float(count))
+        if state != self._isotherms:
+            self._isotherms = state
+            self.update()
+
     def set_levels(self, vmin: float, vmax: float) -> None:
         """Set the colormap window. Cheap - just changes a uniform."""
         if vmax <= vmin:
@@ -2020,6 +2199,7 @@ class GLMeshViewer(OffscreenGLWidget):
         self._pending_values = None
         self._data_bounds = None
         self._data_z_max = 0.0
+        self.set_isotherms()
         self.update()
 
     def set_show_mesh_edges(self, enabled: bool) -> None:
@@ -2031,6 +2211,18 @@ class GLMeshViewer(OffscreenGLWidget):
         if flag == self._show_mesh_edges:
             return
         self._show_mesh_edges = flag
+        self.update()
+
+    def show_mesh_edges(self) -> bool:
+        return self._show_mesh_edges
+
+    def set_mesh_edges_lift(self, dz: float) -> None:
+        """FYTA: raise the wireframe by *dz* (model z), so in 3D it is not
+        hidden under copper drawn a hair above its layer's board."""
+        dz = float(dz)
+        if dz == self._mesh_edges_lift:
+            return
+        self._mesh_edges_lift = dz
         self.update()
 
     def set_supersampling(self, enabled: bool) -> None:
@@ -2055,8 +2247,9 @@ class GLMeshViewer(OffscreenGLWidget):
 
         ``positions`` is an (N, 2) OR (N, 3) float array; vertices come
         in pairs (``GL_LINES``), so N == 2 * num_segments. A (N, 2)
-        array is broadcast to z=0. ``colors`` is an (N, 3) float array
-        of RGB triples in [0..1]. The two arrays must have matching N.
+        array is broadcast to z=0. ``colors`` is an (N, 3) RGB or (N, 4)
+        RGBA float array in [0..1] (RGB is drawn opaque); the lines blend
+        by the alpha. The two arrays must have matching N.
 
         The segments are widened to a visible line at draw time by the
         thick-line geometry shader (see :meth:`_draw_lines`).
@@ -2077,10 +2270,13 @@ class GLMeshViewer(OffscreenGLWidget):
         else:
             pos = pos2_or_3
         col = np.ascontiguousarray(colors, dtype=np.float32)
-        if col.ndim != 2 or col.shape[1] != 3:
-            raise ValueError("colors must be (N, 3)")
+        if col.ndim != 2 or col.shape[1] not in (3, 4):
+            raise ValueError("colors must be (N, 3) or (N, 4)")
         if pos.shape[0] != col.shape[0]:
             raise ValueError("positions and colors length mismatch")
+        if col.shape[1] == 3:
+            col = np.ascontiguousarray(np.concatenate(
+                [col, np.ones((col.shape[0], 1), dtype=np.float32)], axis=1))
         if relief is not None:
             rel = np.ascontiguousarray(relief, dtype=np.float32)
             if rel.shape != (pos.shape[0], 2):
@@ -2147,6 +2343,7 @@ class GLMeshViewer(OffscreenGLWidget):
 
     def set_arrows(self, positions: np.ndarray,
                    color: tuple[float, float, float] = (1.0, 1.0, 1.0),
+                   colors: np.ndarray | None = None,
                    ) -> None:
         """Push a batch of arrow line segments to the GPU.
 
@@ -2155,7 +2352,9 @@ class GLMeshViewer(OffscreenGLWidget):
         (shaft + two head wings, three segments). A (N, 2) array is
         broadcast to z=0. ``color`` is a single RGB tuple in [0..1]
         applied to every vertex - arrows are drawn flat-coloured so the
-        underlying heatmap colour stays readable.
+        underlying heatmap colour stays readable. FYTA: ``colors``, an
+        (N, 3) RGB array, colours each vertex instead (the solved air's
+        arrows, by speed).
         """
         pos2_or_3 = np.ascontiguousarray(positions, dtype=np.float32)
         if pos2_or_3.ndim != 2 or pos2_or_3.shape[1] not in (2, 3):
@@ -2168,9 +2367,12 @@ class GLMeshViewer(OffscreenGLWidget):
         else:
             pos = pos2_or_3
         n = pos.shape[0]
-        cols = np.broadcast_to(
-            np.asarray(color, dtype=np.float32), (n, 3)
-        ).copy()
+        if colors is not None:
+            cols = np.ascontiguousarray(colors, dtype=np.float32).reshape(n, 3)
+        else:
+            cols = np.broadcast_to(
+                np.asarray(color, dtype=np.float32), (n, 3)
+            ).copy()
         self._pending_arrow_positions = pos
         self._pending_arrow_colors = cols
         self._n_arrow_vertices = n
@@ -2239,7 +2441,8 @@ class GLMeshViewer(OffscreenGLWidget):
 
     def set_overlay_fills(self, positions: np.ndarray,
                           colors: np.ndarray,
-                          under_mesh_count: int = 0) -> None:
+                          under_mesh_count: int = 0,
+                          veil_count: int = 0) -> None:
         """Push a batch of solid-fill overlay triangles to the GPU.
 
         Used by the Board tab's Overlays control for overlays set to
@@ -2255,6 +2458,10 @@ class GLMeshViewer(OffscreenGLWidget):
         leading vertices are drawn BEFORE the heatmap mesh - used in 2D
         mode to push bottom-side board features behind the bottom copper.
         The remaining vertices are drawn after the mesh, on top.
+
+        FYTA: ``veil_count`` (a multiple of 3) trailing vertices are a veil,
+        drawn after everything else that fills, blended and without writing
+        depth: see-through surfaces that must not hide what lies behind.
         """
         pos = np.ascontiguousarray(positions, dtype=np.float32)
         col = np.ascontiguousarray(colors, dtype=np.float32)
@@ -2271,15 +2478,20 @@ class GLMeshViewer(OffscreenGLWidget):
             col = rgba
         if not (0 <= under_mesh_count <= pos.shape[0]) or under_mesh_count % 3 != 0:
             raise ValueError("under_mesh_count must be a multiple of 3 in [0, N]")
+        if (veil_count % 3 != 0 or veil_count < 0
+                or under_mesh_count + veil_count > pos.shape[0]):
+            raise ValueError("veil_count must be a multiple of 3 after the under-mesh ones")
         self._pending_ovl_positions = pos
         self._pending_ovl_colors = col
         self._n_ovl_vertices = pos.shape[0]
         self._n_ovl_under_vertices = int(under_mesh_count)
+        self._n_ovl_veil_vertices = int(veil_count)
         self.update()
 
     def clear_overlay_fills(self) -> None:
         self._n_ovl_vertices = 0
         self._n_ovl_under_vertices = 0
+        self._n_ovl_veil_vertices = 0
         self._pending_ovl_positions = None
         self._pending_ovl_colors = None
         self.update()
@@ -2319,6 +2531,28 @@ class GLMeshViewer(OffscreenGLWidget):
     def clear_copper_geometry(self) -> None:
         self._copper_draws = []
         self.retain_copper_geometry(())
+
+    # FYTA: the lit pass (fypa.viewer.lit_surface).
+    def has_surface_geometry(self, key, version=None) -> bool:
+        """True when the lit buffer *key* is held (or queued) at *version*."""
+        return self._lit.has_geometry(key, version)
+
+    def set_surface_geometry(self, key, verts: np.ndarray, version=None) -> None:
+        """Hand over a lit buffer: ``(N, 8)`` vertices (position, normal,
+        bevel offset), N a multiple of 3; kept until dropped."""
+        self._lit.set_geometry(key, verts, version)
+        self.update()
+
+    def retain_surface_geometry(self, keep) -> None:
+        """Free every lit buffer whose key is not in *keep*."""
+        self._lit.retain(keep)
+        self.update()
+
+    def set_surface_draws(self, draws) -> None:
+        """The lit draws this frame, in order (:class:`SurfaceDraw`); empty
+        for none."""
+        self._lit.draws = list(draws)
+        self.update()
 
     def set_copper_draws(self, draws: list[CopperDraw]) -> None:
         """Set which copper layers are drawn, in draw order (bottom of the
@@ -2702,11 +2936,210 @@ class GLMeshViewer(OffscreenGLWidget):
         z = tz + self._cam_distance * math.sin(pitch)
         return x, y, z
 
+    def _orbit_up_vector(self) -> tuple[float, float, float]:
+        """The camera's up direction: the derivative of the camera
+        position with respect to pitch. Perpendicular to the view
+        direction at every pitch, so lookAt stays defined straight
+        above or below the board (pitch +/-90), where world +Z would be
+        parallel to the view. Below 90 it gives the same picture as
+        world +Z up. At pitch 90, yaw 0 it is +Y: north up, as in 2D."""
+        yaw = math.radians(self._cam_yaw_deg)
+        pitch = math.radians(self._cam_pitch_deg)
+        return (-math.sin(pitch) * math.sin(yaw),
+                math.sin(pitch) * math.cos(yaw),
+                math.cos(pitch))
+
+    def _scene_z_top_scaled(self) -> float:
+        """Top of the drawn stack in 3D world units (exaggerated z plus
+        the relief lift). The bottom is z = 0."""
+        return max(0.0, self._data_z_max * self._vertical_exaggeration
+                   + self._relief_height_mm)
+
+    def _scene_radius_about_target(self) -> float | None:
+        """Radius around the camera target that holds the whole scene
+        (the board box, with room for bodies, heatsinks and air above
+        it), or None when there is nothing to frame yet."""
+        bounds = self._frame_bounds()
+        if bounds is None:
+            return None
+        x_min, x_max, y_min, y_max = bounds
+        tx, ty, tz = self._cam_target
+        z_top = self._scene_z_top_scaled()
+        # Generous z headroom: part bodies, heatsinks and enclosures can
+        # stand well above the copper.
+        span = max(x_max - x_min, y_max - y_min, 1.0)
+        z_lo, z_hi = -span, z_top + span
+        boxes = [((x_min, y_min, z_lo), (x_max, y_max, z_hi))]
+        # FYTA: the air region, which can reach past the board's box; left
+        # out, its far corner falls behind the far plane and is cut away.
+        if self._scene_extra_box is not None:
+            boxes.append(self._scene_extra_box)
+        r2 = 0.0
+        for lo, hi in boxes:
+            for x in (lo[0], hi[0]):
+                for y in (lo[1], hi[1]):
+                    for z in (lo[2], hi[2]):
+                        r2 = max(r2, (x - tx) ** 2 + (y - ty) ** 2 + (z - tz) ** 2)
+        return math.sqrt(r2) * 1.1 + 1.0
+
+    def set_scene_extra_box(self, box) -> None:
+        """FYTA: a box ``(lo, hi)`` (world mm) the 3D view's depth range
+        holds as well as the board (the air region), or None."""
+        if box is None:
+            self._scene_extra_box = None
+        else:
+            lo, hi = box
+            self._scene_extra_box = ((float(lo[0]), float(lo[1]), float(lo[2])),
+                                     (float(hi[0]), float(hi[1]), float(hi[2])))
+        self.update()
+
     def _clip_planes_3d(self) -> tuple[float, float]:
-        """Near / far planes of the 3D perspective projection."""
+        """Near / far planes of the 3D projection, as eye-space distances.
+
+        Perspective: a ratio of the camera distance. Orthographic: a slab
+        around the target that holds the whole scene. Near may be
+        negative there - an orthographic camera sees behind its own
+        position, so zooming in (moving the camera closer) never cuts
+        the board."""
+        if self._cam_projection == "orthographic":
+            radius = self._scene_radius_about_target()
+            if radius is None:
+                radius = max(self._cam_distance * 100.0, 1.0)
+            return self._cam_distance - radius, self._cam_distance + radius
         near = max(self._cam_distance * 0.01, 0.1)
         far = max(self._cam_distance * 100.0, near + 1.0)
         return near, far
+
+    # --- 3D projection (perspective / orthographic) -----------------------
+
+    PROJECTIONS: tuple[str, ...] = ("perspective", "orthographic")
+
+    def projection(self) -> str:
+        """The 3D projection: ``"perspective"`` or ``"orthographic"``."""
+        return self._cam_projection
+
+    def set_projection(self, projection: str) -> None:
+        """Draw 3D in perspective or orthographic. The size of the board
+        at the camera target stays the same across the switch. 2D is
+        always orthographic and doesn't change."""
+        projection = projection.lower()
+        if projection not in self.PROJECTIONS:
+            raise ValueError(f"unknown projection: {projection!r}")
+        if projection == self._cam_projection:
+            return
+        self._cam_projection = projection
+        self.viewChanged.emit()
+        self.update()
+
+    # --- Standard views -----------------------------------------------------
+
+    # (yaw, pitch) in degrees for each named view. Yaw 0 puts the camera
+    # on -Y looking north; pitch 90 is straight down. Bottom uses yaw 180
+    # so the board turns over about its Y axis (left and right swap, top
+    # stays at the top), as Altium and KiCad show the underside.
+    # Isometric: from the front right, at the true-isometric elevation.
+    STANDARD_VIEWS: dict[str, tuple[float, float]] = {
+        "top": (0.0, 90.0),
+        "bottom": (180.0, -90.0),
+        "front": (0.0, 0.0),
+        "back": (180.0, 0.0),
+        "left": (-90.0, 0.0),
+        "right": (90.0, 0.0),
+        "isometric": (45.0, math.degrees(math.atan(1.0 / math.sqrt(2.0)))),
+    }
+
+    def _standard_view_pose(
+        self, yaw_deg: float, pitch_deg: float,
+    ) -> tuple[tuple[float, float, float], float] | None:
+        """Target and distance that frame the board's box when seen from
+        (yaw, pitch), or None when there's nothing to frame.
+
+        The box (board outline by the stack height) is projected onto the
+        camera's right and up axes and the distance chosen so that both
+        fit, with the same padding as Fit. In perspective the near face
+        sits closer than the target, so the box's half-depth is added.
+        """
+        from fypa.navlib_camera import NAVLIB_FIT_PADDING
+
+        bounds = self._frame_bounds()
+        if bounds is None:
+            return None
+        x_min, x_max, y_min, y_max = bounds
+        z_top = self._scene_z_top_scaled()
+        target = ((x_min + x_max) * 0.5, (y_min + y_max) * 0.5, z_top * 0.5)
+        yaw = math.radians(yaw_deg)
+        pitch = math.radians(pitch_deg)
+        right = (math.cos(yaw), math.sin(yaw), 0.0)
+        up = (-math.sin(pitch) * math.sin(yaw),
+              math.sin(pitch) * math.cos(yaw),
+              math.cos(pitch))
+        back = (math.cos(pitch) * math.sin(yaw),
+                -math.cos(pitch) * math.cos(yaw),
+                math.sin(pitch))
+        half = ((x_max - x_min) * 0.5, (y_max - y_min) * 0.5, z_top * 0.5)
+
+        def _half_extent(axis):
+            return sum(abs(a) * h for a, h in zip(axis, half))
+
+        half_w = max(_half_extent(right), 0.5)
+        half_h = max(_half_extent(up), 0.5)
+        half_d = _half_extent(back)
+        w_px = max(1, int(self.width() - self._legend_right_inset))
+        h_px = max(1, self.height())
+        tan_h = max(math.tan(math.radians(self._cam_fov_deg) * 0.5), 1e-9)
+        tan_w = tan_h * (w_px / h_px)
+        distance = max(half_w * NAVLIB_FIT_PADDING / tan_w,
+                       half_h * NAVLIB_FIT_PADDING / tan_h, 1.0)
+        if self._cam_projection != "orthographic":
+            distance += half_d
+        return target, distance
+
+    def set_standard_view(self, name: str, *, animate: bool = True) -> None:
+        """Turn the 3D camera to a named view (see :attr:`STANDARD_VIEWS`)
+        and frame the board. Animated by default, so the user sees which
+        way the board turned. Does nothing in 2D."""
+        if name not in self.STANDARD_VIEWS:
+            raise ValueError(f"unknown standard view: {name!r}")
+        yaw, pitch = self.STANDARD_VIEWS[name]
+        self.set_view_angles(yaw, pitch, animate=animate)
+
+    def set_view_angles(self, yaw_deg: float, pitch_deg: float, *,
+                        animate: bool = True) -> None:
+        """Turn the 3D camera to look from (yaw, pitch) and frame the
+        board, as a standard view does but from any direction (the view
+        cube's edges and corners). Pitch is clamped to +/-90. Does
+        nothing in 2D."""
+        if self._view_mode != "3d":
+            return
+        yaw = float(yaw_deg)
+        pitch = max(-90.0, min(90.0, float(pitch_deg)))
+        pose = self._standard_view_pose(yaw, pitch)
+        if pose is None:
+            self._cam_yaw_deg, self._cam_pitch_deg = yaw, pitch
+            self.viewChanged.emit()
+            self.update()
+            return
+        target, distance = pose
+        if animate:
+            self._animate_3d_view_to(yaw_deg=yaw, pitch_deg=pitch,
+                                     target=target, distance=distance,
+                                     duration_ms=self._STANDARD_VIEW_ANIM_MS)
+            return
+        if self._view_anim_timer is not None:
+            self._view_anim_timer.stop()
+        self._view_anim = None
+        self._cam_yaw_deg, self._cam_pitch_deg = yaw, pitch
+        self._cam_target = target
+        self._cam_distance = distance
+        self.viewChanged.emit()
+        self.update()
+
+    _STANDARD_VIEW_ANIM_MS: int = 350
+
+    def view_angles(self) -> tuple[float, float]:
+        """The 3D camera's (yaw, pitch) in degrees, as set_view_angles
+        takes them."""
+        return self._cam_yaw_deg, self._cam_pitch_deg
 
     def _current_mvp(self) -> QMatrix4x4:
         """Compute the MVP matrix for the current view mode. In 2D this
@@ -2720,13 +3153,21 @@ class GLMeshViewer(OffscreenGLWidget):
             h_px = max(1, self.height())
             aspect = w_px / h_px
             near, far = self._clip_planes_3d()
-            mvp.perspective(self._cam_fov_deg, aspect, near, far)
+            if self._cam_projection == "orthographic":
+                # Same visible height at the target as the perspective.
+                half_h = self._cam_distance * math.tan(
+                    math.radians(self._cam_fov_deg) * 0.5)
+                half_w = half_h * aspect
+                mvp.ortho(-half_w, half_w, -half_h, half_h, near, far)
+            else:
+                mvp.perspective(self._cam_fov_deg, aspect, near, far)
             cam_x, cam_y, cam_z = self._camera_position()
             tx, ty, tz = self._cam_target
+            ux, uy, uz = self._orbit_up_vector()
             mvp.lookAt(
                 QVector3D(cam_x, cam_y, cam_z),
                 QVector3D(tx, ty, tz),
-                QVector3D(0.0, 0.0, 1.0),
+                QVector3D(ux, uy, uz),
             )
             # Per-vertex z exaggeration goes into the model matrix.
             mvp.scale(1.0, 1.0, self._vertical_exaggeration)
@@ -2775,6 +3216,16 @@ class GLMeshViewer(OffscreenGLWidget):
         self._legend_right_inset = inset
         self.update()
 
+    def set_overlay_text_right(self, on: bool) -> None:
+        """FYTA: draw the :meth:`set_overlay_top_left` chip in the bottom-right
+        corner, leaving the top right to the legend (both kept clear of the
+        right inset)."""
+        on = bool(on)
+        if on == self._overlay_text_right:
+            return
+        self._overlay_text_right = on
+        self.update()
+
     def set_markers(self, groups: list[MarkerGroup]) -> None:
         self._markers = list(groups)
         self.update()
@@ -2807,6 +3258,34 @@ class GLMeshViewer(OffscreenGLWidget):
     def show_board_origin(self) -> bool:
         return self._show_board_origin
 
+    def set_show_scale_bar(self, on: bool) -> None:
+        """FYTA: show or hide the scale bar (drawn in 2D only)."""
+        on = bool(on)
+        if on == self._show_scale_bar:
+            return
+        self._show_scale_bar = on
+        self.update()
+
+    def show_scale_bar(self) -> bool:
+        return self._show_scale_bar
+
+    def set_scale_bar_imperial(self, on: bool) -> None:
+        """FYTA: label the scale bar in mil / in rather than µm / mm / m."""
+        on = bool(on)
+        if on == self._scale_bar_imperial:
+            return
+        self._scale_bar_imperial = on
+        self.update()
+
+    def set_bottom_left_inset(self, px: float) -> None:
+        """FYTA: the host's widget in the bottom-left corner reaches *px*
+        from the left edge (0: none); the scale bar keeps clear of it."""
+        inset = max(0.0, float(px))
+        if inset == self._bottom_left_inset:
+            return
+        self._bottom_left_inset = inset
+        self.update()
+
     def set_editor_mode(self, on: bool) -> None:
         """Toggle the editor-mode look - bluish background + faint world-mm
         grid. Pure display state; does not touch any mesh data."""
@@ -2819,8 +3298,69 @@ class GLMeshViewer(OffscreenGLWidget):
         # Leaving editor mode cancels any in-progress free-marker drag.
         if not on:
             self._editor_drag_active = False
+            self._editor_handle_drag = False
         self._apply_editor_cursor("default")
         self.update()
+
+    # FYTA: the snap grid's lines over the board are at least this far
+    # apart on screen (a coarser multiple of the pitch is drawn instead).
+    _SNAP_LINE_MIN_PX: float = 12.0
+
+    def set_snap_grid(self, pitch_mm: float | None) -> None:
+        """FYTA: draw the editor's snap grid, on world (0 mm, 0 mm), over
+        the board in thin white lines every *pitch_mm* (or a multiple of it
+        when zoomed out, :meth:`snap_line_step`); None draws none. 2D editor
+        mode only. The editor-mode background grid is not changed."""
+        pitch = float(pitch_mm) if pitch_mm and pitch_mm > 0 else None
+        if pitch == self._snap_pitch_mm:
+            return
+        self._snap_pitch_mm = pitch
+        self.update()
+
+    def snap_line_step(self) -> float | None:
+        """FYTA: the spacing (mm) the snap grid's lines over the board are
+        drawn at now: the pitch, or the smallest of 5, 10, 50, 100 ... times
+        it that keeps them apart. None when they are not drawn."""
+        pitch = self._snap_pitch_mm
+        if pitch is None or not self._editor_mode or self._view_mode != "2d":
+            return None
+        mpp = max(float(self._mm_per_pixel), 1e-9)
+        return grid_multiple(pitch, self._SNAP_LINE_MIN_PX * mpp)
+
+    def set_marquee_snap(self, snap) -> None:
+        """FYTA: a callable ``(world_x, world_y) -> (world_x, world_y)``
+        the editor-mode rubber band's corners are drawn through (the host
+        snaps them to its grid), or None to draw the band as dragged. The
+        release still reports the corners as dragged: the host snaps them."""
+        self._marquee_snap = snap
+        if self._marquee_px is not None:
+            self.update()
+
+    def marquee_dragging(self) -> bool:
+        """FYTA: a rubber band is being dragged."""
+        return self._marquee_px is not None
+
+    def set_cursor_readout(self, text: str | None,
+                           at: tuple[float, float] | None = None) -> None:
+        """FYTA: show *text* in a small chip beside the cursor (None: no
+        chip), with a crosshair at the world point *at* (the snapped point)
+        when given. Hidden while the cursor is outside the view."""
+        new = (text, at) if text else None
+        if new == self._cursor_readout:
+            return
+        self._cursor_readout = new
+        self.update()
+
+    def cursor_readout(self) -> str | None:
+        """FYTA: the text of the chip beside the cursor (None: none)."""
+        return self._cursor_readout[0] if self._cursor_readout else None
+
+    def leaveEvent(self, ev) -> None:  # noqa: N802 (Qt override)
+        if self._cursor_inside:
+            self._cursor_inside = False
+            if self._cursor_readout is not None:
+                self.update()
+        super().leaveEvent(ev)
 
     def set_punch_mode(self, on: bool) -> None:
         """What-If via punching (viewer mode): like editor mode for the
@@ -2872,6 +3412,22 @@ class GLMeshViewer(OffscreenGLWidget):
         free marker sits under the point. Pass ``None`` to disable
         editor-mode marker dragging."""
         self._editor_drag_hit_test = hit_test
+
+    def set_editor_handle_hit_test(self, hit_test) -> None:
+        """FYTA: register the 3D editor handles' hit test, a callable
+        ``(x_px, y_px) -> bool`` (widget pixels). In 3D editor mode a left
+        press it claims becomes a handle drag (the editorHandleDrag*
+        signals, in pixels) instead of a click."""
+        self._editor_handle_hit_test = hit_test
+
+    def _on_editor_handle(self, pos) -> bool:
+        if not (self._editor_mode and self._view_mode == "3d"
+                and self._editor_handle_hit_test is not None):
+            return False
+        try:
+            return bool(self._editor_handle_hit_test(float(pos.x()), float(pos.y())))
+        except Exception:
+            return False
 
     def _apply_editor_cursor(self, state: str) -> None:
         """Set the viewport cursor. Used for both editor-mode marker
@@ -3285,6 +3841,8 @@ class GLMeshViewer(OffscreenGLWidget):
         self._program = prog
         self._u_mvp_loc = prog.uniformLocation("u_mvp")
         self._u_levels_loc = prog.uniformLocation("u_levels")
+        self._u_isotherms_loc = prog.uniformLocation("u_isotherms")
+        self._u_iso_width_loc = prog.uniformLocation("u_iso_width")
         self._u_cmap_loc = prog.uniformLocation("u_cmap")
         self._u_relief_loc = prog.uniformLocation("u_relief")
         self._u_z_pivot_loc = prog.uniformLocation("u_z_pivot")
@@ -3465,6 +4023,7 @@ class GLMeshViewer(OffscreenGLWidget):
         self._copper_u_color_loc = copper_prog.uniformLocation("u_color")
         self._copper_vao = QOpenGLVertexArrayObject()
         self._copper_vao.create()
+        self._lit.init_gl()        # FYTA
 
         # Supersampling (SSAA) downsample shader - a textured fullscreen
         # triangle that resolves the oversized offscreen buffer into the
@@ -3553,6 +4112,7 @@ class GLMeshViewer(OffscreenGLWidget):
         if self._pending_ovl_positions is None:
             self._n_ovl_vertices = 0
             self._n_ovl_under_vertices = 0
+            self._n_ovl_veil_vertices = 0
         # Copper buffers died with the old context. Forget the uploaded ones
         # so the host (which asks has_copper_geometry before each refresh)
         # hands them over again; ones still pending upload just need a VBO.
@@ -3562,6 +4122,7 @@ class GLMeshViewer(OffscreenGLWidget):
             buf["vbo"] = None
             if buf.get("pending") is None:
                 del self._copper_bufs[key]
+        self._lit.context_lost()   # FYTA
 
     def update(self, *args) -> None:  # noqa: D401 (Qt override)
         """Ask for a redraw, marking the frame as needing a real render
@@ -4095,12 +4656,17 @@ class GLMeshViewer(OffscreenGLWidget):
 
         mvp = self._current_mvp()
         inv, ok = mvp.inverted()
-        persp = self._view_mode == "3d"
-        if persp:
+        in_3d = self._view_mode == "3d"
+        ortho_3d = in_3d and self._cam_projection == "orthographic"
+        persp = in_3d and not ortho_3d
+        if in_3d:
             near, far = self._clip_planes_3d()
             # Eye-space allowance: the marker rides its copper's top face.
             tol = (0.02 * float(self._vertical_exaggeration)
                    + 0.001 * float(self._cam_distance))
+            if ortho_3d:
+                # Orthographic depth is linear: the same allowance in NDC.
+                tol = 2.0 * tol / max(far - near, 1e-9)
         else:
             near, far = -1e6, 1e6
             # NDC allowance in 2D: ~1.25 steps of the 24-bit depth buffer
@@ -4118,7 +4684,9 @@ class GLMeshViewer(OffscreenGLWidget):
                        float(dev_h))
         GL.glUniform1f(self._mk_u_px_loc, float(dpr))
         GL.glUniform1i(self._mk_u_occlude_loc, 1 if occlude else 0)
-        GL.glUniform1i(self._mk_u_persp_loc, 1 if (persp and ok) else 0)
+        # 1 = perspective 3D, 2 = orthographic 3D, 0 = 2D (see marker_depth).
+        GL.glUniform1i(self._mk_u_persp_loc,
+                       1 if (persp and ok) else 2 if (ortho_3d and ok) else 0)
         GL.glUniform1f(self._mk_u_near_loc, float(near))
         GL.glUniform1f(self._mk_u_far_loc, float(far))
         GL.glUniform1f(self._mk_u_tol_loc, float(tol))
@@ -4171,10 +4739,21 @@ class GLMeshViewer(OffscreenGLWidget):
         else:
             GL.glDisable(GL.GL_DEPTH_TEST)
         GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
+        if self.draw_backdrop is not None and not self._opaque_depth_only:
+            GL.glDisable(GL.GL_DEPTH_TEST)
+            self.draw_backdrop()
+            if not in_2d:
+                GL.glEnable(GL.GL_DEPTH_TEST)
         self._flush_pending_uploads()
+        # FYTA: the lit pass (the realistic board) first: in 3D its solid
+        # writes depth for everything after; in 2D it is the background.
+        if self._lit.draws:
+            self._lit.draw(self, self._current_mvp(), self._copper_bufs, in_2d=in_2d)
+            if not in_2d:
+                GL.glEnable(GL.GL_DEPTH_TEST)
         # Editor grid straight onto the cleared background, so every
         # copper / feature pass below paints over it.
-        if (in_2d and self._editor_mode
+        if (in_2d and self._editor_mode and self.draw_backdrop is None
                 and self._line_program is not None):
             self._draw_editor_grid()
         # Stubs first - flat-grey copper polygons drawn underneath the
@@ -4228,9 +4807,8 @@ class GLMeshViewer(OffscreenGLWidget):
             if in_2d:
                 GL.glDisable(GL.GL_DEPTH_TEST)
                 GL.glDepthFunc(GL.GL_LESS)
-            if (self._show_mesh_edges
-                    and self._line_program is not None):
-                self._draw_mesh_wireframe()
+        # FYTA draws the wireframe after the after-mesh copper below (its
+        # Copper view draws the copper over the meshed board).
         over_first = self._n_sbar_under_vertices
         over_count = self._n_sbar_vertices - over_first
         if (over_count > 0
@@ -4239,29 +4817,39 @@ class GLMeshViewer(OffscreenGLWidget):
         # Overlay solid fills before the line batch so wire-mesh overlay
         # outlines (and the pad / layer outlines) sit crisply on top.
         ovl_over_first = self._n_ovl_under_vertices
-        ovl_over_count = self._n_ovl_vertices - ovl_over_first
+        ovl_veil = self._n_ovl_veil_vertices            # FYTA: drawn last
+        ovl_over_count = self._n_ovl_vertices - ovl_over_first - ovl_veil
         # After-mesh per-layer copper (transparent layers in 2D; every layer
-        # in 3D). In 2D it is depth-tested against the opaque copper and
-        # heatmap already drawn but writes no depth: a see-through layer is
-        # hidden where a layer above it (the selected one included) is
-        # opaque, and hides nothing itself. The overlay batch is not
-        # depth-tested, so this comes before it for the board features and
-        # markers to paint over it. In 3D depth sorts the opaque geometry
-        # and the copper blends, so it comes after - otherwise a see-through
-        # layer would depth-reject the features behind it.
+        # in 3D). In 2D nothing here is depth-tested, so it must come before
+        # the overlay batch for the board features and markers to paint over
+        # it. In 3D depth sorts the opaque geometry and the copper blends, so
+        # it comes after - otherwise a see-through layer would depth-reject
+        # the features behind it.
         if self._copper_draws and in_2d:
-            GL.glEnable(GL.GL_DEPTH_TEST)
-            GL.glDepthFunc(GL.GL_LEQUAL)
-            GL.glDepthMask(GL.GL_FALSE)
             self._draw_copper(under=False)
-            GL.glDepthMask(GL.GL_TRUE)
-            GL.glDisable(GL.GL_DEPTH_TEST)
-            GL.glDepthFunc(GL.GL_LESS)
+        wire = (self._show_mesh_edges and self._line_program is not None
+                and self._mesh_has_visible() and self._program is not None)
+        if wire and in_2d:
+            self._draw_mesh_wireframe()
         if (ovl_over_count > 0
                 and self._line_program is not None):
             self._draw_overlay_fills(ovl_over_first, ovl_over_count)
         if self._copper_draws and not in_2d:
             self._draw_copper(under=False)
+        if wire and not in_2d:
+            # On the surface it traces: equal depth passes.
+            GL.glDepthFunc(GL.GL_LEQUAL)
+            self._draw_mesh_wireframe()
+            GL.glDepthFunc(GL.GL_LESS)
+        # FYTA: the veil, over everything that fills, writing no depth (and
+        # not at all in the depth-only pass the markers' occlusion uses).
+        if (ovl_veil > 0 and self._line_program is not None
+                and not getattr(self, "_opaque_depth_only", False)):
+            GL.glDepthMask(GL.GL_FALSE)
+            try:
+                self._draw_overlay_fills(self._n_ovl_vertices - ovl_veil, ovl_veil)
+            finally:
+                GL.glDepthMask(GL.GL_TRUE)
         if (self._n_line_vertices > 0
                 and self._line_program is not None):
             # In 2D, test AND write depth so the outlines sort correctly
@@ -4295,6 +4883,12 @@ class GLMeshViewer(OffscreenGLWidget):
         if (self._n_bdrl_vertices > 0
                 and self._line_program is not None):
             self._draw_board_outline()
+        # FYTA: the snap grid's lines over everything, so they show on the
+        # copper a part is drawn over (2D editor mode, while placing).
+        if in_2d and self._overlay_program is not None:
+            step = self.snap_line_step()
+            if step:
+                self._draw_snap_lines(step)
 
     # ------------------------------------------------------------------
     # GL upload / draw helpers
@@ -4490,6 +5084,7 @@ class GLMeshViewer(OffscreenGLWidget):
             buf["vbo"].allocate(pending.tobytes(), pending.nbytes)
             buf["vbo"].release()
             buf["pending"] = None
+        self._lit.flush()          # FYTA
 
     def _draw_mesh(self, *, cover: bool = False) -> None:
         """Draw the heatmap mesh. ``cover`` draws only its see-through
@@ -4514,6 +5109,10 @@ class GLMeshViewer(OffscreenGLWidget):
         if self._u_z_scale_loc >= 0:
             GL.glUniform1f(self._u_z_scale_loc,
                            float(self._relief_layer_scale()))
+        GL.glUniform4f(self._u_isotherms_loc, *self._isotherms)
+        if self._isotherms[3]:
+            scale = self._SS_FACTOR if self._ss_ms_fbo is not None and not cover else 1
+            GL.glUniform1f(self._u_iso_width_loc, 0.95 * scale * self.devicePixelRatio())
         # Colormap on texture unit 0.
         GL.glActiveTexture(GL.GL_TEXTURE0)
         self._cmap_tex.bind()
@@ -4605,7 +5204,10 @@ class GLMeshViewer(OffscreenGLWidget):
             return
         prog = self._line_program
         prog.bind()
-        prog.setUniformValue(self._line_u_mvp_loc, self._current_mvp())
+        mvp = self._current_mvp()
+        if self._mesh_edges_lift:
+            mvp.translate(0.0, 0.0, self._mesh_edges_lift)
+        prog.setUniformValue(self._line_u_mvp_loc, mvp)
         self._vao.bind()
         self._pos_vbo.bind()
         GL.glEnableVertexAttribArray(0)
@@ -4673,7 +5275,7 @@ class GLMeshViewer(OffscreenGLWidget):
         self._line_pos_vbo.release()
         self._line_col_vbo.bind()
         GL.glEnableVertexAttribArray(1)
-        GL.glVertexAttribPointer(1, 3, GL.GL_FLOAT, GL.GL_FALSE, 0, None)
+        GL.glVertexAttribPointer(1, 4, GL.GL_FLOAT, GL.GL_FALSE, 0, None)
         self._line_col_vbo.release()
         use_relief = (self._n_line_relief == self._n_line_vertices
                       and self._n_line_relief > 0)
@@ -4686,7 +5288,19 @@ class GLMeshViewer(OffscreenGLWidget):
             GL.glDisableVertexAttribArray(2)
             GL.glVertexAttrib2f(2, 0.0, 0.0)
 
+        # Blend by the per-vertex alpha (FYTA: faded Board Features rows).
+        blend_was_on = bool(GL.glIsEnabled(GL.GL_BLEND))
+        saved = [int(GL.glGetIntegerv(q)) for q in (
+            GL.GL_BLEND_SRC_RGB, GL.GL_BLEND_DST_RGB,
+            GL.GL_BLEND_SRC_ALPHA, GL.GL_BLEND_DST_ALPHA)]
+        if not blend_was_on:
+            GL.glEnable(GL.GL_BLEND)
+        GL.glBlendFuncSeparate(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA,
+                               GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
         GL.glDrawArrays(GL.GL_LINES, 0, self._n_line_vertices)
+        GL.glBlendFuncSeparate(*saved)
+        if not blend_was_on:
+            GL.glDisable(GL.GL_BLEND)
 
         GL.glDisableVertexAttribArray(0)
         GL.glDisableVertexAttribArray(1)
@@ -4814,6 +5428,7 @@ class GLMeshViewer(OffscreenGLWidget):
         if not cover:
             GL.glEnable(GL.GL_BLEND)
             GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+        in_2d = self._view_mode != "3d"
         for d in draws:
             if cover or opaque_only:
                 passes = [p for p in d.passes
@@ -4832,6 +5447,14 @@ class GLMeshViewer(OffscreenGLWidget):
             # Raw glUniform*: PySide6's scalar setUniformValue overload
             # resolves to the int path (see _draw_lines).
             GL.glUniform1f(self._copper_u_z_loc, float(d.z))
+            # In 2D the after-mesh pass is not depth-tested; a ``depth``
+            # layer writes its z there anyway (GL_ALWAYS needs the test on).
+            write_z = (in_2d and d.depth and not d.under
+                       and not cover and not opaque_only)
+            if write_z:
+                GL.glEnable(GL.GL_DEPTH_TEST)
+                GL.glDepthFunc(GL.GL_ALWAYS)
+                GL.glDepthMask(GL.GL_TRUE)
             for rgba, firsts, counts in passes:
                 a = float(rgba[3])
                 k = a if cover else 1.0      # cover: premultiplied
@@ -4845,6 +5468,9 @@ class GLMeshViewer(OffscreenGLWidget):
                 elif len(firsts):
                     GL.glMultiDrawArrays(GL.GL_TRIANGLES, firsts, counts,
                                          len(firsts))
+            if write_z:
+                GL.glDisable(GL.GL_DEPTH_TEST)
+                GL.glDepthFunc(GL.GL_LESS)
         if not cover:
             GL.glDisable(GL.GL_BLEND)
         GL.glDisableVertexAttribArray(0)
@@ -4971,6 +5597,8 @@ class GLMeshViewer(OffscreenGLWidget):
         self._draw_pending_links(painter)
         self._draw_series_links(painter)
         self._draw_overlay_labels(painter, on_top=False)
+        if self.draw_callouts is not None:
+            self.draw_callouts(painter)
         if self._marker_program is not None:
             # Native GL between the painter passes keeps the stacking the
             # QPainter glyphs had (above the labels / links drawn so far,
@@ -4998,6 +5626,8 @@ class GLMeshViewer(OffscreenGLWidget):
         self._draw_board_origin(painter)
         self._draw_relief_axis(painter)
         self._draw_measurement_line(painter)
+        self._draw_scale_bar(painter)
+        self._draw_cursor_readout(painter)
         self._draw_overlay_chip(
             painter, self._overlay_top_left_html, anchor_right=False
         )
@@ -5014,6 +5644,29 @@ class GLMeshViewer(OffscreenGLWidget):
             )
         painter.end()
 
+    def editor_grid_step(self) -> float:
+        """Background pitch in mm, at the camera target in a 3D view."""
+        mpp = self._mm_per_pixel
+        if self._view_mode == "3d":
+            half_angle = math.radians(self._cam_fov_deg) * 0.5
+            mpp = 2.0 * self._cam_distance * math.tan(half_angle) / max(self.height(), 1)
+        # Match the white snap lines when placing or dragging a part.
+        if self._snap_pitch_mm is not None:
+            return grid_multiple(self._snap_pitch_mm, self._SNAP_LINE_MIN_PX * mpp)
+        # For the air region use a 1, 2, 5 multiple of the snap pitch.
+        # With snapping off, keep a coarser metric reference grid.
+        snap = self.editor_snap_mm
+        if snap is not None and snap > 0:
+            minimum = max(1.0, self._SNAP_LINE_MIN_PX * mpp / snap)
+        else:
+            snap = 1.0
+            minimum = 70.0 * max(float(mpp), 1e-9)
+        base = 10.0 ** math.floor(math.log10(minimum))
+        for multiple in (1.0, 2.0, 5.0):
+            if base * multiple >= minimum:
+                return snap * base * multiple
+        return snap * base * 10.0
+
     def _draw_editor_grid(self) -> None:
         """Faint world-mm grid for editor mode, drawn in GL right after the
         clear so the copper and every other pass paints over it (it is a
@@ -5028,13 +5681,7 @@ class GLMeshViewer(OffscreenGLWidget):
         line shader is opaque, so the faint colours are pre-blended with
         the editor background they are drawn onto."""
         mpp = max(float(self._mm_per_pixel), 1e-9)
-        raw_mm = 70.0 * mpp
-        base = 10.0 ** math.floor(math.log10(raw_mm))
-        step_mm = base
-        for mult in (1.0, 2.0, 5.0, 10.0):
-            step_mm = base * mult
-            if step_mm / mpp >= 70.0:
-                break
+        step_mm = self.editor_grid_step()
         x_min, x_max, y_min, y_max = self.view_range()
         major_every = 5
         bg = np.asarray(self._bg_editor, dtype=np.float32)
@@ -5074,12 +5721,60 @@ class GLMeshViewer(OffscreenGLWidget):
             pos[len(xs):, :, 1] = np.stack([y0, y0, y1, y0, y1, y1], axis=1)
             col[len(xs):] = np.where(
                 (ys % major_every == 0)[:, None, None], thick_c, thin_c)
-        pos = np.ascontiguousarray(pos.reshape(-1, 3))
-        col = np.ascontiguousarray(col.reshape(-1, 3))
+        self._draw_grid_quads(pos.reshape(-1, 3), col.reshape(-1, 3))
 
-        prog = self._line_program
-        prog.bind()
-        prog.setUniformValue(self._line_u_mvp_loc, self._current_mvp())
+    # FYTA: the snap grid's lines over the board, white and near solid so
+    # they read on any copper colour; every 5th line fully solid.
+    _SNAP_LINE_RGBA = (1.0, 1.0, 1.0, 0.55)
+    _SNAP_LINE_MAJOR_RGBA = (1.0, 1.0, 1.0, 0.9)
+
+    def _draw_snap_lines(self, step_mm: float) -> None:
+        """FYTA: the snap grid every *step_mm* across the view as thin
+        white lines (1 px) drawn over the board, so they show on the copper
+        the part is drawn over. 2D only."""
+        mpp = max(float(self._mm_per_pixel), 1e-9)
+        x_min, x_max, y_min, y_max = self.view_range()
+        xs = np.arange(math.ceil(x_min / step_mm), math.floor(x_max / step_mm) + 1)
+        ys = np.arange(math.ceil(y_min / step_mm), math.floor(y_max / step_mm) + 1)
+        n = len(xs) + len(ys)
+        if n == 0:
+            return
+        hw = 0.5 * mpp     # half a screen pixel, in mm
+        pos = np.zeros((n, 6, 3), dtype=np.float32)
+        col = np.empty((n, 6, 4), dtype=np.float32)
+        minor = np.asarray(self._SNAP_LINE_RGBA, dtype=np.float32)
+        major = np.asarray(self._SNAP_LINE_MAJOR_RGBA, dtype=np.float32)
+        if len(xs):
+            x = xs * step_mm
+            pos[:len(xs), :, 0] = np.stack([x - hw, x + hw, x + hw, x - hw, x + hw, x - hw],
+                                           axis=1)
+            pos[:len(xs), :, 1] = np.array([y_min, y_min, y_max, y_min, y_max, y_max])
+            col[:len(xs)] = np.where((xs % 5 == 0)[:, None, None], major, minor)
+        if len(ys):
+            y = ys * step_mm
+            pos[len(xs):, :, 0] = np.array([x_min, x_max, x_max, x_min, x_max, x_min])
+            pos[len(xs):, :, 1] = np.stack([y - hw, y - hw, y + hw, y - hw, y + hw, y + hw],
+                                           axis=1)
+            col[len(xs):] = np.where((ys % 5 == 0)[:, None, None], major, minor)
+        self._draw_grid_quads(pos.reshape(-1, 3), col.reshape(-1, 4))
+
+    def _draw_grid_quads(self, pos: np.ndarray, col: np.ndarray) -> None:
+        """Draw world-space triangles (*pos*, a colour per vertex) in the
+        grid's own buffers: RGB through the opaque line shader, RGBA
+        through the overlay shader, blended."""
+        pos = np.ascontiguousarray(pos, dtype=np.float32)
+        col = np.ascontiguousarray(col, dtype=np.float32)
+        rgba = col.shape[1] == 4
+        if rgba:
+            prog = self._overlay_program
+            prog.bind()
+            prog.setUniformValue(self._overlay_u_mvp_loc, self._current_mvp())
+            GL.glEnable(GL.GL_BLEND)
+            GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+        else:
+            prog = self._line_program
+            prog.bind()
+            prog.setUniformValue(self._line_u_mvp_loc, self._current_mvp())
         self._grid_vao.bind()
         self._grid_pos_vbo.bind()
         self._grid_pos_vbo.allocate(pos.tobytes(), pos.nbytes)
@@ -5089,12 +5784,14 @@ class GLMeshViewer(OffscreenGLWidget):
         self._grid_col_vbo.bind()
         self._grid_col_vbo.allocate(col.tobytes(), col.nbytes)
         GL.glEnableVertexAttribArray(1)
-        GL.glVertexAttribPointer(1, 3, GL.GL_FLOAT, GL.GL_FALSE, 0, None)
+        GL.glVertexAttribPointer(1, col.shape[1], GL.GL_FLOAT, GL.GL_FALSE, 0, None)
         self._grid_col_vbo.release()
         GL.glDrawArrays(GL.GL_TRIANGLES, 0, pos.shape[0])
         GL.glDisableVertexAttribArray(0)
         GL.glDisableVertexAttribArray(1)
         self._grid_vao.release()
+        if rgba:
+            GL.glDisable(GL.GL_BLEND)
         prog.release()
 
     def _draw_editor_selection(self, painter: QPainter) -> None:
@@ -5133,6 +5830,16 @@ class GLMeshViewer(OffscreenGLWidget):
         if self._marquee_px is None:
             return
         x0, y0, x1, y1 = self._marquee_px
+        if self._marquee_snap is not None and self._editor_mode:
+            # FYTA: the corners on the host's snap grid, as they will be
+            # placed.
+            try:
+                corners = [self._marquee_snap(*self.screen_to_world(px, py))
+                           for px, py in ((x0, y0), (x1, y1))]
+                (x0, y0), (x1, y1) = (self.world_to_screen(wx, wy)
+                                      for wx, wy in corners)
+            except Exception:  # noqa: BLE001 - draw the band as dragged
+                logging.getLogger(__name__).debug("Marquee snap failed", exc_info=True)
         rect = QRectF(QPointF(min(x0, x1), min(y0, y1)),
                       QPointF(max(x0, x1), max(y0, y1)))
         painter.save()
@@ -5328,6 +6035,132 @@ class GLMeshViewer(OffscreenGLWidget):
                              QPointF(x_px, y_px + arm))
         painter.restore()
 
+    # Scale bar chip (FYTA): the same box as the title and legend chips, the
+    # length above a bracket.
+    _SCALE_BAR_MARGIN: float = 8.0
+    _SCALE_BAR_PAD_X: float = 8.0
+    _SCALE_BAR_PAD_TOP: float = 3.0
+    _SCALE_BAR_GAP: float = 3.0
+    _SCALE_BAR_TICK: float = 6.0
+    _SCALE_BAR_PAD_BOTTOM: float = 6.0
+
+    def scale_bar_layout(self) -> tuple[QRectF, float, str] | None:
+        """FYTA: ``(chip rect in widget px, bar length in px, label)`` for
+        the scale bar, or None when it isn't drawn: hidden, in 3D, or
+        with nothing loaded.
+
+        The chip is centred along the bottom of the view (left of a right
+        inset), moved sideways to stay clear of the host's bottom-left
+        widget and the bottom-right title chip; with no room between them
+        it sits above the title chip, right-aligned with it."""
+        if (not self._show_scale_bar or self._view_mode != "2d"
+                or self._data_bounds is None):
+            return None
+        from fypa.viewer.scale_bar import pick_length
+        picked = pick_length(float(self._mm_per_pixel), self._scale_bar_imperial)
+        if picked is None:
+            return None
+        length_mm, label = picked
+        bar_px = length_mm / float(self._mm_per_pixel)
+        fm = QFontMetricsF(QFont("Segoe UI", 9))
+        text_w = fm.horizontalAdvance(label)
+        chip_w = max(bar_px, text_w) + 2 * self._SCALE_BAR_PAD_X
+        chip_h = (self._SCALE_BAR_PAD_TOP + fm.height() + self._SCALE_BAR_GAP
+                  + self._SCALE_BAR_TICK + self._SCALE_BAR_PAD_BOTTOM)
+        m = self._SCALE_BAR_MARGIN
+        view_w = self.width() - self._legend_right_inset
+        left = m + (self._bottom_left_inset if self._bottom_left_inset > 0 else 0.0)
+        right = view_w - m
+        title = self.bottom_right_chip_rect()
+        if title is not None:
+            right = min(right, title.left() - m)
+        bottom = self.height() - m
+        if right - left >= chip_w:
+            x = min(max((view_w - chip_w) / 2.0, left), right - chip_w)
+            y = bottom - chip_h
+        else:
+            x = (title.right() if title is not None else view_w - m) - chip_w
+            y = (title.top() - m if title is not None else bottom) - chip_h
+        return QRectF(x, y, chip_w, chip_h), bar_px, label
+
+    def _draw_scale_bar(self, painter: QPainter) -> None:
+        """FYTA: draw the scale bar chip (see :meth:`scale_bar_layout`)."""
+        layout = self.scale_bar_layout()
+        if layout is None:
+            return
+        rect, bar_px, label = layout
+        font = QFont("Segoe UI", 9)
+        fm = QFontMetricsF(font)
+        painter.save()
+        painter.setPen(QColor("#666"))
+        painter.setBrush(QBrush(QColor(34, 34, 34, 240)))
+        painter.drawRect(rect)
+        painter.setFont(font)
+        painter.setPen(QColor("#e6e6e6"))
+        text_top = rect.top() + self._SCALE_BAR_PAD_TOP
+        painter.drawText(QRectF(rect.left(), text_top, rect.width(), fm.height()),
+                         int(Qt.AlignHCenter | Qt.AlignVCenter), label)
+        # The bracket: a tick at each end joined along the bottom, its
+        # ends exactly *bar_px* apart.
+        pen = QPen(QColor("#ffffff"))
+        pen.setWidthF(1.0)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+        painter.setRenderHint(QPainter.Antialiasing, False)
+        x0 = rect.center().x() - bar_px / 2.0
+        x1 = x0 + bar_px
+        y0 = text_top + fm.height() + self._SCALE_BAR_GAP
+        y1 = y0 + self._SCALE_BAR_TICK
+        painter.drawPolyline(QPolygonF([QPointF(x0, y0), QPointF(x0, y1),
+                                        QPointF(x1, y1), QPointF(x1, y0)]))
+        painter.restore()
+
+    def _draw_cursor_readout(self, painter: QPainter) -> None:
+        """FYTA: the chip beside the cursor (see :meth:`set_cursor_readout`):
+        a small crosshair on the snapped point, white over a dark halo, and
+        the text in the scale bar's box below right of it, kept in view."""
+        if self._cursor_readout is None or not self._cursor_inside:
+            return
+        text, at = self._cursor_readout
+        if at is not None:
+            x_px, y_px = self.world_to_screen(at[0], at[1])
+        else:
+            x_px, y_px = self._last_hover_pixel
+        if x_px < -1e8 or y_px < -1e8:
+            return
+        painter.save()
+        if at is not None:
+            arm = 6.0
+            for colour, width in (("#000000", 3.0), ("#ffffff", 1.2)):
+                pen = QPen(QColor(colour))
+                pen.setWidthF(width)
+                pen.setCosmetic(True)
+                painter.setPen(pen)
+                painter.drawLine(QPointF(x_px - arm, y_px), QPointF(x_px + arm, y_px))
+                painter.drawLine(QPointF(x_px, y_px - arm), QPointF(x_px, y_px + arm))
+        font = QFont("Segoe UI", 9)
+        fm = QFontMetricsF(font)
+        lines = text.split("\n")
+        w = max(fm.horizontalAdvance(s) for s in lines) + 12.0
+        h = fm.height() * len(lines) + 6.0
+        x = x_px + 14.0
+        y = y_px + 14.0
+        if x + w > self.width() - self._legend_right_inset - 4.0:
+            x = x_px - 14.0 - w
+        if y + h > self.height() - 4.0:
+            y = y_px - 14.0 - h
+        rect = QRectF(x, y, w, h)
+        painter.setPen(QColor("#666"))
+        painter.setBrush(QBrush(QColor(34, 34, 34, 230)))
+        painter.drawRect(rect)
+        painter.setFont(font)
+        painter.setPen(QColor("#e6e6e6"))
+        for i, s in enumerate(lines):
+            painter.drawText(QRectF(x + 6.0, y + 3.0 + i * fm.height(), w - 12.0, fm.height()),
+                             int(Qt.AlignLeft | Qt.AlignVCenter), s)
+        painter.restore()
+
     def _draw_relief_axis(self, painter: QPainter) -> None:
         """Draw the relief axis (see :meth:`set_relief_axis`): a vertical
         ruler from the bottom to the top of the relief, with a tick and a
@@ -5481,9 +6314,15 @@ class GLMeshViewer(OffscreenGLWidget):
             _zs = np.fromiter((float(l.get("z", 0.0) or 0.0)
                                for l in pass_labels), np.float64, n_pass)
             _px_arr, _py_arr = self._project_points_screen(_xs, _ys, _zs)
+        # FYTA: a label with a "face" (+1 up, -1 down: printed on a face of
+        # the board) shows in 3D only while that face is toward the camera.
+        cam_z = self._camera_position()[2] if self._view_mode == "3d" else None
         for _i, lab in enumerate(pass_labels):
             text = lab.get("text") or ""
             if not text:
+                continue
+            face = lab.get("face")
+            if face and cam_z is not None and (cam_z - float(_zs[_i])) * face <= 0:
                 continue
             px, py = float(_px_arr[_i]), float(_py_arr[_i])
             if px < -1e8 or py < -1e8:
@@ -5510,10 +6349,21 @@ class GLMeshViewer(OffscreenGLWidget):
             else:
                 dx = 0.0
                 dy = 0.0
-            if rot != 0.0:
+            if lab.get("wire"):
+                path = QPainterPath()
+                path.addText(QPointF(dx, dy), font, text)
+                painter.save()
+                painter.translate(px, py)
+                painter.rotate(-rot)
+                painter.setBrush(Qt.NoBrush)
+                painter.drawPath(path)
+                painter.restore()
+            elif rot != 0.0 or lab.get("mirrored"):
                 painter.save()
                 painter.translate(px, py)
                 painter.rotate(-rot)  # screen y is down; Altium rotates CCW
+                if lab.get("mirrored"):
+                    painter.scale(-1., 1.)
                 painter.drawText(QPointF(dx, dy), text)
                 painter.restore()
             else:
@@ -5702,6 +6552,10 @@ class GLMeshViewer(OffscreenGLWidget):
             painter.drawPolygon(QPolygonF([
                 QPointF(px + dx * r, py + dy * r) for dx, dy in pts
             ]))
+        elif symbol == "flame":
+            painter.drawPolygon(QPolygonF([
+                QPointF(px + dx * r, py + dy * r) for dx, dy in _FLAME_PTS
+            ]))
         elif symbol == "target":
             # Bullseye - outer filled circle in the marker's brush
             # colour, with a small contrasting centre dot stamped on
@@ -5716,10 +6570,11 @@ class GLMeshViewer(OffscreenGLWidget):
         else:
             painter.drawEllipse(QPointF(px, py), r, r)
 
-    def _draw_overlay_chip(self, painter: QPainter, html: str,
-                           anchor_right: bool) -> None:
+    def _overlay_chip_layout(self, html: str, anchor_right: bool):
+        """The chip's laid-out document and its rect in widget px, or None
+        when there is no text."""
         if not html:
-            return
+            return None
         # Cache the parsed + laid-out QTextDocument keyed on the HTML. The chip
         # content is static while panning/zooming (only its position moves), so
         # this skips the setHtml + adjustSize reparse every frame; only
@@ -5737,7 +6592,7 @@ class GLMeshViewer(OffscreenGLWidget):
             # default near-black foreground.
             doc.setDefaultStyleSheet(
                 "body, p, table, td, span { color: #e6e6e6; }")
-            doc.setHtml(html)  # set after the style sheet so it applies
+            doc.setHtml(f'<span style="color:#e4edf9">{html}</span>')
             doc.adjustSize()
             if len(cache) > 8:
                 cache.clear()
@@ -5746,11 +6601,33 @@ class GLMeshViewer(OffscreenGLWidget):
         margin = 8
         chip_w = size.width() + 12
         chip_h = size.height() + 6
-        if anchor_right:
+        if anchor_right or self._overlay_text_right:
             x = self.width() - chip_w - margin - self._legend_right_inset
         else:
             x = margin
-        y = margin
+        if not anchor_right and self._overlay_text_right:
+            # FYTA: bottom-right corner, so the legend keeps the top right.
+            y = max(margin, self.height() - chip_h - margin)
+        else:
+            y = margin
+        return doc, QRectF(x, y, chip_w, chip_h)
+
+    def bottom_right_chip_rect(self) -> QRectF | None:
+        """Where the title chip sits when it is in the bottom-right corner
+        (set_overlay_text_right), or None when it isn't there or is empty.
+        Lets the host stack its own widgets above it."""
+        if not self._overlay_text_right:
+            return None
+        layout = self._overlay_chip_layout(self._overlay_top_left_html, False)
+        return None if layout is None else layout[1]
+
+    def _draw_overlay_chip(self, painter: QPainter, html: str,
+                           anchor_right: bool) -> None:
+        layout = self._overlay_chip_layout(html, anchor_right)
+        if layout is None:
+            return
+        doc, rect = layout
+        x, y, chip_w, chip_h = rect.x(), rect.y(), rect.width(), rect.height()
         # Background + border in one drawRect. Setting BOTH pen and
         # brush explicitly here is critical - _draw_markers leaves the
         # painter's brush set to whatever the last marker group used
@@ -5810,10 +6687,19 @@ class GLMeshViewer(OffscreenGLWidget):
 
             glyph_rect = QRectF(x + self._LEGEND_PAD_X, row_y,
                                 self._LEGEND_SWATCH_W, row_h)
-            painter.setFont(glyph_font)
-            painter.setPen(QColor(r.color))
-            painter.drawText(glyph_rect,
-                             Qt.AlignVCenter | Qt.AlignHCenter, r.glyph)
+            if r.symbol:
+                painter.save()
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QBrush(QColor(r.color)))
+                c = glyph_rect.center()
+                self._draw_symbol(painter, c.x(), c.y(), r.symbol,
+                                  min(glyph_fm.height() * 0.8, row_h - 2.0))
+                painter.restore()
+            else:
+                painter.setFont(glyph_font)
+                painter.setPen(QColor(r.color))
+                painter.drawText(glyph_rect,
+                                 Qt.AlignVCenter | Qt.AlignHCenter, r.glyph)
 
             label_rect = QRectF(
                 x + self._LEGEND_PAD_X + self._LEGEND_SWATCH_W
@@ -5899,6 +6785,16 @@ class GLMeshViewer(OffscreenGLWidget):
                     self.editorDragStarted.emit(wx, wy)
                     ev.accept()
                     return
+            # FYTA: a 3D editor handle under the press is dragged.
+            if self._on_editor_handle(ev.position()):
+                self._editor_handle_drag = True
+                self._press_origin = None
+                self._is_panning = False
+                self._apply_editor_cursor("closed")
+                self.editorHandleDragStarted.emit(float(ev.position().x()),
+                                                  float(ev.position().y()))
+                ev.accept()
+                return
             self._press_origin = QPointF(ev.position())
             self._press_center = (self._view_center_x, self._view_center_y)
             self._is_panning = False
@@ -5946,12 +6842,16 @@ class GLMeshViewer(OffscreenGLWidget):
 
     def mouseMoveEvent(self, ev) -> None:
         pos = ev.position()
+        self._cursor_inside = True
         # Editor-mode free-marker drag - report the cursor world position
         # to the host and skip every pan / hover code path below.
         if self._editor_drag_active:
             wx, wy = self.screen_to_world(pos.x(), pos.y())
             self._last_hover_pixel = (float(pos.x()), float(pos.y()))
             self.editorDragMoved.emit(wx, wy)
+            return
+        if self._editor_handle_drag:                # FYTA: a 3D handle
+            self.editorHandleDragMoved.emit(float(pos.x()), float(pos.y()))
             return
         # Hover cursor (priority: ongoing gesture > legend chip hover >
         # editor free-marker hover > default). Skip entirely while a
@@ -5971,6 +6871,8 @@ class GLMeshViewer(OffscreenGLWidget):
                 except Exception:
                     over = False
                 self._apply_editor_cursor("open" if over else "default")
+            elif self._on_editor_handle(pos):        # FYTA: over a 3D handle
+                self._apply_editor_cursor("open")
             else:
                 self._apply_editor_cursor("default")
         # Left-button drag is no longer wired to pan. We only track its
@@ -5994,6 +6896,11 @@ class GLMeshViewer(OffscreenGLWidget):
                                     float(self._press_origin.y()),
                                     float(pos.x()), float(pos.y()))
                 self.update()
+                if self._editor_mode:
+                    wx0, wy0 = self.screen_to_world(self._marquee_px[0],
+                                                    self._marquee_px[1])
+                    wx1, wy1 = self.screen_to_world(pos.x(), pos.y())
+                    self.editorMarqueeMoved.emit(wx0, wy0, wx1, wy1)
 
         # --- Right-button drag ---
         # 2D: pan the orthographic view.
@@ -6026,7 +6933,9 @@ class GLMeshViewer(OffscreenGLWidget):
                                   + dy_px / self._ROTATE_PIXELS_PER_DEG)
                     # Clamp so we never flip past straight-up or straight-
                     # down (avoids gimbal-style camera roll surprises).
-                    self._cam_pitch_deg = max(-89.0, min(89.0, new_pitch))
+                    # Exactly +/-90 is fine: _orbit_up_vector keeps the
+                    # camera's up defined there.
+                    self._cam_pitch_deg = max(-90.0, min(90.0, new_pitch))
                 else:
                     # Pan: shift the camera target in the view plane.
                     # mm per screen pixel at the target depth ≈
@@ -6097,6 +7006,13 @@ class GLMeshViewer(OffscreenGLWidget):
                                               ev.position().y())
                 self._apply_editor_cursor("open")
                 self.editorDragReleased.emit(wx, wy)
+                ev.accept()
+                return
+            if self._editor_handle_drag:            # FYTA: a 3D handle
+                self._editor_handle_drag = False
+                self._apply_editor_cursor("open")
+                self.editorHandleDragReleased.emit(float(ev.position().x()),
+                                                   float(ev.position().y()))
                 ev.accept()
                 return
             was_panning = self._is_panning

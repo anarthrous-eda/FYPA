@@ -161,7 +161,7 @@ class _UiBuildMixin:
         side = QVBoxLayout()
         side.setSpacing(6)
 
-        side.addWidget(QLabel("<b>Physical layers</b>"))
+        from fypa.viewer.sections import section
         # Altium-style layer list. Each row has a clickable eye icon (open
         # = visible, slashed grey = hidden), a colour swatch, and the layer
         # name. The first row is an "All Layers" toggle that mirrors
@@ -264,7 +264,7 @@ class _UiBuildMixin:
         self.layer_list.setFixedHeight(
             (len(self._physicals) + 1) * approx_row_h + 6
         )
-        side.addWidget(self.layer_list)
+        section(side, "Physical layers", "stack", self.layer_list, HelpBadge("Shift-click an eye to isolate a layer. Click a swatch to change its colour."))
 
         side.addSpacing(8)
         self.rail_help = HelpBadge(
@@ -272,7 +272,6 @@ class _UiBuildMixin:
             "Each rail groups together nets joined by bridges or series. "
             "Expand a rail to toggle individual subnet nets."
         )
-        side.addLayout(self._section_header("Rails", self.rail_help))
         # Altium-style rail list - mirrors the physical-layer control above
         # so users can show any combination of rails at once. The first row
         # is an "All Rails" toggle that mirrors the same UX as "All Layers".
@@ -306,19 +305,13 @@ class _UiBuildMixin:
         self._all_rails_eye.toggled_visible.connect(self._on_all_rails_toggled)
 
         self._populate_rail_list()
-        side.addWidget(self.rail_list)
+        section(side, "Rails", "rails", self.rail_list, self.rail_help)
 
         side.addSpacing(8)
-        self._mode_label = QLabel("<b>Mode</b>")
-        side.addWidget(self._mode_label)
-        self.mode_combo = QComboBox()
+        self.mode_combo = QComboBox(self)
+        self.mode_combo.hide()
         self.mode_combo.addItems([m[0] for m in _MODES])
-        side.addWidget(self.mode_combo)
-        # No rails → no PDN data, so the metric picker is meaningless.
-        # Hide it alongside the colour-scale controls (see below).
-        if not self._rails:
-            self._mode_label.setVisible(False)
-            self.mode_combo.setVisible(False)
+        self.mode_combo.addItems(["Copper", "Temperature"])
 
         side.addSpacing(8)
         self.overlay_help = HelpBadge(
@@ -329,7 +322,6 @@ class _UiBuildMixin:
             "pads, components and designators can be split into separate "
             "Top / Bottom rows with the split button."
         )
-        side.addLayout(self._section_header("Board Features", self.overlay_help))
         # Non-copper display layers - silkscreen, pads, vias, components and
         # designators. Same QListWidget-of-rows control as the Physical
         # layers / Rails lists above, but each row carries two eyes (visible
@@ -349,7 +341,8 @@ class _UiBuildMixin:
         self.overlay_list.setAlternatingRowColors(True)
         self._init_overlay_state()
         self._build_overlay_list()
-        side.addWidget(self.overlay_list)
+        from fypa.viewer.board_scene import build_scene_controls
+        build_scene_controls(self, side)
 
         side.addSpacing(8)
         # Colour-scale controller: colour scheme + linear/log pickers and
@@ -428,7 +421,7 @@ class _UiBuildMixin:
             "currents are both visible. Press A to toggle. Works in both "
             "2D and 3D - in 3D each arrow sits on its layer's copper top."
         )
-        side.addWidget(self.show_arrows_box)
+        self.show_arrows_box.hide()
 
         self.arrow_spacing_label = QLabel("Arrow density: 30")
         self.arrow_spacing_label.setStyleSheet(
@@ -523,7 +516,8 @@ class _UiBuildMixin:
             "base. Hover a pole to read the via."
         )
         _relief_lay.addWidget(self.relief_combo, 1)
-        side.addWidget(self.relief_row)
+        self.relief_row.setParent(self)
+        self.relief_row.hide()
         self.relief_height_label = QLabel("Relief height: 25%")
         self.relief_height_label.setStyleSheet(
             f"QLabel {{ color: {_T()['fg_muted']}; font-size: 8pt; }}"
@@ -830,6 +824,8 @@ class _UiBuildMixin:
                      self.colour_stubs_box, self.show_mesh_box):
             _box.toggled.connect(self._refresh_view_menu_labels)
         self._refresh_view_menu_labels()
+        from fypa.viewer.canvas import CanvasControls
+        self._canvas = CanvasControls(self, plot_layout)
         # Pan, wheel zoom, and resize handlers are wired to the GL viewer
         # via signals connected when the viewer was created.
 

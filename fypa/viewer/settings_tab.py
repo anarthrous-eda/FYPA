@@ -22,6 +22,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fypa.viewer import prefs
+from fypa.viewer.page_list import PagedTab
+from fypa.viewer.theme import current_colour_scheme
 from fypa.viewer.display import _DISPLAY_PERCENTILE_HIGH, _VIA_CURRENT_WARN_A
 from fypa.solve_quality import QUALITY_NOTES
 from fypa.viewer.numeric import _numeric_validator, _parse_numeric_text
@@ -65,6 +68,21 @@ from fypa.viewer.theme import (
     save_theme_mode,
 )
 from fypa.viewer.widgets import _esc
+
+
+class _SettingsStatus(QLabel):
+    """Only reserve space below the settings pages while a message is present."""
+
+    def __init__(self):
+        super().__init__()
+        self.hide()
+
+    def setText(self, text: str) -> None:
+        super().setText(text)
+        self.setVisible(bool(text))
+
+    def clear(self) -> None:
+        self.setText("")
 
 
 class _SettingsTabMixin:
@@ -317,8 +335,27 @@ class _SettingsTabMixin:
         t = _T()
         inner = QWidget()
         outer = QVBoxLayout(inner)
-        outer.setContentsMargins(16, 16, 16, 16)
-        outer.setSpacing(12)
+        # PagedTab already supplies the platform's layout margin on every side.
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        tab = self._settings_pages = PagedTab()
+        outer.addWidget(tab, 1)
+        pages = {}
+        names = [("appearance", "Appearance"), ("display", "Display"),
+                 ("general", "General"), ("run", "Run and copper sensitivity"),
+                 ("performance", "Performance and GPU"), ("part", "Capacitor part number"),
+                 ("experimental", "Experimental"), ("share", "Share settings")]
+        if launcher:
+            names.insert(0, ("quality", "Solve quality"))
+        for key, title in names:
+            pages[key] = tab.add_page(key, title)
+
+        def add(key, box):
+            # The page heading and scrolling body provide the title and inset.
+            box.setTitle("")
+            box.setStyleSheet("QGroupBox { border: none; margin: 0; padding: 0; }")
+            box.layout().setContentsMargins(0, 0, 0, 0)
+            pages[key].addWidget(box)
 
         intro = QLabel(
             "Choose the solve quality for this session's imports. You can "
@@ -334,15 +371,15 @@ class _SettingsTabMixin:
         if not launcher:
             intro.linkActivated.connect(self._show_solve_quality)
         intro.setStyleSheet(f"QLabel {{ color: {t['fg_label']}; }}")
-        outer.addWidget(intro)
+        pages["quality" if launcher else "run"].addWidget(intro)
 
         # ----- Share settings (export / import a settings file) -----
         if launcher:
-            outer.addWidget(self._build_quality_box())
-        outer.addWidget(self._build_settings_file_box())
+            add("quality", self._build_quality_box())
+        add("share", self._build_settings_file_box())
 
         # ----- Appearance group -----
-        outer.addWidget(self._build_appearance_settings_box())
+        add("appearance", self._build_appearance_settings_box())
 
         # ----- Display parameters group -----
         # Build a tiny ad-hoc object exposing the same attribute names as
@@ -374,7 +411,7 @@ class _SettingsTabMixin:
         self._settings_markers_on_top_check.toggled.connect(
             self._on_markers_on_top_toggled)
         display_box.layout().addRow(self._settings_markers_on_top_check)
-        outer.addWidget(display_box)
+        add("display", display_box)
 
         # ----- General options group -----
         # App-behaviour preferences, persisted immediately (not part of the
@@ -483,10 +520,10 @@ class _SettingsTabMixin:
         via_op_row.addStretch(1)
         gen_layout.addLayout(via_op_row)
 
-        outer.addWidget(gen_box)
+        add("general", gen_box)
 
         # ----- Capacitor part number group -----
-        outer.addWidget(self._build_part_number_keys_box())
+        add("part", self._build_part_number_keys_box())
 
         # ----- Performance group -----
         # Tunables previously reachable only via env vars. Persisted and applied
@@ -555,10 +592,10 @@ class _SettingsTabMixin:
         perf_form.addRow("Fusion backend", self._settings_fuse_combo)
         perf_form.addRow("Mesh worker processes", self._settings_mesh_workers_spin)
         perf_form.addRow("Iterative-solver timeout", self._settings_minres_spin)
-        outer.addWidget(perf_box)
+        add("performance", perf_box)
 
         # ----- Run and copper sensitivity group -----
-        outer.addWidget(self._build_run_sensitivity_box())
+        add("run", self._build_run_sensitivity_box())
 
         # ----- Experimental group -----
         # Settings here are persisted immediately (not part of the re-solve
@@ -582,14 +619,16 @@ class _SettingsTabMixin:
         self._settings_cuda = CudaSettings(self._settings_subprocess_check)
         perf_form.addRow(self._settings_cuda)
         exp_layout.addLayout(self._build_result_dir_row())
-        outer.addWidget(exp_box)
+        add("experimental", exp_box)
 
         # ----- Status line + reset -----
-        self._prefs_status_label = QLabel("")
+        self._prefs_status_label = _SettingsStatus()
         self._prefs_status_label.setWordWrap(True)
         self._prefs_status_label.setStyleSheet(
             f"QLabel {{ color: {t['accent']}; padding: 4px 0; }}"
         )
+        margins = tab.layout().contentsMargins()
+        self._prefs_status_label.setContentsMargins(margins.left(), 0, margins.right(), 0)
         outer.addWidget(self._prefs_status_label)
         if launcher:
             # No Properties tab in the launcher: status messages land here.
@@ -603,9 +642,29 @@ class _SettingsTabMixin:
         reset_btn.clicked.connect(self._on_display_settings_reset)
         button_row.addWidget(reset_btn)
         button_row.addStretch(1)
-        outer.addLayout(button_row)
-        outer.addStretch(1)
-        return self._settings_page(inner)
+        pages["display"].addLayout(button_row)
+        for layout in pages.values():
+            layout.addStretch(1)
+        def summary(*_):
+            tab.set_status({
+                "appearance": current_theme_mode().title() + " · " + current_colour_scheme().title(),
+                "performance": self._settings_fuse_combo.currentData() or "Auto",
+                "general": "Auto solve" if self._settings_auto_solve_check.isChecked() else "Manual",
+                "part": str(len(load_part_number_keys() or [])) + " keys" if load_part_number_keys() else "Default keys",
+                "display": "Markers on top" if self._settings_markers_on_top_check.isChecked() else "Depth tested",
+                "run": "On" if self._settings_sens_enabled_check.isChecked() else "Off",
+                "experimental": "Subprocess" if self._settings_subprocess_check.isChecked() else "In process",
+                "share":"Import or export",
+            })
+        for check in (self._settings_sens_enabled_check, self._settings_auto_solve_check,
+                      self._settings_markers_on_top_check,self._settings_subprocess_check):
+            check.toggled.connect(summary)
+        self._settings_fuse_combo.currentIndexChanged.connect(summary)
+        summary()
+        tab.show_page(getattr(self, "_settings_page_key", names[0][0]))
+        tab.pages.currentRowChanged.connect(
+            lambda i: setattr(self, "_settings_page_key", names[i][0]) if i >= 0 else None)
+        return inner
 
     # --- Run and copper sensitivity -----------------------------------------------
 
@@ -985,12 +1044,21 @@ class _SettingsTabMixin:
         # Theme last: its refresh rebuilds the tabs, from the values above.
         theme = load_saved_theme_mode()
         combo = getattr(self, "_theme_combo", None)
-        if combo is None or theme == current_theme_mode():
+        scheme = prefs.load_colour_scheme()
+        if hasattr(self, "_scheme_combo"):
+            with QSignalBlocker(self._scheme_combo):
+                self._scheme_combo.setCurrentIndex(self._scheme_combo.findData(scheme))
+            self._toolbar_labels.setChecked(prefs.view_option("captions"))
+            for key, box in self._appearance_choices.items():
+                box.setCurrentIndex(max(0, box.findData(prefs.view_option(key, ""))))
+        if combo is None or (theme == current_theme_mode() and scheme == current_colour_scheme()):
             return False
         idx = combo.findData(theme)
         if idx < 0:
             return False
-        combo.setCurrentIndex(idx)        # -> _on_theme_combo_changed
+        with QSignalBlocker(combo):
+            combo.setCurrentIndex(idx)
+        self._on_theme_combo_changed(idx)
         return True
 
     # --- Capacitor part-number parameter names --------------------------------
@@ -1726,28 +1794,16 @@ class _SettingsTabMixin:
             combo.setCurrentIndex(target)
             combo.blockSignals(False)
 
-    def _build_appearance_settings_box(self) -> QWidget:
+    def _build_appearance_settings_box(self) -> QGroupBox:
         """Theme picker (Dark / Light). The choice is persisted via
         :func:`save_theme_mode` and applied to the running QApplication
         immediately - the viewer window is rebuilt so the inline-styled
         widgets (layer list, tables, side panel) pick up the new colours.
         """
         t = _T()
-        box = QGroupBox("Appearance")
-        box.setStyleSheet(
-            f"QGroupBox {{ border: 1px solid {t['border']}; border-radius: 4px;"
-            f"            margin-top: 14px; padding: 12px;"
-            f"            background-color: {t['bg']}; }}"
-            f"QGroupBox::title {{ subcontrol-origin: margin; left: 12px;"
-            f"                   padding: 0 6px; color: {t['fg_strong']};"
-            f"                   font-weight: 600; }}"
-        )
-
+        box = QGroupBox()
         form = QFormLayout(box)
-        form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        form.setFormAlignment(Qt.AlignLeft | Qt.AlignTop)
-        form.setHorizontalSpacing(12)
-        form.setVerticalSpacing(8)
+        form.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
 
         self._theme_combo = QComboBox()
         self._theme_combo.addItem("Dark", "dark")
@@ -1762,12 +1818,34 @@ class _SettingsTabMixin:
             "matches the rest of the tooling; Light is friendlier in "
             "bright rooms. The choice is remembered for the next launch."
         )
-        self._fit_combo_width(self._theme_combo)
         self._theme_combo.currentIndexChanged.connect(self._on_theme_combo_changed)
 
-        label_widget = QLabel("Colour theme")
+        label_widget = QLabel("Theme")
         label_widget.setStyleSheet(f"QLabel {{ color: {t['fg']}; }}")
         form.addRow(label_widget, self._theme_combo)
+        self._scheme_combo = QComboBox()
+        for scheme in ("original", "blue"):
+            self._scheme_combo.addItem(scheme.title(), scheme)
+        self._scheme_combo.setCurrentIndex(self._scheme_combo.findData(current_colour_scheme()))
+        self._scheme_combo.currentIndexChanged.connect(self._on_theme_combo_changed)
+        form.addRow("Colour scheme", self._scheme_combo)
+        self._toolbar_labels = QCheckBox("Show toolbar captions")
+        self._toolbar_labels.setChecked(prefs.view_option("captions"))
+        self._toolbar_labels.toggled.connect(lambda on: self._view_pref("captions", on))
+        form.addRow("Canvas", self._toolbar_labels)
+        from fypa.viewer.realistic import MASK_COLOURS, FINISHES, SILK_COLOURS
+        self._appearance_choices = {}
+        for key, title, choices in (("mask", "Solder mask", MASK_COLOURS),
+                                    ("finish", "Surface finish", FINISHES),
+                                    ("silk", "Silkscreen", SILK_COLOURS)):
+            picker = QComboBox()
+            for value, label, _colour in choices:
+                picker.addItem(label, value)
+            picker.setCurrentIndex(max(0, picker.findData(prefs.view_option(key, ""))))
+            picker.currentIndexChanged.connect(
+                lambda i, name=key, widget=picker: self._view_pref(name, widget.itemData(i)))
+            form.addRow(title, picker)
+            self._appearance_choices[key] = picker
 
         # High-quality zoom (supersampling / SSAA). When on, the heatmap
         # canvas renders oversized and downsamples, so thin copper and
@@ -1792,15 +1870,8 @@ class _SettingsTabMixin:
         ssaa_label.setStyleSheet(f"QLabel {{ color: {t['fg']}; }}")
         form.addRow(ssaa_label, self._ssaa_check)
 
-        # Status / hint line. Starts with the static usage hint and is
-        # overwritten by :meth:`_on_theme_combo_changed` to confirm a
-        # toggle took effect and prompt the user to restart.
         self._theme_status_label = QLabel(
-            f"<span style='color:{t['fg_hint']};'>"
-            "Dark by default. Switching here saves the choice and updates "
-            "the menubar and dialogs immediately; restart FYPA for the "
-            "side panel and tables to repaint."
-            "</span>"
+            "The theme and colour scheme apply immediately. Board colours are independent."
         )
         self._theme_status_label.setWordWrap(True)
         form.addRow(QLabel(""), self._theme_status_label)
@@ -1812,6 +1883,13 @@ class _SettingsTabMixin:
         save_supersampling_enabled(bool(checked))
         if self._gl_viewer is not None:
             self._gl_viewer.set_supersampling(bool(checked))
+
+    def _view_pref(self, key, value):
+        prefs.save_view_option(key, value)
+        for window in QApplication.topLevelWidgets():
+            if getattr(window, "_canvas", None) is not None:
+                window._canvas.sync()
+                window._gl_viewer.update()
 
     def _on_theme_combo_changed(self, _idx: int) -> None:
         """Handle the user picking a different theme from the combobox.
@@ -1829,8 +1907,10 @@ class _SettingsTabMixin:
         mode = self._theme_combo.currentData()
         if not isinstance(mode, str) or mode not in _THEME_PRESETS:
             return
-        if mode == current_theme_mode():
+        scheme = self._scheme_combo.currentData()
+        if mode == current_theme_mode() and scheme == current_colour_scheme():
             return
+        prefs.save_colour_scheme(scheme)
         save_theme_mode(mode)
         app = QApplication.instance()
         if app is not None:
@@ -1843,7 +1923,16 @@ class _SettingsTabMixin:
                 f"Theme set to <b>{_esc(mode.capitalize())}</b>. "
                 "Refreshing widgets…</span>"
             )
-        QTimer.singleShot(0, self._refresh_inline_theme)
+        for window in QApplication.topLevelWidgets():
+            refresh = getattr(window, "_refresh_inline_theme", None)
+            # A second viewer can still be under construction while the event
+            # loop is running. Its board and tab indices must already exist.
+            if callable(refresh) and getattr(window,"_settings_pages",None) is not None:
+                QTimer.singleShot(0, window, refresh)
+        for widget in QApplication.allWidgets():
+            sheet = getattr(widget, "_theme_sheet", None)
+            if sheet is not None:
+                widget.setStyleSheet(sheet(_T()))
 
     @staticmethod
     def _fmt_settings_value(v) -> str:

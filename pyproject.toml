@@ -35,6 +35,7 @@ dependencies = [
     "PyOpenGL_accelerate==3.1.10",
     # --- FEM solver + mesher (pdnsolver/) ---
     "numpy==2.2.3",
+    "cascadio==0.1.1",
     "scipy==1.17.1",
     "shapely==2.1.2",
     "triangle==20250106",

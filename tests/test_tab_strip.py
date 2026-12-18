@@ -188,7 +188,11 @@ def test_capacitors_unchecked_until_its_rows_are_built(qapp):
     assert _caps_title(v) == "Capacitors"
     assert v._tab_strip.tab_button(v._caps_tab_index).toolTip() == ""
     assert not _caps_pending(v)
-    assert v._tab_strip.tab_button(v._caps_tab_index).icon().isNull()
+    # Completing the check restores the Capacitors icon.
+    from fypa.viewer.viewer_icons import tab_icon
+    icon = v._tab_strip.tab_button(v._caps_tab_index).icon()
+    assert not icon.isNull()
+    assert icon.pixmap(14,14).toImage() == tab_icon("Capacitors").pixmap(14,14).toImage()
 
 
 def test_reloading_the_design_brings_the_pending_icon_back(qapp):

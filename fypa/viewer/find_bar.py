@@ -298,7 +298,7 @@ class FindBar(_ClickAbsorbingPanel):
             return
         self.adjustSize()
         width = gl.width() - int(getattr(gl, "_legend_right_inset", 0))
-        top = _TOP
+        top = 54 if getattr(self.viewer, "_canvas", None) else _TOP
         banner = getattr(self.viewer, "_whatif_banner", None)
         if banner is not None and banner.isVisible():
             top = banner.y() + banner.height() + 6

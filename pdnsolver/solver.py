@@ -1056,6 +1056,7 @@ class SolverInfo:
     thermal_iterations: int = 0
     thermal_converged: bool = True
     max_temperature_rise_c: float = 0.0
+    thermal_ambient_c: float | None = None
     # Why the copper-sensitivity (adjoint) solves were skipped, or "" when
     # they ran or there were no loads. Defaulted for older pickles.
     sensitivity_skipped: str = ""
@@ -5603,6 +5604,7 @@ def solve(prob: problem.Problem,
         residual_norm=residual_norm,
         method=solver_method,
         thermal_iterations=thermal_iterations,
+        thermal_ambient_c=float(thermal.ambient_c) if thermal_iterations else None,
         thermal_spreading=bool(thermal_iterations and getattr(thermal, "board", None) is not None),
         thermal_converged=thermal_converged,
         thermal_clamped=clamped_any,

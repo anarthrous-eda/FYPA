@@ -669,6 +669,8 @@ def _gerber_import_inputs_from_recent(entry: dict):
         outline_file=_opt("outline"),
         silk_top_file=_opt("silk_top"),
         silk_bot_file=_opt("silk_bot"),
+        mask_top_file=_opt("mask_top"),
+        mask_bot_file=_opt("mask_bot"),
         ignored_files=[],
         stackup=[
             GerberStackupLayer(

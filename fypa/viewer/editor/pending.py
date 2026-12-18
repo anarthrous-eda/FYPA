@@ -424,6 +424,11 @@ class _PendingRailsMixin:
             # What-If punch tool armed: the click adds / removes a via.
             self._whatif_punch_click(_world_x, _world_y)
             return
+        canvas = getattr(self,"_canvas",None)
+        if canvas and not canvas.results.isHidden() and not self.view_3d_box.isChecked():
+            marker = self._pick_hovered_marker(_world_x,_world_y)
+            if marker:
+                canvas.results.select_marker(marker)
         hit = self._primitive_at_point(_world_x, _world_y)
         if hit is not None:
             self._select_copper_primitive(hit)

@@ -906,7 +906,8 @@ class _WhatIfMixin:
         if banner is None or gl is None or not banner.isVisible():
             return
         banner.adjustSize()
-        banner.move(max(8, (gl.width() - banner.width()) // 2), 8)
+        banner.move(max(54, (gl.width() - banner.width()) // 2),
+                    54 if getattr(self, "_canvas", None) else 8)
         banner.raise_()
 
     # --- helpers -------------------------------------------------------------

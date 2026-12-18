@@ -96,6 +96,8 @@ LAYER_ID_DRILL: int = -11
 LAYER_ID_IGNORE: int = -12
 LAYER_ID_SILK_TOP: int = 33
 LAYER_ID_SILK_BOT: int = 34
+LAYER_ID_MASK_TOP: int = 37
+LAYER_ID_MASK_BOT: int = 38
 
 LAYER_ID_TOP: int = 1
 LAYER_ID_BOTTOM: int = 32
@@ -159,6 +161,8 @@ _CLASSIFIER_RULES: list[tuple[re.Pattern[str], int, int | None]] = [
     (_re(r"\.gd\d+$"), LAYER_ID_IGNORE, None),
     (_re(r"\.gg\d+$"), LAYER_ID_IGNORE, None),
     # Silk
+    (_re(r"\.gts$|[._-]F[._-]?Mask"), LAYER_ID_MASK_TOP, None),
+    (_re(r"\.gbs$|[._-]B[._-]?Mask"), LAYER_ID_MASK_BOT, None),
     (_re(r"\.gto$"), LAYER_ID_SILK_TOP, None),
     (_re(r"\.gbo$"), LAYER_ID_SILK_BOT, None),
     (_re(r"[._-]F[._-]?SilkS"), LAYER_ID_SILK_TOP, None),

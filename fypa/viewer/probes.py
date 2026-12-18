@@ -152,7 +152,7 @@ class _ProbeMixin:
         bar = getattr(self, "_scale_overlay", None)
         if bar is None:
             return
-        show = bool(self._rails) and self._has_solve_results()
+        show = bool(self._rails) and self._has_solve_results() and not getattr(self, "_plain_copper", False)
         bar.setVisible(show)
         if show:
             self._position_scale_overlay()
@@ -406,6 +406,9 @@ class _ProbeMixin:
                 world_x, world_y = self._last_probe_3d_xy
         elif self._layer_probes:
             hit = self._probe_at_point(world_x, world_y)
+        canvas = getattr(self, "_canvas", None)
+        if canvas:
+            canvas.pin.follow(hit[0] if hit and self.mode_combo.currentText() != "Via Current" else None)
         if hit is None:
             # Fall back to stub (no-current copper) probe, then to the
             # all-copper overlay so non-rail physical copper still
@@ -1806,6 +1809,12 @@ class _ProbeMixin:
         """
         t = _T()
 
+        from fypa.viewer.sections import SectionButton
+        for button in self.findChildren(SectionButton):
+            button.restyle()
+        if getattr(self, "_canvas", None):
+            self._canvas.sync()
+            self._gl_viewer.update()
         # --- Board tab: re-style side panel widgets in place ---
         def _restyle_eye_list(lw) -> None:
             lw.setStyleSheet(

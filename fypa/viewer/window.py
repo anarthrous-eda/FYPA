@@ -790,8 +790,6 @@ class PdnViewer(
         )
 
         has_rails = bool(self._rails)
-        self._mode_label.setVisible(has_rails)
-        self.mode_combo.setVisible(has_rails)
         # __init__ hides the colour-scale controls + bottom-left gradient
         # strip for a rail-less stub; a stub → solved transition must bring
         # them back so the user can read / adjust the heatmap scale.
@@ -892,7 +890,8 @@ class PdnViewer(
                 if project is not None:
                     self._project = project
                     self._project_path = project_path
-                    self._loaded_project = None
+                    self._canvas.restore()
+                    self._loaded_project = loaded_project
                     self._solved_since_save = False
                     self._display_dirty = False
                     self._init_overlay_state()

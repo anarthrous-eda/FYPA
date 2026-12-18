@@ -14,6 +14,7 @@ from matplotlib.tri import Triangulation
 
 from fypa.viewer.diagnostics import _apply_mesh_failure_highlights
 from fypa.viewer.display import (
+    BOARD_MODES, temperature_values,
     _build_cmap_lut,
     _COPPER_ROI_MODE,
     _copper_roi_per_vertex,
@@ -45,7 +46,7 @@ class _RenderMixin:
         return layers, rails, mode
 
     def _mode_derive_fn(self, mode: str):
-        for label, unit, fn in (*_MODES, _VALUE_MAP_MODE_ENTRY):
+        for label, unit, fn in (*_MODES, *BOARD_MODES, _VALUE_MAP_MODE_ENTRY):
             if label == mode:
                 return label, unit, fn
         raise KeyError(mode)
@@ -751,7 +752,9 @@ class _RenderMixin:
         # over the EXACT same kept-mesh set and order - vs stays aligned to xs.
         geom = self._layer_geometry(layer_index)
         conductance = geom["_conductance"]
-        if derive_fn is _copper_roi_per_vertex:
+        if derive_fn is temperature_values:
+            vs_parts = temperature_values(self.solution, layer_index, geom)
+        elif derive_fn is _copper_roi_per_vertex:
             vs_parts = self._roi_vertex_values(layer_index, geom)
         else:
             sigma = solve_copper_conductivity(
@@ -1334,7 +1337,12 @@ class _RenderMixin:
             return
         self._render_in_progress = True
         try:
+            canvas = getattr(self, "_canvas", None)
+            if canvas:
+                canvas.prepare()
             self._render_impl()
+            if canvas:
+                canvas.sync()
         finally:
             self._render_in_progress = False
         if self._render_rerender_pending:
@@ -1429,6 +1437,24 @@ class _RenderMixin:
         is_stub = bool(
             getattr(self.solution, "solver_info", {}).get("stub", False)
         )
+        if mode == "Copper":
+            self._hide_gl_mesh()
+            gl = self._gl_viewer
+            gl.set_relief_height(0.0)
+            gl.clear_outlines()
+            gl.clear_stub_triangles()
+            gl.clear_series_bars()
+            gl.clear_arrows()
+            gl.set_overlay_top_right("")
+            if self.view_3d_box.isChecked():
+                self._push_via_cylinders(phys_list, rails, mode=None)
+            else:
+                gl.clear_cylinders()
+            self._update_markers_and_legend(phys_list, rails)
+            self._refresh_board_outline()
+            self._ensure_mesh_failure_highlights()
+            self.summary_label.clear()
+            return
         if not phys_list or not rails:
             # No layer showing but rails still selected: keep the mesh on
             # the GPU so switching a layer back on is free.
@@ -1765,6 +1791,8 @@ class _RenderMixin:
             else:
                 firsts.append(first)
                 counts.append(count)
+        if getattr(self, "_canvas", None):
+            self._canvas.set_field(vis_blocks, vs_arr, unit)
         self._gl_viewer.set_mesh_draw_ranges(firsts, counts)
         self._gl_viewer.set_mesh_extent(
             self._data_bounds, max(b["z"] for b in vis_blocks))

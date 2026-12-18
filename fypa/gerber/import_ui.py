@@ -47,6 +47,8 @@ from fypa.gerber.extract import (
     LAYER_ID_OUTLINE,
     LAYER_ID_SILK_BOT,
     LAYER_ID_SILK_TOP,
+    LAYER_ID_MASK_BOT,
+    LAYER_ID_MASK_TOP,
     LAYER_ID_TOP,
     MAX_INNER_LAYERS,
     GerberStackupLayer,
@@ -65,6 +67,8 @@ _LAYER_ROLE_LABELS: list[tuple[int, str]] = (
     + [
         (LAYER_ID_SILK_TOP, "Top Silk"),
         (LAYER_ID_SILK_BOT, "Bottom Silk"),
+        (LAYER_ID_MASK_TOP, "Top Mask"),
+        (LAYER_ID_MASK_BOT, "Bottom Mask"),
         (LAYER_ID_OUTLINE, "Outline"),
         (LAYER_ID_DRILL, "Drill (Excellon or Gerber X2)"),
     ]
@@ -114,6 +118,8 @@ class GerberImportResult:
     silk_bot_file: Path | None
     ignored_files: list[Path]
     stackup: list[GerberStackupLayer]
+    mask_top_file: Path | None = None
+    mask_bot_file: Path | None = None
 
 
 # --- Layer-mapping rules ------------------------------------------------------
@@ -130,6 +136,8 @@ class MappingCheck:
     outline: Path | None = None
     silk_top: Path | None = None
     silk_bot: Path | None = None
+    mask_top: Path | None = None
+    mask_bot: Path | None = None
     ignored: list[Path] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
@@ -158,6 +166,8 @@ def validate_mapping(assignments: list[tuple[Path, int]]) -> MappingCheck:
     outline: list[Path] = []
     silk_top: list[Path] = []
     silk_bot: list[Path] = []
+    mask_top: list[Path] = []
+    mask_bot: list[Path] = []
     for path, lid in assignments:
         if lid == LAYER_ID_IGNORE:
             chk.ignored.append(path)
@@ -169,6 +179,10 @@ def validate_mapping(assignments: list[tuple[Path, int]]) -> MappingCheck:
             silk_top.append(path)
         elif lid == LAYER_ID_SILK_BOT:
             silk_bot.append(path)
+        elif lid == LAYER_ID_MASK_TOP:
+            mask_top.append(path)
+        elif lid == LAYER_ID_MASK_BOT:
+            mask_bot.append(path)
         else:
             copper_by_layer.setdefault(lid, []).append(path)
 
@@ -205,6 +219,8 @@ def validate_mapping(assignments: list[tuple[Path, int]]) -> MappingCheck:
     chk.outline = _first_only(outline, "Outline")
     chk.silk_top = _first_only(silk_top, "Top Silk")
     chk.silk_bot = _first_only(silk_bot, "Bottom Silk")
+    chk.mask_top = _first_only(mask_top, "Top Mask")
+    chk.mask_bot = _first_only(mask_bot, "Bottom Mask")
     if not chk.drills and copper_by_layer:
         chk.notes.append(
             "No drill file: FYPA can't model vias, so copper on different "
@@ -659,6 +675,8 @@ def build_import_result(check: MappingCheck,
         outline_file=check.outline,
         silk_top_file=check.silk_top,
         silk_bot_file=check.silk_bot,
+        mask_top_file=check.mask_top,
+        mask_bot_file=check.mask_bot,
         ignored_files=list(check.ignored),
         stackup=list(stackup),
     )

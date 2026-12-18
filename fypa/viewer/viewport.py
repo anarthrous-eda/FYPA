@@ -676,7 +676,7 @@ class _ViewportMixin:
     def _relief_mode(self) -> int:
         """Selected relief mode while in 3D (``_RELIEF_*``); Off in 2D."""
         combo = getattr(self, "relief_combo", None)
-        if combo is None or not self.view_3d_box.isChecked():
+        if combo is None or not self.view_3d_box.isChecked() or getattr(self, "_plain_copper", False):
             return self._RELIEF_OFF
         return combo.currentIndex()
 
@@ -692,7 +692,7 @@ class _ViewportMixin:
         if getattr(self, "relief_combo", None) is None:
             return
         in_3d = self.view_3d_box.isChecked()
-        self.relief_row.setVisible(in_3d)
+        self.relief_row.hide()
         mode = self._relief_mode()
         show_height = mode != self._RELIEF_OFF
         self.relief_height_label.setVisible(show_height)
@@ -895,6 +895,7 @@ class _ViewportMixin:
             ("Ctrl+Alt+3", self._hotkey_3d_mode_preserving),
             ("0", self._hotkey_reset_3d_view),
             ("Z", self._hotkey_toggle_relief),
+            ("R", lambda: self._canvas.toggle_realistic()),
             ("O", self._hotkey_toggle_outlines),
             ("T", self._hotkey_toggle_cursor_tooltip),
             ("A", self._hotkey_toggle_arrows),
@@ -1078,8 +1079,11 @@ class _ViewportMixin:
         count = self.mode_combo.count()
         if count == 0:
             return
-        idx = (self.mode_combo.currentIndex() + step) % count
-        self.mode_combo.setCurrentIndex(idx)
+        for offset in range(1, count + 1):
+            idx = (self.mode_combo.currentIndex() + step * offset) % count
+            if self.mode_combo.model().item(idx).isEnabled():
+                self.mode_combo.setCurrentIndex(idx)
+                break
 
     def _hotkey_cycle_colormap(self) -> None:
         self._cycle_colormap(+1)

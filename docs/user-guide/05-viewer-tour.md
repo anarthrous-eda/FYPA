@@ -37,15 +37,15 @@ you work:
 The **Board** tab, where you spend most of your time, is itself split
 into three areas:
 
-- **Control panel (left)** - the Board tab's controls, top to bottom:
-  the **Physical layers** list, the **Rails** list, the **Mode**
-  dropdown, the **Board Features** toggles, and the **Colour scale**
-  (scheme picker and Min / Max boxes). On a board with more than one
-  via type, the **Vias** row unfolds into Through / Blind / Buried /
-  Micro sub-rows, each with its own eyes and colour.
-- **Viewport (centre / right)** - the OpenGL canvas. Shows the current
-  layer's copper, shaded by the current display mode. Pan with the
-  mouse, zoom with the wheel.
+- **Control panel (left)** lets you collapse Physical layers, Rails and
+  Board Features without changing visibility. Click a layer swatch to
+  change the plain copper colour. Widen the panel to see layer readings.
+  The Solder mask row shows openings and can be split by face. The Vias
+  row unfolds into Through, Blind, Buried and Micro where present.
+- **Viewport (centre / right)** has a Mode selector beside Edit. Use
+  the floating buttons for 2D or 3D, Fit and the controls available in
+  this mode. More holds the buttons when space is tight. Turn captions
+  on under Settings → Appearance. Pan with the mouse and zoom with the wheel.
 - **Status bar (bottom)** - hover-probe readouts (the x / y / value /
   net / layer under the cursor) and short hints.
 
@@ -206,8 +206,7 @@ left-hand side panel (5.9). From top to bottom:
 - **Rail picker** - every rail FYPA inferred from your `PDN_P_NET` /
   `PDN_N_NET` pairs. Click to switch which rail's voltage / current is
   shown.
-- **Mode dropdown** - *Voltage*, *Voltage Drop*, *Current Density* or
-  *Power Density* (see 5.4).
+- **Mode on the canvas** selects the field described in section 5.5.
 - **Colour-scheme picker** - the matplotlib colormap used to shade the
   mesh (default `viridis`).
 - **Min / Max boxes** - type a value to clamp the colour scale, or
@@ -215,10 +214,18 @@ left-hand side panel (5.9). From top to bottom:
 - **Per-layer transparency buttons** - fade individual layers to see
   underlying copper.
 
-> Use the **R** hotkey to toggle "rail-only" mode - hides everything
-> except the selected rail's copper. Useful on a busy board where
-> you want to see one rail without the visual noise of all the
-> others.
+In Copper mode press **R** for a manufactured view of the outer layers.
+Select the bottom layer to see its face in 2D. In 3D use the orientation cube
+to turn the board over, and switch between perspective and orthographic
+projection. Realistic uses the board thickness. Returning to Layers restores
+the spacing slider. The 3D models panel controls individual bodies or a whole
+side. Missing STEP files fall back to component outlines, with approximate
+height when the footprint has no height data. The board remains usable while
+geometry loads. With incomplete artwork, check the message under Board Features.
+
+Choose **Original** or **Blue** under Settings → Appearance, independently of
+Dark or Light. The same page sets the mask, metal finish and silkscreen for
+Realistic. The menu bar stays green. These settings leave result colours alone.
 
 ## 5.3 The Sources & Sinks tab
 
@@ -546,6 +553,24 @@ to cycle back) changes what each mesh vertex's colour represents:
 | **Current Density**| A / mm²  | Magnitude of the current density `|J|` per mm² of copper cross-section at every node, so layers of different copper weight compare directly. Highlights bottlenecks. Via barrels show their current over the plated wall's cross-section; series resistors are drawn grey. |
 | **Power Density**  | W / mm²  | Resistive power dissipation per unit area. Highlights hot spots - where copper will warm up. |
 | **Via Current**    | A        | Current through each via; the copper is drawn grey as context. In 3D with **Relief (Z)** on, each via gets a pole as tall as its current (hover a pole to read it). |
+| **Copper** | — | View the board before a run or return to the layout while keeping the solution. |
+| **Temperature** | °C | The reference temperature of the electrothermal run plus the local copper temperature rise. |
+
+**Contours** draws ten evenly spaced values on the active filled layer in
+Voltage and Voltage Drop. **Isotherms** does the same for Temperature.
+The levels use the layer range even when you clip the colour scale. Flat
+fields have no contours. Temperature needs an electrothermal run that saved
+the per-triangle field. Rerun older results with electrothermal enabled in
+Properties. The viewer averages adjacent triangles at each mesh vertex, so
+an isolated peak can appear lower than the raw peak in reports. Check the
+strip below the board for convergence or temperature cap warnings.
+
+Hover a result to follow its value on the scale. Shift-drag across the scale
+to pin a reading and right-click to release it. In 2D, turn on Callouts to
+label visible sources and loads. Click a marker or expand Results to pick a
+pin, inspect its rail and measurements, locate it on the board or open Nodes.
+Switching fields and display options does not run the solver.
+
 
 > Current Density and Power Density tend to spike sharply at narrow
 > tracks and pad corners. The colour scale auto-clips the top end on
@@ -728,7 +753,7 @@ shows its markers when clicked.
 |--------------|-----------------------------------------------------------------------|
 | **M / Shift+M** | Cycle the display mode forward / backward.                         |
 | **H / Shift+H** | Cycle the colour scheme forward / backward.                        |
-| **R**        | Toggle rail-only mode (hide other rails' copper).                     |
+| **R**        | Switch between Layers and Realistic in Copper mode.                     |
 | **O**        | Toggle copper outlines.                                               |
 | **I**        | Toggle SOURCE / SINK / SERIES / via markers.                          |
 | **A**        | Toggle current-flow arrows on the heatmap.                            |

@@ -220,7 +220,7 @@ class _OverlayPanelMixin:
             # so only rows derivable from copper + drill data are shown: vias,
             # non-plated through holes and the board outline. Plated drill
             # hits become vias there (no pads), so there is no PTH row.
-            if gerber_only and key not in ("vias", "board_outline", "npth"):
+            if gerber_only and key not in ("vias", "board_outline", "npth", "soldermask", "silkscreen"):
                 continue
             if has_sides and self._overlay_state[key]["split"]:
                 self._add_overlay_row(key, "top", f"Top {label}",
@@ -275,7 +275,7 @@ class _OverlayPanelMixin:
         # meaningless when nothing ties the overlay to a rail. That covers
         # the mechanical board outline and the silkscreen "Overlay" layer
         # (graphics-only). Every other overlay keeps the rails-only eye.
-        has_rails_eye = key not in ("board_outline", "silkscreen", "npth")
+        has_rails_eye = key not in ("board_outline", "silkscreen", "npth", "soldermask")
         w = QWidget()
         layout = QHBoxLayout(w)
         layout.setContentsMargins(2, 1, 6, 1)
@@ -628,6 +628,9 @@ class _OverlayPanelMixin:
         The Vias / Plated TH rows (``key`` in :data:`_VIA_OVERLAY_KEYS`)
         are drawn by the via marker / cylinder path instead, so a change to
         one of them refreshes those and leaves the overlay batch alone."""
+        if key in ("soldermask","silkscreen") and getattr(self,"_canvas",None):
+            self._render()
+            return
         rails = self._visible_rails()
         if key in _VIA_OVERLAY_KEYS:
             self._refresh_via_overlays(rails)
@@ -944,6 +947,29 @@ class _OverlayPanelMixin:
             return bool(rail_members) and bool(set(nets) & rail_members)
 
         self._pump_busy_ui()
+        canvas = getattr(self, "_canvas", None)
+        features = canvas.scene.data.get("artwork") if canvas else None
+        if features:
+            for key in ("soldermask", "silkscreen"):
+                if key == "silkscreen" and md.get("silkscreen"):
+                    continue  # use the original tracks and arcs below
+                sides = self._overlay_side_states(key)
+                alphas = self._overlay_side_alpha(key)
+                for side in ("top","bottom"):
+                    vis, solid = sides.get(side,(None,False))
+                    mesh = features.meshes.get((key,side))
+                    if not vis or not mesh or not len(mesh.tris):
+                        continue
+                    rgb = self._overlay_color_for(key,side)
+                    if solid:
+                        triangles = mesh.tris
+                    else:
+                        triangles = np.concatenate([
+                            _overlay_outline_tris(edge,_OVERLAY_WIRE_HALF_MM,closed=False)
+                            for edge in mesh.edges.reshape(-1,2,2)
+                        ]) if len(mesh.edges) else np.empty((0,2))
+                    _emit(triangles,feature_z[side],rgb,alpha=alphas.get(side,1.0),
+                          **_side_buckets(side))
         # Overlay graphics - silkscreen tracks / arcs. Each is drawn at its
         # real track width with round end caps, so it matches Altium's
         # round-capped tracks and consecutive segments join smoothly. No

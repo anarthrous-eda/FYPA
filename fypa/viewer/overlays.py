@@ -16,6 +16,7 @@ _OVERLAY_LAYERS: list[tuple[str, str, bool]] = [
     # "silkscreen" key kept internally; label is "Overlay" to match
     # Altium's layer name (splits into Top Overlay / Bottom Overlay).
     ("silkscreen", "Overlay", True),
+    ("soldermask", "Solder mask", True),
     ("designators", "Designators", True),
     # Vias and plated through holes. Both are through features (no Top /
     # Bottom split) drawn by the via marker / cylinder path, not the
@@ -89,6 +90,7 @@ def _overlay_default_solid(key: str) -> bool:
 # project file (``viewer_settings["overlay_colors"]``) so a reopened project
 # keeps its colours.
 _OVERLAY_DEFAULT_COLORS: dict[str, tuple[float, float, float]] = {
+    "soldermask":    (0.20, 0.73, 0.45),
     "silkscreen":    (1.00, 1.00, 0.00),   # yellow (#ffff00)
     "pads":          (1.00, 0.82, 0.29),   # amber
     "components":    (0.00, 0.50, 0.00),   # green (#008000)

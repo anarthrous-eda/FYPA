@@ -127,8 +127,19 @@ def _hot_trace_solve(board_model: bool):
     sol = S.solve(P.Problem(layers=[lay], networks=[net]), thermal=cfg)
     S.free_mesh_assembly_cache()
     iso = S.solve(P.Problem(layers=[lay], networks=[net]))
+    # The portable viewer result retains spatial values and the run's reference.
+    from fypa.lean_solution import to_lean_solution
+    from fypa.viewer.display import has_temperature_field
+    lean = to_lean_solution(sol)
+    assert has_temperature_field(lean)
+    assert lean.solver_info["thermal_ambient_c"] == cfg.ambient_c
+    assert not has_temperature_field(to_lean_solution(iso))
     rise = np.concatenate([np.asarray(r.values) for r in
                            sol.layer_solutions[0].temperature_rises])
+
+    np.testing.assert_array_equal(np.concatenate(lean.layer_solutions[0].temperature_rises),
+                                  rise.astype(np.float32))
+    assert lean.layer_solutions[0].max_temperature_rise_c == float(rise.max())
 
     def _drop(s):
         v = np.concatenate([np.asarray(p.values)

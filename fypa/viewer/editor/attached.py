@@ -469,6 +469,11 @@ class _AttachedPdnMixin:
         self._solve_stale = (bool(self._project_dirty)
                              or bool(self._settings_dirty)
                              or bool(self._initial_solve_stale))
+        canvas = getattr(self, "_canvas", None)
+        if canvas:
+            canvas.place()
+            if not canvas.results.isHidden():
+                canvas.results.describe()
         has_smps = _viewer_has_adaptive_smps(
             getattr(self, "metadata", None),
             getattr(self, "_loaded_project", None),

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import logging
+from fypa.viewer import prefs
+from fypa.viewer.colour_schemes import BLUE_DARK, BLUE_LIGHT
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog
 
@@ -130,7 +132,28 @@ _THEME_PRESETS: dict[str, dict[str, str]] = {
 
 
 
+_blue = {"dark": _THEME_PRESETS["dark"] | BLUE_DARK,
+         "light": _THEME_PRESETS["light"] | BLUE_LIGHT}
 _current_theme_mode: str = "dark"
+_scheme = "original"
+
+
+def palette_for(mode):
+    return (_blue if _scheme == "blue" else _THEME_PRESETS)[mode]
+
+
+def current_colour_scheme():
+    return _scheme
+
+
+def current_palette_key():
+    return _current_theme_mode + "/" + _scheme
+
+
+def themed_style(widget, sheet):
+    widget.setStyleSheet(sheet(current_theme()))
+    widget._theme_sheet = sheet
+
 
 
 
@@ -147,7 +170,7 @@ _os_color_scheme = None
 
 def current_theme() -> dict[str, str]:
     """Return the active theme's colour-token dict."""
-    return _THEME_PRESETS.get(_current_theme_mode, _THEME_PRESETS["dark"])
+    return palette_for(_current_theme_mode)
 
 
 
@@ -201,7 +224,7 @@ def _build_app_palette(mode: str):
     (menubar, scrollbars, file dialogs, dropdowns) that read from the
     application palette rather than our QSS."""
     from PySide6.QtGui import QPalette, QColor
-    t = _THEME_PRESETS[mode]
+    t = palette_for(mode)
     pal = QPalette()
     pal.setColor(QPalette.Window,          QColor(t["bg"]))
     pal.setColor(QPalette.WindowText,      QColor(t["fg"]))
@@ -232,7 +255,7 @@ def _build_app_stylesheet(mode: str) -> str:
     widgets that aren't covered by an inline stylesheet - menubar,
     scrollbars, file dialogs, the central widget background - so they
     follow the active theme."""
-    t = _THEME_PRESETS[mode]
+    t = palette_for(mode)
     return (
         f"QMainWindow, QDialog, QWidget#qt_central_widget "
         f"{{ background-color: {t['bg']}; color: {t['fg']}; }}"
@@ -299,7 +322,8 @@ def apply_app_theme(app, mode: str | None = None) -> None:
     consistent effect across platforms), installs the matching palette
     and our base stylesheet. Inline-styled widgets pick up the theme
     when their owning window is rebuilt."""
-    global _current_theme_mode, _os_color_scheme
+    global _current_theme_mode, _os_color_scheme, _scheme
+    _scheme = prefs.load_colour_scheme()
     if mode is not None and mode in _THEME_PRESETS:
         _current_theme_mode = mode
     try:

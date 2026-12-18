@@ -289,6 +289,25 @@ def _finish_gerber_import(result, pseudo, progress_cb=None,
         pseudo_prjpcb_path=pseudo,
         progress_cb=progress_cb,
     )
+    # Artwork is for rendering only. Keep it out of the electrical regions.
+    from dataclasses import replace
+    from fypa.gerber.extract import (_polygon_to_shape_based_region, _polygons_in,
+                                     render_gerber_to_shapely)
+    artwork = []
+    files = dict(result.copper_files)
+    exact = []
+    for lid, key in ((33,"silk_top"),(34,"silk_bot"),(37,"mask_top"),(38,"mask_bot")):
+        path = getattr(result,key+"_file",None)
+        if path:
+            files[lid] = path
+            try:
+                geom = render_gerber_to_shapely(path)
+                artwork.extend(_polygon_to_shape_based_region(poly,lid)
+                               for poly in _polygons_in(geom) if poly.area > 0)
+                if lid in (37,38):
+                    exact.append("top" if lid==37 else "bottom")
+            except Exception as exc:
+                _imp_log.warning("Cannot display %s artwork from %s: %s",key,path,exc)
     _imp_log.info("Gerber import: extract_gerber_project took %.2fs",
                   time.monotonic() - _imp_t0)
     for w in warns:
@@ -297,6 +316,9 @@ def _finish_gerber_import(result, pseudo, progress_cb=None,
     _progress(stage="Loading project structure…", substage="")
     _t = time.monotonic()
     loaded = load_gerber_project(extracted)
+    if artwork or exact:
+        loaded.extracted = replace(extracted, mask_from_layer=tuple(exact),
+                         shape_based_regions=(*extracted.shape_based_regions,*artwork))
     _imp_log.info("Gerber import: load_gerber_project took %.2fs",
                   time.monotonic() - _t)
     _progress(stage="Building per-layer geometry…", substage="")
@@ -446,6 +468,9 @@ def _finish_gerber_import(result, pseudo, progress_cb=None,
 
     metadata: dict = {
         "source_kind": "gerber",
+        "board_artwork": {"shape_based_regions": tuple(artwork),
+                          "mask_from_layer": tuple(exact), "pads": (), "tracks": (), "arcs": (),
+                          "vias": extracted.vias,"npth_holes": extracted.npth_holes},
         "prjpcb_path": str(pseudo),
         "pcbdoc_path": str(pseudo),
         "project_name": pseudo.stem,
@@ -460,7 +485,7 @@ def _finish_gerber_import(result, pseudo, progress_cb=None,
         # special-case the source kind.
         "pths": [],
         # Help the Properties tab show something meaningful.
-        "gerber_files": [str(p) for p in result.copper_files.values()],
+        "gerber_files": [str(p) for p in files.values()],
         "drill_files": [str(p) for p in result.drill_files],
         "outline_file": (str(result.outline_file)
                          if result.outline_file else None),
@@ -472,12 +497,12 @@ def _finish_gerber_import(result, pseudo, progress_cb=None,
         source_kind="gerber",
         prjpcb_path=str(pseudo),
         pcbdoc_path=str(pseudo),
-        gerber_files=[str(p) for p in result.copper_files.values()],
+        gerber_files=[str(p) for p in files.values()],
         drill_files=[str(p) for p in result.drill_files],
         outline_file=(str(result.outline_file)
                       if result.outline_file else None),
         layer_assignments={p.name: lid
-                           for lid, p in result.copper_files.items()},
+                           for lid, p in files.items()},
         gerber_stackup=[
             {
                 "layer_id": s.layer_id,

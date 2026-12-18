@@ -23,6 +23,7 @@ in the viewer keeps working unchanged; the strip only mirrors it.
 """
 from __future__ import annotations
 
+from fypa.viewer.viewer_icons import tab_icon
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import QRect, QRectF, QSize, Qt
@@ -226,7 +227,7 @@ class TabStrip(QWidget):
         self._bar_gradients: dict[int, list[str]] = {}
 
         outer = QHBoxLayout(self)
-        outer.setContentsMargins(0, 2, 0, 0)
+        outer.setContentsMargins(6, 4, 3, 5)
         outer.setSpacing(0)
         self._left = self._make_arrow("‹", -1)
         self._right = self._make_arrow("›", +1)
@@ -327,29 +328,13 @@ class TabStrip(QWidget):
 
         qss = (
             "QWidget#fypaTabStrip {{ background-color: {bg}; }}"
-            "QToolButton[stripTab=\"true\"] {{"
-            "  background-color: {bg_alt}; color: {fg}; padding: 6px 12px;"
-            "  border: 1px solid {border}; border-bottom: none;"
-            "  border-right: none; }}"
-            "QToolButton[stripTab=\"true\"][lastInGroup=\"true\"] {{"
-            "  border-right: 1px solid {border}; }}"
-            "QToolButton[stripTab=\"true\"]:hover {{"
-            "  background-color: {bg_hover}; }}"
-            "QToolButton[stripTab=\"true\"][tabState=\"empty\"] {{"
-            "  color: {fg_dim}; }}"
-            "QToolButton[stripTab=\"true\"][tabState=\"stale\"] {{"
-            "  font-style: italic; }}"
-            # After the state rules, so the open tab stays readable whatever
-            # its state (a stale one keeps its italics).
-            "QToolButton[stripTab=\"true\"]:checked {{"
-            "  background-color: {bg}; color: {fg_strong};"
-            "  border-top: 2px solid {tab_bar_setup}; padding-top: 5px; }}"
+            "QToolButton[stripTab=true] {{background: transparent; color: {fg};"
+            "font-weight: 500; padding: 6px; border: 0; border-radius: 5px;}}"
+            "QToolButton[stripTab=true]:hover {{background: {bg_hover};}}"
+            "QToolButton[tabState=stale] {{color: {warn}; font-style: italic;}}"
+            "QToolButton[tabState=empty] {{color: {fg_dim};}}"
+            "QToolButton[stripTab=true]:checked {{background: {bg_selection};color:{fg_strong};}}"
         )
-        # The open tab's bar takes its group caption's colour.
-        for tone, token in _TONES.items():
-            qss += (
-                "QToolButton[stripTab=\"true\"][barTone=\"" + tone + "\"]"
-                ":checked {{ border-top-color: {" + token + "}; }}")
         inner.setStyleSheet(qss.format(**t))
         arrow_qss = (
             f"QToolButton {{ background-color: {t['bg_alt']};"
@@ -373,7 +358,7 @@ class TabStrip(QWidget):
         if old is not None:
             old.deleteLater()
         self._scroll.setWidget(inner)
-        self._scroll.setFixedHeight(inner.sizeHint().height())
+        self._scroll.setFixedHeight(inner.sizeHint().height() + 2)
         for index in list(self._bar_gradients):
             self._apply_bar_gradient(index)
         self._on_current_changed(self._tabs.currentIndex())
@@ -402,8 +387,7 @@ class TabStrip(QWidget):
             btn.setProperty("lastInGroup", n == len(indices) - 1)
             btn.setProperty("tabState", "")
             btn.setProperty("pending", False)
-            # Icon (the pending mark) after the label, not before it.
-            btn.setLayoutDirection(Qt.RightToLeft)
+            btn.setLayoutDirection(Qt.LeftToRight)
             btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
             btn.setIconSize(QSize(_PENDING_ICON_PX, _PENDING_ICON_PX))
             btn.setProperty("barTone", group.tone)
@@ -412,6 +396,8 @@ class TabStrip(QWidget):
             btn.setCheckable(True)
             btn.setFocusPolicy(Qt.NoFocus)
             btn.setText(self._tabs.tabText(index))
+            if not btn.property("pending"):
+                btn.setIcon(tab_icon(btn.text()))
             btn.clicked.connect(
                 lambda _checked=False, i=index: self._tabs.setCurrentIndex(i))
             self._button_group.addButton(btn)
@@ -426,6 +412,8 @@ class TabStrip(QWidget):
         btn = self._buttons.get(index)
         if btn is not None:
             btn.setText(self._tabs.tabText(index))
+            if not btn.property("pending"):
+                btn.setIcon(tab_icon(btn.text()))
 
     def tab_button(self, index: int) -> QToolButton | None:
         return self._buttons.get(index)
@@ -484,7 +472,7 @@ class TabStrip(QWidget):
         if btn is None or bool(btn.property("pending")) == pending:
             return
         btn.setProperty("pending", pending)
-        btn.setIcon(_pending_icon(_T()["fg_muted"]) if pending else QIcon())
+        btn.setIcon(_pending_icon(_T()["fg_muted"]) if pending else tab_icon(btn.text()))
 
     def tab_pending(self, index: int) -> bool:
         btn = self._buttons.get(index)

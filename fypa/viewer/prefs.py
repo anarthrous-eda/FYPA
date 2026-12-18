@@ -183,7 +183,7 @@ def _normalize_recent_gerber_entry(entry: dict) -> dict | None:
         "kind": "gerber", "folder": folder,
         "copper": copper, "drill": drill, "stackup": stackup,
     }
-    for key in ("outline", "silk_top", "silk_bot"):
+    for key in ("outline", "silk_top", "silk_bot", "mask_top", "mask_bot"):
         p = _normalize_recent_path(entry.get(key))
         if p:
             out[key] = p
@@ -485,7 +485,9 @@ def recent_gerber_entry_from_result(result, pseudo_prjpcb: Path) -> dict:
     }
     for key, val in (("outline", result.outline_file),
                      ("silk_top", result.silk_top_file),
-                     ("silk_bot", result.silk_bot_file)):
+                     ("silk_bot", result.silk_bot_file),
+                     ("mask_top", getattr(result,"mask_top_file",None)),
+                     ("mask_bot", getattr(result,"mask_bot_file",None))):
         if _opt(val):
             entry[key] = _opt(val)
     return entry
@@ -1663,3 +1665,20 @@ def _apply_performance_prefs() -> None:
     except Exception as e:
         logging.getLogger(__name__).debug(
             "Could not apply performance prefs to pdnsolver (%s); ignoring.", e)
+
+
+def load_colour_scheme() -> str:
+    return "blue" if _recent_settings().value("ui/colour_scheme") == "blue" else "original"
+
+
+def save_colour_scheme(value: str) -> None:
+    if value in ("original", "blue"):
+        _save_pref("ui/colour_scheme", value)
+
+
+def view_option(name: str, default=False):
+    return _recent_settings().value("viewer/" + name, default, type=type(default))
+
+
+def save_view_option(name: str, value) -> None:
+    _save_pref("viewer/" + name, value)

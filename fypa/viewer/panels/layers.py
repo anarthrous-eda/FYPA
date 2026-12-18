@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtGui import QColor, QIcon
+from fypa.viewer import prefs, viewer_icons
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QListWidgetItem, QToolButton, QWidget
 
 from fypa.viewer.theme import _T
@@ -75,6 +76,9 @@ class _LayerPanelMixin:
         # named "L1".."Ln". Ordering is reliable: the first layer in
         # the stackup is always red, the last always blue.
         rank = self._phys_stackup_rank.get(phys, 0)
+        override = prefs.view_option(f"layer_{len(self._physicals)}_{rank}", "")
+        if override and QColor.isValidColorName(override):
+            return override
         if rank == 0:
             return self._LAYER_SWATCH_COLOURS["top"]
         if rank == len(self._physicals) - 1:
@@ -121,11 +125,20 @@ class _LayerPanelMixin:
         if second_eye is not None:
             layout.addWidget(second_eye)
         if swatch_color is not None:
-            swatch = QLabel()
-            pix = QPixmap(14, 14)
-            pix.fill(QColor(swatch_color))
-            swatch.setPixmap(pix)
-            swatch.setFixedSize(14, 14)
+            swatch = QToolButton()
+            swatch.setAutoRaise(True)
+            swatch.setIcon(QIcon(viewer_icons.swatch(swatch_color)))
+            swatch.setFixedSize(19, 19)
+            swatch.setToolTip(f"Change {label_text} copper colour")
+            def choose_colour():
+                from PySide6.QtWidgets import QColorDialog
+                colour = QColorDialog.getColor(QColor(self._layer_color_for(label_text)), self)
+                if colour.isValid():
+                    rank = self._phys_stackup_rank.get(label_text, 0)
+                    prefs.save_view_option(f"layer_{len(self._physicals)}_{rank}", colour.name())
+                    swatch.setIcon(QIcon(viewer_icons.swatch(colour.name())))
+                    self._render()
+            swatch.clicked.connect(choose_colour)
             layout.addWidget(swatch)
         else:
             # Keep the name label aligned with rows that have a swatch.
@@ -140,6 +153,11 @@ class _LayerPanelMixin:
         )
         layout.addWidget(name)
         layout.addStretch(1)
+        if swatch_color is not None:
+            peak = QLabel()
+            peak.setObjectName("layerPeak")
+            peak.hide()
+            layout.addWidget(peak)
         if outline_btn is not None:
             layout.addWidget(outline_btn)
         if transparency_btn is not None:

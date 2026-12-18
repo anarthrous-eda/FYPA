@@ -71,8 +71,9 @@ class LeanLayerSolution:
     # them with getattr(..., None).
     adjoints: dict[str, list[np.ndarray | None]] = field(default_factory=dict)
     adjoint_offsets: dict[str, list[float]] = field(default_factory=dict)
-    # Keep the solved maximum for reporting without copying every triangle.
+    # The viewer interpolates rises within each mesh. Reports retain the raw peak.
     max_temperature_rise_c: float | None = None
+    temperature_rises: list[np.ndarray] = field(default_factory=list)
 
 
 @dataclass
@@ -350,6 +351,8 @@ def to_lean_solution(padne_solution) -> LeanSolution:
             triangles=tris_list,
             potentials=pots_list,
             power_densities=pds_list,
+            temperature_rises=[np.asarray(r.values, dtype=np.float32) for r in
+                               (getattr(ls, "temperature_rises", None) or [])],
             max_temperature_rise_c=max(
                 (float(np.max(rise.values)) for rise in (getattr(ls, "temperature_rises", None) or ())
                  if rise.values.size), default=None),

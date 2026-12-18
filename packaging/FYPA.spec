@@ -90,17 +90,22 @@ def _pardiso_runtime():
 
 _solver_bins, _solver_notices = _pardiso_runtime()
 
+# cascadio ships the Open CASCADE DLLs in a sibling directory.
+from PyInstaller.utils.hooks import collect_delvewheel_libs_directory
+_step_data, _step_bins = collect_delvewheel_libs_directory("cascadio")
+
 a = Analysis(
     [os.path.join(_REPO_ROOT, 'FYPA.py')],
     pathex=[],
-    binaries=_solver_bins,
+    binaries=_solver_bins + _step_bins,
     module_collection_mode=_reader_sources,
-    datas=_reader_notices + _solver_notices + [
+    datas=_step_data + _reader_notices + _solver_notices + [
         (os.path.join(SPECPATH, 'Clipper2-LICENSE.txt'), 'licenses/clipper2'),
         # Icon files used by the app window / taskbar
         (os.path.join(_REPO_ROOT, 'assets'), 'assets'),
     ],
     hiddenimports=_native_kernel + [
+        "cascadio", "cascadio._core",
         # PyOpenGL resolves its platform backend and array handlers at runtime
         # via string-based imports - static analysis cannot see them.
         'OpenGL.platform.win32',

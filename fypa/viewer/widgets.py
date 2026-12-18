@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fypa.viewer.theme import _T, current_theme, current_theme_mode
+from fypa.viewer.theme import _T, current_theme, current_palette_key
 
 
 # Hover-probe throttle. Mouse-move callbacks fire up to ~125 Hz on a
@@ -116,7 +116,7 @@ def _make_eye_pixmap(open_: bool, *, partial: bool = False, size: int = 16) -> Q
 
 
 def _eye_pixmap(open_: bool, size: int = 16, *, partial: bool = False) -> QPixmap:
-    key = (current_theme_mode(), open_, partial, size)
+    key = (current_palette_key(), open_, partial, size)
     cached = _EYE_PIXMAP_CACHE.get(key)
     if cached is None:
         cached = _make_eye_pixmap(open_, partial=partial, size=size)
@@ -180,7 +180,7 @@ def _make_focus_pixmap(on: bool, *, size: int = 16) -> QPixmap:
 
 
 def _focus_pixmap(on: bool, size: int = 16) -> QPixmap:
-    key = (current_theme_mode(), on, size)
+    key = (current_palette_key(), on, size)
     cached = _FOCUS_PIXMAP_CACHE.get(key)
     if cached is None:
         cached = _make_focus_pixmap(on, size=size)
@@ -457,7 +457,7 @@ def _make_fill_pixmap(solid: bool, *, size: int = 16) -> QPixmap:
 
 
 def _fill_pixmap(solid: bool, size: int = 16) -> QPixmap:
-    key = (current_theme_mode(), solid, size)
+    key = (current_palette_key(), solid, size)
     cached = _FILL_PIXMAP_CACHE.get(key)
     if cached is None:
         cached = _make_fill_pixmap(solid, size=size)
@@ -565,7 +565,7 @@ def _make_outline_pixmap(on: bool, *, size: int = 16) -> QPixmap:
 
 
 def _outline_pixmap(on: bool, size: int = 16) -> QPixmap:
-    key = (current_theme_mode(), on, size)
+    key = (current_palette_key(), on, size)
     cached = _OUTLINE_PIXMAP_CACHE.get(key)
     if cached is None:
         cached = _make_outline_pixmap(on, size=size)
@@ -678,7 +678,7 @@ def _make_split_pixmap(split: bool, *, size: int = 16) -> QPixmap:
 
 
 def _split_pixmap(split: bool, size: int = 16) -> QPixmap:
-    key = (current_theme_mode(), split, size)
+    key = (current_palette_key(), split, size)
     cached = _SPLIT_PIXMAP_CACHE.get(key)
     if cached is None:
         cached = _make_split_pixmap(split, size=size)
@@ -806,7 +806,7 @@ def _make_transparency_pixmap(step: int, *, size: int = 16) -> QPixmap:
 
 
 def _transparency_pixmap(step: int, size: int = 16) -> QPixmap:
-    key = (current_theme_mode(), int(step), size)
+    key = (current_palette_key(), int(step), size)
     cached = _TRANSPARENCY_PIXMAP_CACHE.get(key)
     if cached is None:
         cached = _make_transparency_pixmap(step, size=size)

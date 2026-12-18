@@ -322,3 +322,29 @@ _HEATMAP_COLORMAPS: tuple[tuple[str, str], ...] = (
 
 
 _DEFAULT_CMAP_NAME: str = _HEATMAP_COLORMAPS[0][1]
+
+def has_temperature_field(solution):
+    """Old and electrical-only results have no temperature samples."""
+    info = getattr(solution, "solver_info", {}) or {}
+    if info.get("thermal_ambient_c") is None or not np.isfinite(info["thermal_ambient_c"]):
+        return False
+    found = False
+    for layer in solution.layer_solutions:
+        rises = getattr(layer, "temperature_rises", ()) or ()
+        for i, tris in enumerate(layer.triangles):
+            if len(tris):
+                if i >= len(rises) or len(rises[i]) != len(tris):
+                    return False
+                found = True
+    return found
+
+
+def temperature_values(solution, layer_index, geom):
+    """Project each component independently, preserving electrical mesh boundaries."""
+    layer = solution.layer_solutions[layer_index]
+    ambient = float(solution.solver_info["thermal_ambient_c"])
+    return [ambient + _face_to_vertex_average(tris, layer.temperature_rises[i], n)
+            for i, (tris, _, _, n) in zip(geom["_kept_mesh_idx"], geom["_kept"], strict=True)]
+
+
+BOARD_MODES = (("Copper", "", None), ("Temperature", "°C", temperature_values))

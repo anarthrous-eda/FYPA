@@ -88,3 +88,31 @@ project chooses AGPL-3.0.
 
 The vendored padne fork (pdnsolver/) is GPL-3.0; AGPL-3.0 is compatible with
 GPL-3.0 for the purposes of combining the two within a single work.
+
+--------------------------------------------------------------------------------
+FYTA viewer and importer adaptations
+--------------------------------------------------------------------------------
+* Upstream: https://github.com/anarthrous-eda/FYTA at be1b92b
+* License:  GNU Affero General Public License v3.0 or later
+* Adapted for FYPA's electrical data, layout and controls. Includes the tab
+  and canvas controls, colour schemes, board features and realistic rendering,
+  OpenGL viewer, STEP reader, model placement and artwork extraction.
+  Original source paths are recorded in the corresponding files.
+
+--------------------------------------------------------------------------------
+cascadio - STEP to mesh conversion
+--------------------------------------------------------------------------------
+* Upstream: https://github.com/trimesh/cascadio
+* License:  MIT, Copyright (c) 2024 Michael Dawson-Haggerty
+* Used by:  fypa/viewer/step_model.py (PyPI dependency, unmodified)
+
+--------------------------------------------------------------------------------
+Open CASCADE Technology (OCCT)
+--------------------------------------------------------------------------------
+* Upstream: https://dev.opencascade.org (https://github.com/Open-Cascade-SAS/OCCT)
+* License:  GNU Lesser General Public License v2.1 with the Open CASCADE
+            Exception
+* Used by:  cascadio, which bundles OCCT's libraries as separate DLLs (kept
+            as separate, replaceable files in a FYPA build). cascadio's wheel
+            also bundles Microsoft's C++ runtime (msvcp140), under the Visual
+            C++ Redistributable terms.
