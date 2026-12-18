@@ -37,7 +37,7 @@ def main(solution, warnings_list=None, metadata=None,
     ``prjpcb_path`` and a resolved ``pcbdoc_path`` (silent first-board /
     ``--pcbdoc`` selection - no multi-board picker). Optional ``clean`` and
     mesh overrides (only when the user passed ``--mesh-*``). Starts the same
-    File > Import Altium Design worker path after the launcher is shown.
+    File > Open Design worker path after the launcher is shown.
     """
     # Route Python warnings.warn() (e.g. padne's SolverWarning) into the
     # logging system for the whole process. Set once here at startup rather

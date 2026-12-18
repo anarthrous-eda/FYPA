@@ -288,8 +288,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("prjpcb", type=Path, help=_PROJECT_ARG_HELP)
     sp.add_argument("--no-cache", action="store_true",
                     help="Force a clean import (ignore design-info / solve "
-                         "caches) - same as File > Import Altium Design "
-                         "(Clean).")
+                         "caches) - same as File > Open Design (Clean).")
     _add_mesh_args(sp, optional=True)
     _add_pcbdoc_arg(sp)
     _add_pdn_json_arg(sp)
@@ -622,8 +621,8 @@ def _load_solution_pickle(path, *, lean_ify: bool = True
 #     EVERYTHING (project + all tool sources) is unchanged. Skips the
 #     ~10-60 s mesh+solve pass.
 #
-# "Import Altium Design" tries the solve cache first, then the design-info
-# cache, then a full extract+solve. "Import Altium Design (Clean)" and
+# "Open Design" tries the solve cache first, then the design-info
+# cache, then a full extract+solve. "Open Design (Clean)" and
 # "Reload Design" both bypass the cache reads and force a fresh
 # extract+solve. Both writes always happen so the next run can still use
 # the cache.
@@ -639,7 +638,7 @@ _CACHE_SCHEMA_VERSION: int = 7
 # (below) means cosmetic-only refactors no longer force a re-solve, but
 # real semantic changes still must invalidate. Bump this integer when you
 # make a change you want to force a recompute for.
-_SOLVE_SCHEMA_VERSION: int = 3
+_SOLVE_SCHEMA_VERSION: int = 4  # Reported fields use voltage differences.
 
 # Cache files live here, keyed by SHA-1 of the project's absolute path
 # (so projects with the same .PrjPcb basename in different directories
@@ -2250,7 +2249,7 @@ def do_show(args: argparse.Namespace) -> int:
 
 def do_gui(args: argparse.Namespace) -> int:
     """Open the viewer launcher and import ``args.prjpcb`` the same way as
-    File > Import Altium Design (progress dialog, ``_SolveWorker``, mesh-
+    File > Open Design (progress dialog, ``_SolveWorker``, mesh-
     failure stub, caches).
 
     Respects the persisted "Solve automatically on Altium import" preference

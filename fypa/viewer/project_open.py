@@ -31,48 +31,72 @@ from fypa.viewer.settings_tab import _SettingsTabMixin
 from fypa.viewer.solve_worker import _choose_pcbdoc, _SolveProgressUpdater, _SolveWorker
 
 
-_ALTIUM_PICK = ("Pick a .PrjPcb (or a .PcbDoc on its own when you don't have "
-                "the project)")
+# One Open Design for every design FYPA reads, as in FYTA: the file type
+# picks the importer. A .fypa project is offered too, except for a clean open
+# (a project file has no caches of its own to ignore).
+OPEN_DESIGN_LABEL = "&Open Design…"
+OPEN_DESIGN_CLEAN_LABEL = "Open Design (&Clean)…"
+OPEN_DESIGN_CLEAN_SHORTCUT = "Ctrl+Shift+L"
+
+_DESIGN_TYPES = ("Altium project or board (*.PrjPcb *.PcbDoc);;"
+                 "KiCad project or board, beta (*.kicad_pro *.kicad_pcb)")
+DESIGN_FILTER = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pro *.kicad_pcb *.fypa);;"
+                 f"{_DESIGN_TYPES};;FYPA project (*.fypa);;All files (*)")
+CLEAN_DESIGN_FILTER = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pro *.kicad_pcb);;"
+                       f"{_DESIGN_TYPES};;All files (*)")
 
 
-def pick_altium_design(parent, start_dir: str = "", *,
-                       clean: bool = False) -> Path | None:
-    """File dialog for File > Import Altium Design[ (Clean)]: a ``.PrjPcb``,
-    or a ``.PcbDoc`` for a board-only import. ``None`` when cancelled."""
+def pick_design(parent, start_dir: str = "", *,
+                clean: bool = False) -> Path | None:
+    """File dialog for File > Open Design[ (Clean)] and the launcher cards:
+    an Altium ``.PrjPcb`` or ``.PcbDoc``, a KiCad ``.kicad_pro`` or
+    ``.kicad_pcb``, or (not clean) a ``.fypa`` project. ``None`` when
+    cancelled."""
     from PySide6.QtWidgets import QFileDialog
 
-    from fypa.design_source import ALTIUM_DESIGN_FILTER
     from fypa.viewer.theme import _file_dialog_options
     path_str, _ = QFileDialog.getOpenFileName(
         parent,
-        "Import Altium design (clean)" if clean else "Import Altium design",
+        "Open design (clean)" if clean else "Open design",
         start_dir,
-        f"{ALTIUM_DESIGN_FILTER};;Altium project (*.PrjPcb);;"
-        "Altium board (*.PcbDoc);;All files (*)",
+        CLEAN_DESIGN_FILTER if clean else DESIGN_FILTER,
         options=_file_dialog_options(),
     )
     return Path(path_str) if path_str else None
 
 
-def _altium_import_auto_solve_status_tip(auto_solve: bool) -> str:
-    if auto_solve:
-        return (
-            f"{_ALTIUM_PICK}; reuse the cached solution if the design is "
-            "unchanged, otherwise extract + solve."
-        )
-    return (
-        f"{_ALTIUM_PICK}; load the design info, then press Run "
-        "in the viewer to run the simulation."
-    )
+def open_design_at(window, path: Path, *, clean: bool = False) -> None:
+    """Open what :func:`pick_design` returned: a ``.fypa`` as a project
+    file, anything else through the Altium / KiCad import."""
+    if path.suffix.lower() == ".fypa":
+        _open_project_file_at(window, path)
+    else:
+        _open_altium_project_at(window, path, None, clean=clean)
 
 
+def open_design_status_tip(auto_solve: bool, *, clean: bool = False) -> str:
+    """Status tip for File > Open Design[ (Clean)]."""
+    if clean:
+        pick = ("Pick an Altium .PrjPcb or .PcbDoc, or a KiCad .kicad_pro or "
+                ".kicad_pcb (beta)")
+        then = ("ignore any cached design info or solution and the setup "
+                "saved beside the board (kept as a .bak), and read it again "
+                "from scratch")
+        then += " and solve" if auto_solve else " (press Run when ready)"
+    else:
+        pick = ("Pick an Altium .PrjPcb or .PcbDoc, a KiCad .kicad_pro or "
+                ".kicad_pcb (beta), or a .fypa project")
+        then = ("reuse the cached solution if the design is unchanged, "
+                "otherwise read and solve" if auto_solve else
+                "load the design info, then press Run to run the simulation")
+    return f"{pick}; {then}. For KiCad, fill all zones and save first."
 
 
 def _altium_import_worker_options(
     prjpcb_name: str, *, clean: bool,
     auto_solve: bool | None = None,
 ) -> dict:
-    """Worker flags + progress-dialog copy for Import Altium Design."""
+    """Worker flags + progress-dialog copy for File > Open Design."""
     if auto_solve is None:
         auto_solve = load_auto_solve_on_import()
     if clean:
@@ -126,71 +150,12 @@ def _altium_import_worker_options(
 
 
 
-KICAD_IMPORT_LABEL = "Import &KiCad Design (beta)…"
-KICAD_IMPORT_CLEAN_LABEL = "Import KiCad Design (beta, Clea&n)…"
-KICAD_IMPORT_SHORTCUT = "Ctrl+K"
-KICAD_IMPORT_CLEAN_SHORTCUT = "Ctrl+Shift+K"
-
-
-def _kicad_import_status_tip(auto_solve: bool, *, clean: bool = False) -> str:
-    """Status tip for the Import KiCad Design (beta) actions."""
-    pick = "Pick a .kicad_pro or .kicad_pcb (KiCad 7 or newer; beta)"
-    if clean:
-        then = ("ignore any cached design info or solution and the setup saved "
-                "beside the board (kept as a .bak), and re-read from scratch")
-    elif auto_solve:
-        then = ("reuse the cached solution if the design is unchanged, "
-                "otherwise read + solve")
-    else:
-        then = "load the design info, then press Run to run the simulation"
-    return f"{pick}; {then}. Fill all zones in KiCad and save first."
-
-
-def pick_kicad_design(parent, start_dir: str = "", *,
-                      clean: bool = False) -> Path | None:
-    """File dialog for a KiCad design; returns its ``.kicad_pcb`` or ``None``.
-
-    Either file of the project may be picked - the ``.kicad_pro`` is what a
-    KiCad user recognises as "the project" - but FYPA keys a KiCad design on
-    its board, so the result is always the ``.kicad_pcb`` beside it.
-    """
-    from PySide6.QtWidgets import QFileDialog
-
-    from fypa.viewer.theme import _file_dialog_options
-    path_str, _ = QFileDialog.getOpenFileName(
-        parent,
-        "Import KiCad design (beta, clean)" if clean else "Import KiCad design (beta)",
-        start_dir,
-        "KiCad project or board (*.kicad_pro *.kicad_pcb);;All files (*)",
-        options=_file_dialog_options(),
-    )
-    if not path_str:
-        return None
-    return _canonical_design_path(Path(path_str))
-
-
 def _canonical_design_path(path: Path) -> Path:
     """A KiCad ``.kicad_pro`` becomes the ``.kicad_pcb`` beside it (FYPA's key
     for a KiCad design); anything else is returned unchanged."""
     if path.suffix.lower() == ".kicad_pro":
         return path.with_suffix(".kicad_pcb")
     return path
-
-
-def _altium_import_clean_status_tip(auto_solve: bool) -> str:
-    if auto_solve:
-        return (
-            f"{_ALTIUM_PICK}; ignore any cached design info or solution and "
-            "the setup saved beside the board (kept as a .bak), and "
-            "re-extract + re-solve from scratch."
-        )
-    return (
-        f"{_ALTIUM_PICK}; ignore any cached design info or solution and "
-        "the setup saved beside the board (kept as a .bak), and "
-        "re-extract from scratch (press Run when ready)."
-    )
-
-
 
 
 def _resolve_project_solution_path(proj) -> str | None:
@@ -507,7 +472,7 @@ def _resync_settings_fields(window, values: dict) -> None:
 
 
 def _schedule_cli_altium_import(window, target: dict) -> None:
-    """Apply CLI ``gui`` overrides, then import like File > Import Altium."""
+    """Apply CLI ``gui`` overrides, then import like File > Open Design."""
     settings = getattr(window, "_solve_settings", None)
     overrides = {
         key: target[key]

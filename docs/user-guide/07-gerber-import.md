@@ -136,7 +136,7 @@ records:
 - The stackup you entered.
 - Every editor directive and copper-name rename you placed.
 
-Opening the `.fypa` later via **File → Open Project File…** re-imports
+Opening the `.fypa` later via **File → Open Design…** re-imports
 the Gerbers using the saved settings - the import window is skipped.
 
 ## 7.6 Limitations

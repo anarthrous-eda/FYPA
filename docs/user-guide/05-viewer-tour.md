@@ -741,7 +741,7 @@ shows its markers when clicked.
 | **Ctrl+S**   | Save the project (the dialog offers project-only or project+solution). |
 | **F5**       | Run: run the solver with the current setup and settings (the green button at the right-hand end of the tab row). |
 | **Ctrl+R**   | Reload the design: read the Altium or KiCad design from disk again and solve with the same setup (see [Section 1.6](01-sources-and-sinks.md#after-changing-the-design-in-altium)). |
-| **Ctrl+K**   | Import a KiCad design (beta); **Ctrl+Shift+K** for a clean import (see [Section 10](10-kicad-import.md)). |
+| **Ctrl+O**   | Open Design: an Altium or KiCad (beta) design, or a `.fypa` project; **Ctrl+Shift+L** for a clean open (see [Section 10](10-kicad-import.md) for KiCad). |
 | **Ctrl+F**   | Find a part by designator or part number, or a pad as part-dash-pad (`U1-1`, or `U1.1`) (Board tab). Enter / **F3** next match, Shift+Enter / **Shift+F3** the one before, Esc closes. In editor mode a part is selected as if clicked; otherwise the yellow ring marks it. A pad is selected as if clicked, in either mode, and ringed. Only a real designator counts before the dash or dot, so a channel part `R63.4` is still found as a part. *Zoom to* frames it as well (2D). |
 
 The Help tab inside the viewer has the authoritative, always-current

@@ -487,7 +487,7 @@ The `.fypa` is a small human-readable JSON document. It contains:
 - Viewer settings (current layer, rail, display mode, overlay
   colours).
 
-Opening a `.fypa` from *File > Open Project File…* (or by passing it
+Opening a `.fypa` from *File > Open Design…* (or by passing it
 on the command line in place of a `.PrjPcb`) restores the viewer
 exactly as you left it, including all editor edits and - if you saved
 "Project + solution" - the most recent solved result, without
@@ -510,13 +510,13 @@ and deleted again if you remove everything. A board imported without its
 `.PrjPcb` saves to `<Board>.board-only.fypa-setup.json` instead, so a
 board-only setup and the project's setup never mix.
 
-The next time that design is imported (*File > Import Altium Design*,
+The next time that design is imported (*File > Open Design*,
 or from the Recent list), FYPA reads the file back and checks every
 entry against the design as it is now. Only an entry's *anchor* - which
 part, pins and nets it sits on - is ever re-matched; its values
 (current, voltage, limits) are never changed.
 
-*Import Altium Design (Clean)* or *Import KiCad Design (beta, Clean)* (and
+*Open Design (Clean)* (and
 **Clean** in the Recent list) starts
 without it: the file is renamed to `<Board>.fypa-setup.json.bak`,
 replacing an older backup, and the design opens as if FYPA had never

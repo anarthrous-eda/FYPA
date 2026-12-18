@@ -436,8 +436,6 @@ from fypa.viewer.ui_build import _UiBuildMixin
 from fypa.viewer.settings_tab import _SettingsTabMixin
 from fypa.viewer.window import PdnViewer
 from fypa.viewer.project_open import (
-    _altium_import_auto_solve_status_tip,
-    _altium_import_clean_status_tip,
     _altium_import_worker_options,
     _consume_cli_adaptive_flag,
     _headless_platform,

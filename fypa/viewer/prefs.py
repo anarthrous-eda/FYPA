@@ -23,7 +23,7 @@ _THEME_QS_KEY = "ui/theme"
 _SSAA_QS_KEY = "ui/supersampling"
 
 
-# When enabled, File > Import Altium Design (non-clean) runs extract + FEM
+# When enabled, File > Open Design (non-clean) runs extract + FEM
 # solve (with solve-cache fast path). When disabled, only design info loads
 # and the user presses Solve in the viewer.
 _AUTO_SOLVE_IMPORT_QS_KEY = "import/auto_solve_on_altium"
@@ -571,14 +571,16 @@ def save_supersampling_enabled(enabled: bool) -> None:
 
 
 def load_auto_solve_on_import() -> bool:
-    """Read whether Import Altium Design should run the solver automatically.
+    """Read whether Open Design should run the solver automatically.
 
-    Defaults to ``True`` - classic extract + solve (with solve-cache fast path).
+    Defaults to ``False`` - import loads the design info only and the user
+    presses Run. Only a value the user saved (Settings tab tick, or a settings
+    file they import) turns it on.
     """
     try:
         from PySide6.QtCore import QSettings
         qs = QSettings(_THEME_QS_ORG, _THEME_QS_APP)
-        val = qs.value(_AUTO_SOLVE_IMPORT_QS_KEY, True)
+        val = qs.value(_AUTO_SOLVE_IMPORT_QS_KEY, False)
         if isinstance(val, bool):
             return val
         if isinstance(val, str):
@@ -589,7 +591,7 @@ def load_auto_solve_on_import() -> bool:
             "Could not read auto-solve-on-import preference (%s); using "
             "default.", e,
         )
-    return True
+    return False
 
 
 

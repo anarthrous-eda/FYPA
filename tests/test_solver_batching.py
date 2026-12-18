@@ -251,10 +251,12 @@ def test_pad_members_batch_matches_the_per_pad_path(monkeypatch):
         claimed_b[got] = True
 
 
-def _reference_power_density(xys, tris, vals, conductivity):
-    """The masked closed form compute_power_density used before blocking."""
+def _reference_power_density(xys, tris, vals, conductivity, *, relative=False):
+    """Original masked thermal expression with an optional per-face voltage datum."""
     p0, p1, p2 = xys[tris[:, 0]], xys[tris[:, 1]], xys[tris[:, 2]]
     f0, f1, f2 = vals[tris[:, 0]], vals[tris[:, 1]], vals[tris[:, 2]]
+    if relative:
+        f0, f1, f2 = f0 - f2, f1 - f2, np.zeros_like(f2)
     y23 = p1[:, 1] - p2[:, 1]
     x32 = p2[:, 0] - p1[:, 0]
     y31 = p2[:, 1] - p0[:, 1]
@@ -279,12 +281,16 @@ def test_power_density_kernel_is_bit_identical(monkeypatch):
     tris = rng.integers(0, n_v, size=(n_t, 3)).astype(np.int32)
     tris[::500, 1] = tris[::500, 0]                 # degenerate triangles
     vals = rng.uniform(0, 1, size=n_v)
-    ref = _reference_power_density(xys, tris, vals, 2030.0)
+    heat = _reference_power_density(xys, tris, vals, 2030.0)
+    conductance = np.full(n_t, 2030.0)
+    assert np.array_equal(S.triangle_power_density(xys, tris, conductance, vals), heat)
+    ref = _reference_power_density(xys, tris, vals, 2030.0, relative=True)
     assert (ref[::500] == 0).all()
 
     # One block, many blocks, and blocks on threads all agree to the bit.
     assert np.array_equal(S._power_density_kernel(xys, tris, vals, 2030.0), ref)
     monkeypatch.setattr(S, "_native", None)
+    assert np.array_equal(S.triangle_power_density(xys, tris, conductance, vals), heat)
     monkeypatch.setattr(S, "_POWER_DENSITY_BLOCK", 1024)
     assert np.array_equal(S._power_density_kernel(xys, tris, vals, 2030.0), ref)
     monkeypatch.setattr(S, "_POWER_DENSITY_PARALLEL_MIN", 2048)

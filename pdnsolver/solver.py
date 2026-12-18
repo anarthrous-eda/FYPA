@@ -3028,11 +3028,10 @@ def triangle_power_density(
 ) -> np.ndarray:
     """Areal power density (W/mm²) per global triangle: ``σ_sheet·|∇V|²``.
 
-    The P1 gradient of a linear triangle is constant over the element and
-    has the closed form used by :func:`compute_power_density`; this is the
-    same expression evaluated for the whole board in one vectorised pass,
-    so the electro-thermal loop never materialises per-mesh TwoForms just
-    to decide whether it has converged.
+    The electrothermal loop evaluates the whole board in one pass. Keep
+    the original three-product gradient here and in native thermal_power
+    to preserve the heat updates. Only the final reported fields use
+    voltage differences (see :func:`compute_power_density`).
 
     Degenerate (zero-area) triangles yield 0 rather than a division blow-up,
     matching :func:`compute_power_density`.
@@ -3051,8 +3050,6 @@ def triangle_power_density(
     f1 = v[tris_all[:, 1]]
     f2 = v[tris_all[:, 2]]
 
-    # Identical closed form to :func:`compute_power_density` so the two never
-    # disagree on the same triangle.
     y23 = p1[:, 1] - p2[:, 1]
     x32 = p2[:, 0] - p1[:, 0]
     y31 = p2[:, 1] - p0[:, 1]
@@ -3396,35 +3393,15 @@ def compute_triangle_gradient(vertices: list[mesh.Vertex],
     """
     if len(vertices) != 3 or len(values) != 3:
         raise ValueError("Vertices and values must be of length 3 for a triangle")
-    # Ugh. This is all veeeeery adhoc.
-    # The magical keywords here are
-    # * Finite Element Exterior Calculus
-    # * Whitney Forms
-    # * Nedelec elements
-    # So, ultimately, this should all be implemented in mesh.py and we would just
-    # like take the exterior derivative and have the interpolant etc.
-    # However, for now, I want to get a simple solution and get the more
-    # complicated stuff going later.
-    v1, v2, v3 = vertices
-    x1, y1 = v1.p.x, v1.p.y
-    x2, y2 = v2.p.x, v2.p.y
-    x3, y3 = v3.p.x, v3.p.y
-    f1, f2, f3 = values
-
-    def interpolate(x, y) -> float:
-        # Barycentric coordinates
-        D = (y2 - y3) * (x1 - x3) + (x3 - x2) * (y1 - y3)
-        l1 = ((y2 - y3) * (x - x3) + (x3 - x2) * (y - y3)) / D
-        l2 = ((y3 - y1) * (x - x3) + (x1 - x3) * (y - y3)) / D
-        l3 = 1 - l1 - l2
-        return l1 * f1 + l2 * f2 + l3 * f3
-
-    # Since this is a linear interpolation, the gradient is just equal to the
-    # difference quotient
-    partial_x = interpolate(x1 + 1, y1) - f1
-    partial_y = interpolate(x1, y1 + 1) - f1
-    # TODO: mesh.Vector is semantically not quite the right type here
-    return mesh.Vector(partial_x, partial_y)
+    a, b, c = (vertex.p for vertex in vertices)
+    ax, ay = a.x - c.x, a.y - c.y
+    bx, by = b.x - c.x, b.y - c.y
+    det = ax * by - bx * ay
+    if det == 0:
+        return mesh.Vector(0.0, 0.0)
+    da, db = values[0] - values[2], values[1] - values[2]
+    inv = 1.0 / det
+    return mesh.Vector((by * da - ay * db) * inv, (ax * db - bx * da) * inv)
 
 
 def compute_power_density(voltage: mesh.ZeroForm, conductivity: float) -> mesh.TwoForm:
@@ -3489,25 +3466,18 @@ def _power_density_block(x, y, tris, vals, conductivity, out) -> None:
     i0 = tris[:, 0]
     i1 = tris[:, 1]
     i2 = tris[:, 2]
-    x0, x1, x2 = x[i0], x[i1], x[i2]
-    y0, y1, y2 = y[i0], y[i1], y[i2]
-    f0, f1, f2 = vals[i0], vals[i1], vals[i2]
-    # Barycentric gradient: signed double-area D = (y2−y3)(x1−x3) + (x3−x2)(y1−y3)
-    y23 = y1 - y2
-    x32 = x2 - x1
-    y31 = y2 - y0
-    x13 = x0 - x2
-    y12 = y0 - y1
-    x21 = x1 - x0
-    D = y23 * x13 + x32 * (y0 - y2)
-    # Linear-element gradient - closed form from the affine map:
-    #   ∂V/∂x = (y23·f0 + y31·f1 + y12·f2) / D
-    #   ∂V/∂y = (x32·f0 + x13·f1 + x21·f2) / D
+    # Solve the two edge equations relative to the third vertex. Subtract
+    # voltages before multiplying so even tiny equipotential faces give zero.
+    x2, y2, f2 = x[i2], y[i2], vals[i2]
+    ax, ay = x[i0] - x2, y[i0] - y2
+    bx, by = x[i1] - x2, y[i1] - y2
+    da, db = vals[i0] - f2, vals[i1] - f2
+    D = ax * by - bx * ay
     nz = D != 0
     invD = np.zeros_like(D)
     np.divide(1.0, D, out=invD, where=nz)
-    Ex = (y23 * f0 + y31 * f1 + y12 * f2) * invD
-    Ey = (x32 * f0 + x13 * f1 + x21 * f2) * invD
+    Ex = (by * da - ay * db) * invD
+    Ey = (ax * db - bx * da) * invD
     # p = J · E = σ |E|².
     np.multiply(conductivity, Ex * Ex + Ey * Ey, out=out)
     # On degenerate triangles (D == 0) ∇V is undefined - p = 0 there (the
@@ -3521,13 +3491,11 @@ def _power_density_kernel(
 ) -> np.ndarray:
     """Areal power density σ·|∇V|² (W/mm²) of every triangle of one mesh.
 
-    The arithmetic is the one :func:`triangle_power_density` documents,
-    evaluated without its boolean-mask gathers (a degenerate triangle is
-    zeroed afterwards instead of being masked out of every term) and in
-    blocks, which large meshes spread over threads. Each triangle's value is
-    computed by the same operations in the same order either way, so the
-    result does not depend on the blocking."""
-    power_density = getattr(_native, "power_density", None)
+    The reported gradient uses voltage differences in both the native and
+    blocked NumPy paths. Thermal feedback uses :func:`triangle_power_density`.
+    """
+    # Older extensions only expose power_density, which used absolute voltages.
+    power_density = getattr(_native, "field_power_density", None)
     if power_density is not None:
         out = power_density(xys, tris, vals, conductivity)
         if out is not NotImplemented:

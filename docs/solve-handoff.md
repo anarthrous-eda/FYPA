@@ -123,12 +123,16 @@ With prebuilt problems, Sandbox mesh and solve time fell from 2.678 s
 in Standard to 0.821 s in Draft. Board D went from 0.318 to 0.317 s
 because import and geometry dominate its full solve.
 
-**Watch the KiCad Sandbox 5 V peak.** Nearly zero-area triangles can
-amplify roundoff even when all three vertex voltages agree. Four of five
-repeated thermal comparisons failed the strict peak check with identical
-code at eight MKL threads. Observed peaks ranged from about 48 to
-1,063 A/mm². The single-thread comparison passed all six checks. Preserve
-the raw values and the warning. Treat the hotspot as unresolved.
+**New solves use voltage differences for reported power and current density.**
+Five outline samples one floating-point step inside the pad edge
+triggered extreme refinement on KiCad Sandbox. All 514 tiny +5 V faces
+had constant voltage. The old calculation amplified cancellation error.
+In the [current-density audit](solve-current-density.md), voltage
+differences gave 47.992 A/mm² DC and 48.277 A/mm² heated across 1, 2, 4
+and 8 MKL threads. The maximum face was at the trace entrance. Its value
+still changed with mesh refinement. The reviewed change applies only to
+final fields. Thermal iterations, accuracy criteria and the percentile
+are unchanged. Older saved results retain their raw fields and warnings.
 
 On an RTX 5080, six resistance edits per board took a median of 1.128 s
 on CPU and 0.618 s on GPU for Sandbox, and 2.289 s and 0.679 s for B.
@@ -240,22 +244,17 @@ offscreen Qt platform on one machine.
    Repeat the paired six-board solve timings on the release candidate
    with the locked reader and check the CPU fallback with the optional
    extensions disabled.
-2. **Resolve the current-density outlier before relaxing accuracy further.**
-   Compare gradients based on voltage differences with the current
-   formulation on degenerate triangles. Check mesh quality, integrated
-   power, device currents and hotspot location across thread counts.
-   Any change to reported peaks needs explicit review.
-3. **Check the packaged viewer on typical machines.** Measure the time to
+2. **Check the packaged viewer on typical machines.** Measure the time to
    first paint as well as the time for the buffers to become ready. Check
    process startup on a clean Windows installation and slower CPUs.
    Profile the separate union used by transparent layers before changing
    it. Overlapping copper still needs to blend exactly once.
-4. **Measure the remaining import and viewer pauses together.** Preparing
+3. **Measure the remaining import and viewer pauses together.** Preparing
    large pours during schematic parsing saved a few tenths of a second
    in early trials. A single full garbage collection could cost 0.47 s.
    Compare whole user actions, including the next interaction. Test
    compact outlines against old project files and verify object lifetimes.
-5. **Continue the electrothermal and component-edit experiments separately.**
+4. **Continue the electrothermal and component-edit experiments separately.**
    A preliminary GPU electrical loop reduced B's warm thermal solver time
    from 15.57 to 5.10 s. That case hit the temperature cap and the timing
    overlapped other work. Verify every heated matrix and final adjoint,

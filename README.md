@@ -58,9 +58,9 @@ On Linux or macOS, or to work on the code, see
 
 ## Quick start
 
-1. **Open your design.** *File > Import Altium Design* (`.PrjPcb`),
-   *File > Import KiCad Design (beta)* (`.kicad_pro`), or
-   *File > Import Gerber Files*.
+1. **Open your design.** *File > Open Design* (an Altium `.PrjPcb` or a
+   KiCad `.kicad_pro`, beta), or *File > Import Gerber Files*. The start
+   window's **Try an example board** opens one that ships with FYPA.
 2. **Say where power comes in and goes out.** Switch to editor mode on the
    Board tab, click a part, and make it a source (a voltage) or a sink (a
    current). Nothing in your schematic changes.
@@ -137,8 +137,8 @@ changes per rail, and a per-pin table marked better or worse. See the
 
 
 Every command that takes a `.PrjPcb` also takes a KiCad `.kicad_pro` or
-`.kicad_pcb` (KiCad 7 or newer), and the viewer has **File > Import KiCad
-Design (beta)...** (`Ctrl+K`):
+`.kicad_pcb` (KiCad 7 or newer), and the viewer's **File > Open Design...**
+(`Ctrl+O`) takes them too:
 
 ```sh
 python FYPA.py gui   path\to\YourBoard.kicad_pro     # solve + viewer

@@ -124,9 +124,12 @@ Impedance tab.
   copper thickness), so one limit applies fairly to 1 oz and 2 oz layers.
   Earlier versions used A/mm of width; a limit saved in those units is
   not carried over, so re-enter it in A/mm².
-  A warning beside the layer table means exactly equal-voltage triangles
-  can inflate the peak through numerical roundoff. Check the second value
-  and the [mesh sensitivity measurements](../solve-performance.md#how-much-accuracy-changes).
+  New solves calculate gradients from voltage differences, so a triangle
+  with three equal voltages carries zero current. Older saved solutions
+  retain their original fields. If the layer table warns about roundoff,
+  check the second value and rerun the solve to update the fields.
+  [Mesh refinement](../solve-current-density.md#independent-checks) can
+  still change the peak and its marker.
 - **Temperature rise** is the highest solved rise on the rail's copper
   triangles. The report identifies board heat spreading or local cooling.
   If the solver reached its temperature limit or stopped before convergence,

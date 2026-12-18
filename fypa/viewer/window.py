@@ -524,7 +524,7 @@ class PdnViewer(
         if app is not None:
             app.installEventFilter(self)
         # If this viewer was opened bound to a project (e.g. via a resolve
-        # or File > Open Project File), surface any still-pending rails.
+        # or File > Open Design on a .fypa), surface any still-pending rails.
         if self._project is not None:
             self._update_pending_rails()
             # A stackup override saved in the project but not solved into
@@ -721,7 +721,7 @@ class PdnViewer(
 
         True when the design has no PDN rails at all (a Gerber import, or a
         project with no SOURCE/REGULATOR directives) OR while an unsolved
-        stub is loaded (Import Altium Design with auto-solve off). A stub's
+        stub is loaded (Open Design with auto-solve off). A stub's
         rails carry no solved data yet, so auto-showing them is misleading -
         mirror the no-PDN defaults until the user runs the solver."""
         if not self._rail_names:
@@ -826,7 +826,7 @@ class PdnViewer(
         the layer / rail lists and Properties tab, then re-renders in place -
         preserving the user's pan / zoom.
 
-        ``is_import`` marks the File > Import Altium Design path, which can
+        ``is_import`` marks the File > Open Design path, which can
         load a *different* project into this window: it resets the previous
         project's editor session, refreshes the title, and re-fits the view
         instead of inheriting the old pan / zoom.

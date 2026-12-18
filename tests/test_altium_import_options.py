@@ -37,3 +37,20 @@ def test_normal_import_solves_when_auto_solve_enabled():
     assert opts["use_design_cache"] is True
     assert opts["try_solve_cache_first"] is True
     assert opts["load_only"] is False
+
+
+def test_auto_solve_on_import_defaults_off():
+    # A fresh install (nothing saved) must import without solving.
+    from fypa.viewer.prefs import load_auto_solve_on_import
+    assert load_auto_solve_on_import() is False
+
+
+def test_auto_solve_on_import_keeps_the_users_choice():
+    from fypa.viewer.prefs import (
+        load_auto_solve_on_import,
+        save_auto_solve_on_import,
+    )
+    save_auto_solve_on_import(True)
+    assert load_auto_solve_on_import() is True
+    save_auto_solve_on_import(False)
+    assert load_auto_solve_on_import() is False

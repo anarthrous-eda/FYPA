@@ -40,17 +40,19 @@ In KiCad:
 
 ## 10.3 Importing
 
-**File > Import KiCad Design (beta)...** (`Ctrl+K`), in the start window or
-an open viewer. Pick the project (`.kicad_pro`) or the board
-(`.kicad_pcb`): either works, and FYPA remembers the design by its board.
+**File > Open Design...** (`Ctrl+O`), in the start window or an open
+viewer, or **Open Design...** on a start-window card. Pick the project
+(`.kicad_pro`) or the board (`.kicad_pcb`): either works, and FYPA
+remembers the design by its board.
 
-**File > Import KiCad Design (beta, Clean)...** (`Ctrl+Shift+K`) does the
-same while ignoring any cached design info or solution and setting aside
-the setup saved beside the board, like the Altium clean import.
+**File > Open Design (Clean)...** (`Ctrl+Shift+L`) does the same while
+ignoring any cached design info or solution and setting aside the setup
+saved beside the board.
 
 The import then behaves like an Altium one: it solves straight away if
 **Settings > General options > Solve automatically on Altium / KiCad
-import** is ticked, and it appears in **Recent** with a **KiCad** tag.
+import** is ticked (it is off until you tick it), and it appears in
+**Recent** with a **KiCad** tag.
 
 A KiCad project is one folder of same-named files: `Board.kicad_pro`
 (settings - unlike Altium's `.PrjPcb` it doesn't list the other files),

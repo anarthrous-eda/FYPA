@@ -720,7 +720,7 @@ window and launches the viewer on the focused `.PrjPcb`.
 
 ### Importing a board without its project
 
-If you only have the `.PcbDoc`, *File > Import Altium Design* accepts it too
+If you only have the `.PcbDoc`, *File > Open Design* accepts it too
 (the file dialog lists `.PrjPcb` and `.PcbDoc`). **Use the `.PrjPcb` whenever
 you have it**: a board on its own has no schematic, so FYPA cannot read
 

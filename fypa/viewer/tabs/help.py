@@ -56,7 +56,7 @@ _HELP_SECTIONS: tuple[tuple[str, str], ...] = (
   <tr><td><kbd>B</kbd></td><td>Collapse / expand the side panel</td></tr>
   <tr><td><kbd>F5</kbd></td><td><i>Run</i> - the green button at the right-hand end of the tab row, on every tab</td></tr>
   <tr><td><kbd>Ctrl</kbd>+<kbd>R</kbd></td><td><i>Reload Design</i> - read the Altium or KiCad design from disk again and solve</td></tr>
-  <tr><td><kbd>Ctrl</kbd>+<kbd>K</kbd></td><td><i>Import KiCad Design (beta)</i> - <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> for a clean import</td></tr>
+  <tr><td><kbd>Ctrl</kbd>+<kbd>O</kbd></td><td><i>Open Design</i> - an Altium or KiCad (beta) design or a <code>.fypa</code> project; <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> for a clean open</td></tr>
   <tr><td><kbd>Shift</kbd>+<kbd>B</kbd></td><td>Collapse / expand the right-hand editor panel (editor mode)</td></tr>
   <tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td><i>Find</i> a part by designator or part number, or a pad (<i>U1-1</i>) - see below</td></tr>
   <tr><td><kbd>F3</kbd> / <kbd>Shift</kbd>+<kbd>F3</kbd></td><td>Next / previous Find match</td></tr>
@@ -201,7 +201,7 @@ no one set of properties applies across roles.</p>
     from the design as read; click the chip, or <b>File &gt; Reload
     Design</b> (<kbd>Ctrl+R</kbd>), to read the project again and solve
     with the same setup. Altium and KiCad designs only.</li>
-  <li><b>Board only</b> - <i>File &gt; Import Altium Design</i> also takes a
+  <li><b>Board only</b> - <i>File &gt; Open Design</i> also takes a
     lone <code>.PcbDoc</code> for when you don't have the project. It has no
     schematic, so schematic <code>PDN_*</code> parameters, assembly variants
     and schematic part values are not read; FYPA offers the board's

@@ -476,7 +476,7 @@ def load_setup(prjpcb_path: Path, pcbdoc_path: Path | None, *,
 def set_aside_setup(prjpcb_path: Path, pcbdoc_path: Path | None) -> list[Path]:
     """Rename this design's saved setup (the file beside the board and the
     per-user copy) to ``<name>.bak``, replacing an older backup, so the next
-    import starts without it - Import Altium Design (Clean). Returns the
+    import starts without it - Open Design (Clean). Returns the
     backups made; a file that can't be renamed is logged and left alone."""
     candidates = [sidecar_path(prjpcb_path, pcbdoc_path)]
     try:

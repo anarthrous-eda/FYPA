@@ -128,9 +128,14 @@ nearly equal terms in the gradient calculation can still produce an
 apparent current. The original 5 V rail peak varied from 930 to
 1,062 A/mm² with the MKL thread count. Setting just those currents to
 zero gave 48.0 A/mm², as did calculating gradients from voltage
-differences. Neither calculation establishes a physical peak.
+differences. A [follow-up audit](solve-current-density.md) located the
+near-edge seeds and compared integrated loss, device currents and both
+hotspot measures across thread counts. The maximum face still depends
+on mesh refinement.
 
-The reports retain the measured values and flag a rail when setting
+New solves use voltage differences for the final fields. The thermal
+loop retains its original gradient calculation. When opening older
+solutions the reports retain the saved values and flag a rail when setting
 current to zero on exactly equal-voltage faces reduces its peak by
 more than both 1% and 0.001 A/mm². The comparison uses the same 99.9th
 percentile as the reported result, or the maximum for fewer than 100

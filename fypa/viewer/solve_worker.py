@@ -433,7 +433,7 @@ class _SolveWorker(QThread):
         self._added_vias = list(added_vias or [])
         self._via_clearance_mm = via_clearance_mm
         self._n_added_vias = 0
-        # Import Altium Design (Clean): the saved setup is renamed to .bak
+        # Open Design (Clean): the saved setup is renamed to .bak
         # at the start of run() and not restored - the design opens as if
         # FYPA had never seen it. The backups go to the viewer in the
         # metadata ("setup_set_aside") so it can say where the setup went.
@@ -487,7 +487,7 @@ class _SolveWorker(QThread):
         # Selects one of several .PcbDoc files in a multi-PCB project.
         # None = altium_monkey default (first PcbDoc in project order).
         self._pcbdoc_selector = pcbdoc_selector
-        # False = "Import Altium Design (Clean)" / "Reload Design" path:
+        # False = "Open Design (Clean)" / "Reload Design" path:
         # always run extract+geometry+annotations from disk. True = try the
         # FYPA design-info cache first and fall back to a fresh load on miss.
         self._use_design_cache = bool(use_design_cache)
@@ -523,7 +523,7 @@ class _SolveWorker(QThread):
         # (normal load / Re-run / clean), which load design info as before.
         self._loaded_project = loaded_project
         # True = extract / reuse design info only, emit a stub solution,
-        # and let the user press Run in the viewer (Import Altium Design).
+        # and let the user press Run in the viewer (Open Design).
         self._load_only = bool(load_only)
         self._adaptive_regulator_gain = bool(adaptive_regulator_gain)
         # Opt-in (FYPA_SOLVE_SUBPROCESS): run the heavy mesh+solve+package step
@@ -1411,7 +1411,7 @@ class _SolveWorker(QThread):
                     metadata, self._n_added_vias)
 
             # Persist the solve to the FYPA solve cache so the next
-            # "Import Altium Design" can skip both extract and solve.
+            # "Open Design" can skip both extract and solve.
             # Skip when stackup_overrides / sink_overrides are in play -
             # the resulting solve diverges from the on-disk project, so
             # caching it would poison the next plain load. Failures are

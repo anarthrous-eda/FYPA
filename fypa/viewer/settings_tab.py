@@ -385,7 +385,8 @@ class _SettingsTabMixin:
             "Solve automatically on Altium / KiCad import")
         self._settings_auto_solve_check.setChecked(load_auto_solve_on_import())
         self._settings_auto_solve_check.setToolTip(
-            "When checked, Import Altium / KiCad Design runs the FEM solver immediately "
+            "When checked, Open Design runs the FEM solver immediately on an Altium or "
+            "KiCad design "
             "(reusing the solve cache when possible). When unchecked, only "
             "design info is loaded - press Run in the viewer. Persists "
             "across launches."

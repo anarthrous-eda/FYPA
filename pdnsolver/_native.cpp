@@ -34,6 +34,7 @@ struct Cotangents {
     }
 };
 
+template<bool Thermal>
 struct PowerDensity {
     const double* v;
     double sigma;
@@ -46,8 +47,17 @@ struct PowerDensity {
             return;
         }
         const double inv = 1.0 / d;
-        const double ex = ((y1-y2)*v[a] + (y2-y0)*v[b] + (y0-y1)*v[c]) * inv;
-        const double ey = ((x2-x1)*v[a] + (x0-x2)*v[b] + (x1-x0)*v[c]) * inv;
+        double ex, ey;
+        if (Thermal) {
+            // Preserve the heat iteration's original floating-point operation order.
+            ex = ((y1-y2)*v[a] + (y2-y0)*v[b] + (y0-y1)*v[c]) * inv;
+            ey = ((x2-x1)*v[a] + (x0-x2)*v[b] + (x1-x0)*v[c]) * inv;
+        } else {
+            // Use c as the voltage datum so equipotential pads give exactly zero.
+            const double da = v[a] - v[c], db = v[b] - v[c];
+            ex = ((y1-y2)*da - (y0-y2)*db) * inv;
+            ey = ((x0-x2)*db - (x1-x2)*da) * inv;
+        }
         *out = sigma * (ex*ex + ey*ey);
     }
 };
@@ -145,17 +155,16 @@ PyObject* power_density(PyObject*, PyObject* args) {
         || PyArray_NDIM(points) != 2 || PyArray_DIM(values, 0) != PyArray_DIM(points, 0)) {
         Py_RETURN_NOTIMPLEMENTED;
     }
-    return compute(points, triangles, 1, PowerDensity{
+    return compute(points, triangles, 1, PowerDensity<false>{
         static_cast<const double*>(PyArray_DATA(values)), sigma});
 }
 
 // The thermal loop has a different sheet conductance on each face.
-// Reuse the scalar arithmetic, including the degenerate-triangle rule.
 struct ThermalPower {
     const double* v;
     const double* sigma;
     void operator()(double* out, const double* xy, Size a, Size b, Size c) {
-        PowerDensity{v, *sigma++}(out, xy, a, b, c);
+        PowerDensity<true>{v, *sigma++}(out, xy, a, b, c);
     }
 };
 
@@ -807,6 +816,7 @@ PyMethodDef methods[] = {
     {"ring_coordinates", ring_coordinates, METH_O, "Pack lists of XY rings without changing precision."},
     {"upper_csr", upper_csr, METH_VARARGS, "Return upper CSR arrays for a canonical CSC matrix."},
     {"cotangents", cotangents, METH_VARARGS, "Return six off-diagonal weight blocks."},
+    {"field_power_density", power_density, METH_VARARGS, "Compute fields using voltage differences."},
     {"power_density", power_density, METH_VARARGS, "Return power density for each triangle."},
     {nullptr, nullptr, 0, nullptr}
 };
