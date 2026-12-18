@@ -653,6 +653,23 @@ made the base: they aren't on the board.</li>
 <li>What-ifs and their results are saved with the project (.fypa).</li>
 </ul>
 """),
+    ("Heat for FYTA", """
+<p><b>File &gt; Export &gt; Heat for FYTA…</b> saves the solved run's heat
+as a <code>.fyheat</code> file for FYTA, the thermal analyser, which reads
+it with <b>File &gt; Import FYPA Results…</b>. Tick either or both:</p>
+<ul>
+<li><b>Part power</b>: each part's supply rails as solved. A load gives
+the voltage across its pins and its current; a regulator its input and its
+output, so FYTA books the difference, its loss; a series part or diode its
+loss. FYTA shows them for review before applying them.</li>
+<li><b>Copper heating</b>: the I&sup2;R heat in every copper triangle and
+via, which FYTA adds to the board on top of the parts' power. It needs a
+solved run.</li>
+</ul>
+<p>The file is for the base design, not a what-if. The external switch FETs
+and freewheel diodes of a regulator have no figure of their own: their loss
+is in the regulator's.</p>
+"""),
 )
 
 

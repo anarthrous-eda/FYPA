@@ -205,6 +205,26 @@ def build_report(
     return report
 
 
+def report_context(solution, metadata: dict,
+                   settings: ReportSettings | None = None) -> _Context:
+    """The report's shared lookups (pin voltages, rail loads, regulator
+    input currents) for one solve, without building any rail. The heat
+    export for FYTA (:mod:`fypa.fyta_export`) reads its part powers through
+    this so they are the report's figures."""
+    settings = settings or ReportSettings()
+    metadata = metadata or {}
+    sampler = SolutionSampler(solution, metadata)
+    _names, rail_to_members = compute_rail_groups(
+        cast("TopologyMetadata", metadata))
+    net_to_rail = {n: rail for rail, members in rail_to_members.items()
+                   for n in members}
+    directives = [d for d in metadata.get("directives", [])
+                  if d.get("role") != "AUTO_BRIDGE"]
+    pin_v = _sample_directive_pins(sampler, directives)
+    return _Context(sampler, metadata, directives, pin_v, rail_to_members,
+                    net_to_rail, settings)
+
+
 def load_results(
     solution,
     metadata: dict,

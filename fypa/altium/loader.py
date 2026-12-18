@@ -3356,6 +3356,10 @@ def build_solve_metadata(
             # grouping must not join the two rails across it.
             reverse_open = bool(getattr(d, "reverse_open", False))
             common["is_open"] = reverse_open or d.resistance >= OPEN_SERIES_OHMS
+            # A diode's forward drop: its loss is V x I across it, not the
+            # slope resistance's I^2 R (the heat export for FYTA reads it).
+            if getattr(d, "forward_v", None):
+                common["forward_v"] = float(d.forward_v)
             if reverse_open:
                 common["value_str"] = "open (reverse-biased)"
             common["terminals"] = {

@@ -221,6 +221,8 @@ fypa/                    Application package:
     widgets.py, ...        Shared widgets and helpers (display, overlays, ...)
   gl_mesh_viewer.py      Custom QOpenGLWidget - mesh-on-GPU heatmap canvas
   paraview_export.py     ParaView VTU export
+  fyta_export.py         Heat for FYTA: part powers and copper heat as a
+                         .fyheat file (File > Export > Heat for FYTA…)
   report/                Design report: model, pass/fail rules, figures,
                          HTML and PDF renderers (Reports > Generate Report…)
   solution_sampling.py   Pin / via voltage sampling shared by the Nodes and
@@ -260,3 +262,87 @@ window is open so 3Dconnexion Settings keeps the FYPA profile selected.
 Marker overlays (SOURCE / SINK / SERIES / REGULATOR / VIA) and the title /
 legend chips are drawn via `QPainter` inside `paintGL` so they share the
 GL paint engine - no Qt raster-fallback compositor.
+
+## Heat for FYTA (`.fyheat`)
+
+*File > Export > Heat for FYTA…* writes one file holding either or both of
+two things from the solved run on screen: each part's power (as supply rails,
+the way FYTA's Import Part Data reads them) and the I²R heat in the copper
+(planes, traces and vias). FYTA, the thermal analyser, reads it with *File >
+Import FYPA Results…*. Neither tool imports the other's code, so this format
+is the whole contract; FYTA's developer guide carries the same text.
+
+
+A `.fyheat` is a zip (deflate) holding:
+
+* `manifest.json`, always:
+
+  ```json
+  {"format": "fyheat", "version": 1,
+   "producer": "FYPA 1.2.3", "created": "2026-12-18T10:00:00Z",
+   "design": {"name": "Board.PcbDoc", "sha256": "…or null"},
+   "board_bounds_mm": [xmin, ymin, xmax, ymax],
+   "run": "the run's label", "rails": ["+3V3", "GND"],
+   "copper_temperature_c": 25.0,
+   "layers": [{"id": 1, "name": "Top Layer"}, {"id": 32, "name": "Bottom Layer"}],
+   "contents": {"parts": true, "copper": true},
+   "totals_w": {"supplies": 12.0, "parts": 10.9, "copper": 0.9, "vias": 0.1}}
+  ```
+
+  `design.sha256` is of the board document the run read (the `.PcbDoc` or
+  `.kicad_pcb`; null for Gerber designs); `board_bounds_mm` the board
+  outline's bounds (null when unknown). `layers` lists every copper layer, top
+  to bottom, by the importers' layer id (the same in both tools) and name.
+  `copper_temperature_c` is the copper temperature the run's resistance used
+  (null when FYPA's own electro-thermal loop set it per triangle). `totals_w`
+  are for the energy check (supplies = parts + copper + vias, less what FYPA
+  does not model); any may be null.
+* `parts.csv`, when `contents.parts`: UTF-8, comma-separated, one header row,
+  exactly the columns `Designator,Rail,Voltage (V),Current (A),Output,Power (W),Kind,Note`.
+  A part has either rail rows or one total row, one designator per row:
+  * a **rail row** gives `Rail` (the net), `Voltage (V)` (across the part's
+    pins on that rail, as solved, positive), `Current (A)` (positive) and
+    `Output` (`yes` for a rail the part feeds, else blank); `Power (W)` is
+    blank. A load has one row per rail it draws from; a regulator a row for
+    its input and an output row for what it delivers, so the part's power is
+    its loss.
+  * a **total row** gives `Power (W)` only: a series part's I²R or a diode's
+    forward loss.
+
+  `Kind` is `load`, `regulator`, `series` or `diode`; `Note` is free text.
+  FYPA's supplies themselves are not listed (their power leaves the board).
+* `copper.npz`, when `contents.copper` (numpy `savez_compressed`): for the
+  copper layer at index *k* of `layers` (only those with heat),
+  `layer<k>_tri_xy` float32 (M, 3, 2), each solved triangle's corners in mm,
+  and `layer<k>_tri_w` float32 (M,), its heat in W (power density × area,
+  all nets on the layer together). The vias: `via_xy` float32 (V, 2),
+  `via_layers` int32 (V, 2), the indices into `layers` of the via's first and
+  last copper layer, and `via_w` float32 (V,), its I²R in W.
+
+A reader refuses another `format` or a higher `version`. Fields may be added
+to the manifest in a later version 1 file; readers ignore what they do not
+know.
+
+FYPA's side: `fypa/fyta_export.py` (no Qt) works it out and writes it;
+`fypa/viewer/fyta_export_dialog.py` is the tick-box dialog and
+`_FileMenuMixin._on_menu_export_fyta_heat` the menu entry, which works the
+figures out on a worker thread before the dialog opens. The part rows come
+through the report's own lookups (`fypa.report.collect.report_context`), so
+a regulator's input minus output power is the loss the PDF report gives: the
+input current is the report's estimate (gain × output load + quiescent), the
+voltages the means of the solved pins. A load's voltage is its P pins' mean
+minus its N pins' (or its rail's supply return for a single-net load). A
+`RESISTOR` directive is a total row: I²R from the voltage across it, or for
+a diode (`forward_v`, now in the directive metadata) V × (V − Vf) / R. A
+part that also has rail rows keeps its series loss as one more rail row
+(the voltage across it, its current) so it stays rails-only. The switch-path
+FETs and freewheel diodes of an external-FET regulator get no row of their
+own: their loss is part of the regulator's, which its efficiency sets, and
+the regulator's rows name them in `Note`. Channels of one regulator on the
+same rail merge into one row, its voltage weighted so V × I is their total.
+`totals_w.supplies` is each supply's solved voltage × its rail's load (shared
+evenly between supplies on one rail). The copper heat is each solved
+triangle's power density × area, triangles with no heat left out; the vias
+are the Vias tab's rows (`compute_via_rows`), each between the first and
+last layer it couples. `copper_temperature_c` is the Settings temperature,
+or null when the electro-thermal loop ran.

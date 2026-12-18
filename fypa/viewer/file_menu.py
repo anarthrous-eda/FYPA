@@ -269,6 +269,14 @@ class _FileMenuMixin:
         export_topology.triggered.connect(self._topology_dump_debug)
         export_menu.addAction(export_topology)
 
+        export_fyta = QAction("Heat for &FYTA…", self)
+        export_fyta.setStatusTip(
+            "Write the solved part powers and copper heat as a .fyheat file "
+            "for FYTA, the thermal analyser (File > Import FYPA Results…)."
+        )
+        export_fyta.triggered.connect(self._on_menu_export_fyta_heat)
+        export_menu.addAction(export_fyta)
+
         file_menu.addSeparator()
         self._add_settings_file_actions(file_menu)
 
@@ -728,6 +736,81 @@ class _FileMenuMixin:
             f"Export Successful - wrote {n_files} VTU file(s) to:\n\n"
             f"{out_dir_str}",
         )
+
+    def _on_menu_export_fyta_heat(self) -> None:
+        """File > Export > Heat for FYTA…: work out the run's part powers and
+        copper heat off the GUI thread, let the user tick what to include,
+        then write the ``.fyheat`` (:mod:`fypa.fyta_export`)."""
+        log = logging.getLogger(__name__)
+        # The base design's run, as the report documents, not a what-if.
+        ensure_base = getattr(self, "_whatif_ensure_base", None)
+        if ensure_base is not None:
+            ensure_base()
+        if self.solution is None or not self._has_solve_results():
+            QMessageBox.information(
+                self, "Nothing to export",
+                "Run the design first - the heat for FYTA comes from the "
+                "solved results.")
+            return
+        from fypa.fyta_export import FILE_FILTER, SUFFIX, build_export
+        from fypa.viewer.fyta_export_dialog import FytaHeatDialog
+        from fypa.viewer.session import _run_background_load
+
+        solution, metadata = self.solution, self.metadata or {}
+        # The Vias tab's rows when it has worked them out; else the worker does.
+        via_rows = getattr(self, "_vias_rows_cache", None)
+
+        def _work():
+            try:
+                return build_export(solution, metadata, via_rows=via_rows)
+            except Exception:
+                log.exception("Heat for FYTA: working out the export failed")
+                raise
+
+        def _fail(exc_type: str, message: str) -> None:
+            QMessageBox.critical(
+                self, "Export Failed",
+                f"Couldn't work out the heat for FYTA:\n\n{exc_type}: {message}"
+                "\n\nSee the Messages tab for details.")
+
+        def _chosen(export) -> None:
+            dlg = FytaHeatDialog(self, export)
+            if dlg.exec() != QDialog.Accepted:
+                return
+            parts, copper = dlg.include_parts, dlg.include_copper
+            stem = (Path(export.design_name).stem
+                    or str(metadata.get("project_name") or "design"))
+            start = Path(self._menu_start_dir()) / f"{stem}{SUFFIX}"
+            path_str, _ = QFileDialog.getSaveFileName(
+                self, "Save Heat for FYTA", str(start), FILE_FILTER,
+                options=_file_dialog_options())
+            if not path_str:
+                return
+            path = Path(path_str)
+            if path.suffix.lower() != SUFFIX:
+                path = path.with_name(path.name + SUFFIX)
+
+            def _write():
+                try:
+                    return export.write(path, parts=parts, copper=copper)
+                except Exception:
+                    log.exception("Heat for FYTA: writing %s failed", path)
+                    raise
+
+            def _written(_p) -> None:
+                log.info("Heat for FYTA written to %s", path)
+                label = getattr(self, "_settings_status_label", None)
+                if label is not None:
+                    label.setText(f"<span style='color:{_T()['ok']};'>Saved "
+                                  f"heat for FYTA to {_esc(str(path))}</span>")
+                self.statusBar().showMessage(f"Saved heat for FYTA to {path}", 5000)
+
+            _run_background_load(self, _write, _written, _fail,
+                                 title="Heat for FYTA", label="Writing the file…")
+
+        _run_background_load(
+            self, _work, _chosen, _fail, title="Heat for FYTA",
+            label="Working out the part powers and the copper heat…")
 
     # --- Project file save / open -------------------------------------------
 
