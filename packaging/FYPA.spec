@@ -129,7 +129,7 @@ a = Analysis(
         # 3Dconnexion SpaceMouse (optional extra: uv sync --extra spacemouse)
         'pynavlib',
         'pynavlib.pynavlib_interface',
-        # KiCad import (beta): imported inside functions where a KiCad path
+        # KiCad import: imported inside functions where a KiCad path
         # is met - named so a frozen build can't ship without it.
         'fypa.kicad',
         'fypa.kicad.extract',

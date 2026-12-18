@@ -74,7 +74,7 @@ PATHS.update(
         "roi": "M3 5h18v14H3ZM8 12a4 4 0 1 0 8 0a4 4 0 1 0-8 0M12 6v3m0 6v3M6 12h3m6 0h3",
         "rails": "M2 6h15m-11 0 9 12h2M17 4h4v4h-4zM17 16h4v4h-4z",
         "topology": "M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4m-6 4v-4h12v4",
-        "source": "M7 2.5 1.5 11h11ZM17 21.5 11.5 13h11Z",
+        "source": "M5.75 2.5 1 11h9.5ZM18.25 21.5 13.5 13h9.5Z",
         "props": "M4 3h16v18H4zM8 8h8M8 12h3M8 16h8",
         "bridge": (
             "M4.5 14V9a3 3 0 0 1 3-3h9a3 3 0 0 1 3 3v5"

@@ -194,6 +194,9 @@ class CanvasControls(QObject):
                 combo.setCurrentText("Voltage")
         self.was_solved = solved
         w._plain_copper = combo.currentText() == "Copper" and not w._roi_value_map
+        # Board Features' rows follow the picture before the overlays are
+        # built: the realistic board's while it is drawn.
+        self.scene.sync_panel(self.real and w._plain_copper and not w._editor_mode)
         w.scale_controller.setVisible(solved and not w._plain_copper)
         w._sync_scale_overlay_visible()
         self.ranges.clear()

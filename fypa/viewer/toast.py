@@ -53,7 +53,8 @@ class _Toast(QFrame):
         row = QHBoxLayout(self)
         row.setContentsMargins(12, 8, 6, 8)
         row.setSpacing(8)
-        column = QVBoxLayout()
+        # Its own size is cached apart from the row's: see _resize.
+        column = self._column = QVBoxLayout()
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(6)
         self.label = QLabel(self)
@@ -108,15 +109,23 @@ class _Toast(QFrame):
         )
         return t
 
+    def _resize(self) -> None:
+        """Fit the card to its text: the text's column is a layout of its
+        own, whose cached size a change of the text's width does not clear,
+        so a short message after a long one would keep the long one's width."""
+        self._column.invalidate()
+        self.adjustSize()
+
     def set_progress(self, text: str, value: int | None, maximum: int | None) -> None:
         """Show ``text`` over a bar ``value`` of ``maximum`` full, or a busy
         bar when either is None. No timeout: the card stays until it is
         ended or closed."""
-        self._restyle()
-        self._on_link = None
-        self.label.setTextFormat(Qt.TextFormat.PlainText)
+        if not self.bar.isVisibleTo(self):  # becoming a progress card: not each update
+            self._restyle()
+            self._on_link = None
+            self.label.setTextFormat(Qt.TextFormat.PlainText)
+            self.label.setFixedWidth(_PROGRESS_WIDTH_PX)
         self.label.setText(text)
-        self.label.setFixedWidth(_PROGRESS_WIDTH_PX)
         if value is None or maximum is None or maximum <= 0:
             self.bar.setRange(0, 0)
         else:
@@ -124,7 +133,7 @@ class _Toast(QFrame):
             self.bar.setValue(max(0, min(int(value), int(maximum))))
         self.bar.show()
         self.timer.stop()
-        self.adjustSize()
+        self._resize()
 
     def set_message(self, text: str, timeout_ms: int, *,
                     link: str = "", on_link=None) -> None:
@@ -147,7 +156,7 @@ class _Toast(QFrame):
         # A short message keeps its own width; a long one wraps into a card.
         text_w = self.label.fontMetrics().horizontalAdvance(text) + 4
         self.label.setFixedWidth(max(40, min(text_w, _TEXT_WIDTH_PX)))
-        self.adjustSize()
+        self._resize()
         if timeout_ms and timeout_ms > 0:
             self.timer.start(int(timeout_ms))
         else:

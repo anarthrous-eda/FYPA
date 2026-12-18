@@ -152,8 +152,10 @@ Initial gain: `3.3 / (5 × 0.9) = 0.73`.
 
 ### Adaptive SMPS gain in the viewer
 
-After the first solve, check **Adaptive SMPS gain** (*Settings*) and
-press **Run**. FYPA iterates the SMPS gain using the **solved** input
+After the first solve, check **Adaptive SMPS gain** (*Properties >
+Analysis > Model*) and press **Run**. The choice belongs to the design
+and its result records it. To have new designs start with it on, tick it
+under *Settings > Solver > Defaults for new designs*. FYPA iterates the SMPS gain using the **solved** input
 voltage at the regulator pads (includes SERIES drop and input-side copper
 IR drop). LDO regulators stay at `PDN_GAIN = 1.0`.
 

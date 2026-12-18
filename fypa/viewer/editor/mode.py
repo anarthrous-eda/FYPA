@@ -22,7 +22,6 @@ from fypa.viewer.assets import (
     _triangle_icon,
     _whatif_icon,
 )
-from fypa.viewer.prefs import save_adaptive_regulator_gain
 from fypa.viewer.theme import _T, current_theme_mode
 from fypa.viewer.widgets import _ClickAbsorbingPanel
 
@@ -405,8 +404,9 @@ class _EditorModeMixin:
             )
             return True
 
-    def _on_adaptive_gain_toggled(self, checked: bool) -> None:
-        save_adaptive_regulator_gain(checked)
+    def _on_adaptive_gain_toggled(self, _checked: bool) -> None:
+        # This design's choice, used by its next solve. The default for new
+        # designs is Settings > Solver's, which this leaves alone.
         self._refresh_solve_stale_overlay()
 
     def _position_editor_overlays(self) -> None:

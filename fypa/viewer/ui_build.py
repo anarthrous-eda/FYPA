@@ -320,7 +320,10 @@ class _UiBuildMixin:
             "colour swatch that opens a picker for the overlay's colour, "
             "and a wire-mesh / solid fill toggle on the right. Overlay, "
             "pads, components and designators can be split into separate "
-            "Top / Bottom rows with the split button."
+            "Top / Bottom rows with the split button. In Realistic the rows "
+            "have settings of their own and one eye each: their colours follow "
+            "Settings > Appearance until you pick one, and hiding Solder mask "
+            "shows the copper and laminate under it."
         )
         # Non-copper display layers - silkscreen, pads, vias, components and
         # designators. Same QListWidget-of-rows control as the Physical

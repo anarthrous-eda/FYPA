@@ -210,7 +210,7 @@ copy of the staged source without the optional native modules passed
 
 ## First-use NVIDIA setup
 
-**Settings → Performance → Use NVIDIA CUDA (experimental)** now sets up
+**Settings → Solver → Use NVIDIA CUDA (experimental)** now sets up
 CUDA in the launcher and board viewer. CPU is still the default. The
 checkbox changes the next solve and leaves the mesh quality alone.
 See [CUDA setup and limits](solve-cuda.md) for prerequisites and recovery.

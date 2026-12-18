@@ -1,18 +1,10 @@
-# 10. Importing a KiCad design (beta)
+# 10. Importing a KiCad design
 
 FYPA reads KiCad designs directly: the board (`.kicad_pcb`) for the copper,
 nets, stackup and parts, and the schematic (`.kicad_sch`) beside it for
 symbol fields, Do-not-populate marks and power symbols. After the import,
 everything works as it does for an Altium design: editor mode, Auto
 setup, the Sources & Sinks tab, What-If, reports, Reload Design.
-
-> **Beta.** KiCad import is new. It has been checked against KiCad's own
-> Gerber output (copper area within 0.02 % per layer, same position) on a
-> KiCad 7 board, and on a KiCad 10 board for connectivity (every net one
-> piece of copper, no two nets touching) and a full solve, but not yet on
-> many designs. Check the copper
-> on the **Board** tab against KiCad, and report anything that differs. The
-> **Design issues** panel carries a reminder note on every KiCad design.
 
 ## 10.1 Which KiCad versions
 
@@ -167,7 +159,7 @@ and CSV export use KiCad's own coordinates (Y down), so they can be placed
 in the layout as they are. Other coordinate readouts (probe, go-to, editor
 markers) show FYPA's Y.
 
-## 10.8 Known limits in the beta
+## 10.8 Known limits
 
 - **Custom pads** connect sources and sinks at their anchor pad; the
   shapes drawn on the pad are copper on its net. Trapezoid and chamfered

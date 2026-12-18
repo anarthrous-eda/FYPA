@@ -37,7 +37,14 @@ _VIA_NO_CURRENT_OPACITY_QS_KEY = "ui/via_no_current_opacity"
 _VIA_NO_CURRENT_OPACITY_DEFAULT = 0.4
 
 
+# Defaults for new designs (Settings > Solver). A design opened after this
+# starts from them; from then on it keeps its own values in Properties >
+# Analysis, and its result records what it was solved with. The adaptive
+# SMPS key predates the others and keeps its name so old settings files
+# and stores still read.
 _ADAPTIVE_REGULATOR_GAIN_QS_KEY = "solve/adaptive_regulator_gain"
+_DEFAULT_SOLVE_QUALITY_QS_KEY = "solve/default_quality"
+_DEFAULT_ELECTROTHERMAL_QS_KEY = "solve/default_electrothermal"
 
 
 # When enabled, the heavy mesh+solve+package runs in a child process so a cancel
@@ -1278,7 +1285,7 @@ def save_show_relief_axis(enabled: bool) -> None:
 
 
 def load_adaptive_regulator_gain() -> bool:
-    """Read whether manual solves should iterate SMPS regulator gain."""
+    """Read whether a new design starts with adaptive SMPS gain on."""
     try:
         from PySide6.QtCore import QSettings
         qs = QSettings(_THEME_QS_ORG, _THEME_QS_APP)
@@ -1299,7 +1306,7 @@ def load_adaptive_regulator_gain() -> bool:
 
 
 def save_adaptive_regulator_gain(enabled: bool) -> None:
-    """Persist the adaptive SMPS gain checkbox for next launch."""
+    """Persist the new-design default for adaptive SMPS gain."""
     try:
         from PySide6.QtCore import QSettings
         qs = QSettings(_THEME_QS_ORG, _THEME_QS_APP)
@@ -1309,6 +1316,75 @@ def save_adaptive_regulator_gain(enabled: bool) -> None:
             "Could not persist adaptive-regulator-gain preference (%s); "
             "ignoring.", e,
         )
+
+
+def load_default_solve_quality() -> str:
+    """Read the solve quality a new design starts with (``standard`` when
+    unset or not a known quality)."""
+    from fypa.solve_quality import QUALITY_NOTES
+    try:
+        from PySide6.QtCore import QSettings
+        qs = QSettings(_THEME_QS_ORG, _THEME_QS_APP)
+        val = qs.value(_DEFAULT_SOLVE_QUALITY_QS_KEY, "standard")
+        if isinstance(val, str) and val in QUALITY_NOTES:
+            return val
+    except Exception as e:
+        logging.getLogger(__name__).debug(
+            "Could not read default solve quality (%s); using standard.", e)
+    return "standard"
+
+
+def save_default_solve_quality(quality: str) -> None:
+    """Persist the solve quality a new design starts with."""
+    from fypa.solve_quality import QUALITY_NOTES
+    if quality not in QUALITY_NOTES:
+        raise ValueError(f"unknown solve quality {quality!r}")
+    try:
+        from PySide6.QtCore import QSettings
+        qs = QSettings(_THEME_QS_ORG, _THEME_QS_APP)
+        qs.setValue(_DEFAULT_SOLVE_QUALITY_QS_KEY, quality)
+    except Exception as e:
+        logging.getLogger(__name__).debug(
+            "Could not persist default solve quality (%s); ignoring.", e)
+
+
+def load_default_electrothermal() -> bool:
+    """Read whether a new design starts with the coupled electro-thermal
+    solve on (off when unset)."""
+    try:
+        from PySide6.QtCore import QSettings
+        qs = QSettings(_THEME_QS_ORG, _THEME_QS_APP)
+        val = qs.value(_DEFAULT_ELECTROTHERMAL_QS_KEY, False)
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, str):
+            return val.strip().lower() in ("1", "true", "yes", "on")
+        return bool(int(val))
+    except Exception as e:
+        logging.getLogger(__name__).debug(
+            "Could not read default electro-thermal preference (%s); "
+            "using default (off).", e)
+    return False
+
+
+def save_default_electrothermal(enabled: bool) -> None:
+    """Persist whether a new design starts with electro-thermal on."""
+    try:
+        from PySide6.QtCore import QSettings
+        qs = QSettings(_THEME_QS_ORG, _THEME_QS_APP)
+        qs.setValue(_DEFAULT_ELECTROTHERMAL_QS_KEY, bool(enabled))
+    except Exception as e:
+        logging.getLogger(__name__).debug(
+            "Could not persist default electro-thermal preference (%s); "
+            "ignoring.", e)
+
+
+def new_design_solve_defaults() -> dict:
+    """The SolveSettings fields a newly opened design takes from Settings >
+    Solver (adaptive SMPS gain is not a SolveSettings field: see
+    :func:`load_adaptive_regulator_gain`)."""
+    return {"quality": load_default_solve_quality(),
+            "electrothermal": load_default_electrothermal()}
 
 
 

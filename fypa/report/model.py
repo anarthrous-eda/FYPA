@@ -399,7 +399,7 @@ def design_rows(r: Report) -> list[tuple[str, str]]:
     rows = [("Project", r.prjpcb_path or r.project_name)]
     if r.pcbdoc_path and r.pcbdoc_path != r.prjpcb_path:
         rows.append(("PCB", r.pcbdoc_path))
-    source = {"kicad": "KiCad (beta)", "gerber": "Gerber files"}.get(r.source_kind)
+    source = {"kicad": "KiCad", "gerber": "Gerber files"}.get(r.source_kind)
     from fypa.design_source import is_board_only_path
     if not source and is_board_only_path(r.prjpcb_path):
         source = ("Altium PcbDoc without its project (no schematic PDN "

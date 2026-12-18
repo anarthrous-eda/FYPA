@@ -19,7 +19,7 @@ _EXAMPLES = (
     ("Sandbox (Altium)", "Sandbox/Sandbox.PrjPcb",
      "An Altium project, already set up, with copper test structures whose "
      "IR drop is known from their size"),
-    ("KiCad Sandbox (beta)", "KiCad_Sandbox/KiCad_Sandbox.kicad_pcb",
+    ("Sandbox (KiCad)", "KiCad_Sandbox/KiCad_Sandbox.kicad_pcb",
      "A minimal KiCad project for trying the KiCad import"),
 )
 

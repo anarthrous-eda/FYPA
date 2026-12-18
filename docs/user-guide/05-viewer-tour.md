@@ -166,29 +166,43 @@ limit - is counted on its own tab and in the design report, and the
 
 The Properties tab holds everything that defines **this design's solve**.
 
-- **Left - Base properties** (editable): what the real board is, set to
-  match your fabrication and operating conditions. *Physics* (board
-  temperature, copper resistivity and temperature coefficient, via
-  plating per via type, multi-pin coupling, the coupled electro-thermal
-  model, adaptive SMPS gain), *Conductive via fill* and *Stackup*
-  (per-layer copper thickness and resistivity). **Solve quality** sets
-  the mesh policy. The collapsed *Advanced* section holds the manual
-  Standard mesh and capacitor loop inductance settings. A changed field is outlined.
-  **Re-run Solver** (or **Run**) replaces the base result with one
-  solved from the new values. To try an alternative *without* changing
-  the base, make a What-If instead ([Section 9](09-what-if-scenarios.md)).
+- **Left - Base properties** (editable), in two sections:
+  - **Board** - what the real board is, set to match your fabrication and
+    operating conditions: *Assembly variant*, *Copper and via plating*
+    (copper resistivity and temperature coefficient, via plating per via
+    type), *Thermal* (board temperature, board heat transfer coefficient),
+    *Conductive via fill* and *Stackup* (per-layer copper thickness and
+    resistivity).
+  - **Analysis** - how FYPA solves this design: **Solve quality** (the
+    mesh policy), *Model* (multi-pin coupling resistance, fallback via
+    resistance, pad-area coupling weights, adaptive SMPS gain),
+    *Electro-thermal* (the coupled electro-thermal solve and heat
+    spreading) and the collapsed *Mesh settings* (manual Standard mesh,
+    adaptive mesh, micro-scale geometry). The heat transfer coefficient
+    under *Board > Thermal* is greyed until the electro-thermal solve is on.
+
+  A design you open starts its Analysis values from **Settings > Solver >
+  Defaults for new designs** (solve quality, electro-thermal, adaptive
+  SMPS gain). After that they belong to the design: changing them here
+  doesn't change the defaults, and the result records what it was solved
+  with. A changed field is outlined. **Re-run Solver** (or **Run**)
+  replaces the base result with one solved from the new values.
+  **Reset to defaults** puts back the values a newly opened design would
+  start with. To try an alternative *without* changing the base, make a
+  What-If instead ([Section 9](09-what-if-scenarios.md)). The capacitor
+  loop inductance settings are on the **Capacitors** tab, under the table.
 - **Right - design report** (read-only): what the solver was actually
   given - extracted record counts, the copper stackup, physics
   constants, the parsed `PDN_*` directives (click one to expand it),
   active nets, mesh and solver statistics, bridged nets and the
   annotation warnings / errors.
 
-Choose **Solve quality** before the first import in the launcher's
-**Settings** tab, or here in **Properties** for the next solve.
+Set the **Solve quality** new designs start with under **Settings >
+Solver**, or change it here in **Properties** for this design's next solve.
 
 | Mode | When to use it |
 |---|---|
-| **Standard** | Default 0.6 mm mesh, with manual overrides under *Advanced*. Your manual settings are kept when you switch modes. |
+| **Standard** | Default 0.6 mm mesh, with manual overrides under *Mesh settings*. Your manual settings are kept when you switch modes. |
 | **Accurate** | Recheck critical values on a finer 0.3 mm mesh. Allow more time and memory. |
 | **Draft (approximate)** | Test alternatives quickly. Large planes and narrow traces use a coarser mesh. Drops, losses and via currents can shift. Treat hotspot values as indicative only. |
 
@@ -219,9 +233,21 @@ Select the bottom layer to see its face in 2D. In 3D use the orientation cube
 to turn the board over, and switch between perspective and orthographic
 projection. Realistic uses the board thickness. Returning to Layers restores
 the spacing slider. The 3D models panel controls individual bodies or a whole
-side. Missing STEP files fall back to component outlines, with approximate
+side. Its **Model colours** box draws each STEP model in the colours its file
+gives it (faces the file leaves uncoloured stay grey); clear it for plain grey
+bodies. The choice is remembered. Missing STEP files fall back to component outlines, with approximate
 height when the footprint has no height data. The board remains usable while
-geometry loads. With incomplete artwork, check the message under Board Features.
+geometry loads, and a progress card in the corner shows while the realistic
+board is built (the first time on a large board takes a few seconds; the board
+artwork is then cached with the design). With incomplete artwork, check the
+message under Board Features.
+
+In Realistic, Board Features keeps its rows with settings of their own: pads,
+overlay (silkscreen and its text), solder mask, designators, vias and holes,
+each with one eye, a colour, transparency and the Top / Bottom split. A row's
+colour follows Settings > Appearance until you pick one. Silkscreen text and
+designators are drawn as printed, in Altium's stroke fonts or their TrueType
+face. The project saves the Realistic rows apart from the layer views' rows.
 
 Choose **Original** or **Blue** under Settings → Appearance, independently of
 Dark or Light. The same page sets the mask, metal finish and silkscreen for
@@ -710,9 +736,13 @@ bottom of the window.
   the View menu's *Board origin (0, 0) [shown / hidden]* marks the
   design's origin - the point every coordinate is measured from - with a
   circle and cross, off by default and remembered),
-  *General options*, *Performance* and *Experimental*. They persist
-  across launches. The design's base properties are on the Properties tab.
-  On 64-bit Windows, select **Performance → Use NVIDIA CUDA (experimental)**
+  *General options* and *Solver*. They persist across launches. The
+  *Solver* page (first in the launcher) holds *Defaults for new designs*
+  (solve quality, coupled electro-thermal solve, adaptive SMPS gain),
+  *Run and copper sensitivity*, *Performance and GPU* and *Experimental*.
+  The defaults only affect designs opened later; an open design keeps its
+  own values on the Properties tab.
+  On 64-bit Windows, select **Solver → Use NVIDIA CUDA (experimental)**
   for large DC solves. FYPA checks the GPU, downloads the libraries if
   needed (812 MiB) and tests them. Leave 2 GiB free. Untick the box to
   go back to the CPU. See [CUDA setup](../solve-cuda.md) for details.
@@ -766,7 +796,7 @@ shows its markers when clicked.
 | **Ctrl+S**   | Save the project (the dialog offers project-only or project+solution). |
 | **F5**       | Run: run the solver with the current setup and settings (the green button at the right-hand end of the tab row). |
 | **Ctrl+R**   | Reload the design: read the Altium or KiCad design from disk again and solve with the same setup (see [Section 1.6](01-sources-and-sinks.md#after-changing-the-design-in-altium)). |
-| **Ctrl+O**   | Open Design: an Altium or KiCad (beta) design, or a `.fypa` project; **Ctrl+Shift+L** for a clean open (see [Section 10](10-kicad-import.md) for KiCad). |
+| **Ctrl+O**   | Open Design: an Altium or KiCad design, or a `.fypa` project; **Ctrl+Shift+L** for a clean open (see [Section 10](10-kicad-import.md) for KiCad). |
 | **Ctrl+F**   | Find a part by designator or part number, or a pad as part-dash-pad (`U1-1`, or `U1.1`) (Board tab). Enter / **F3** next match, Shift+Enter / **Shift+F3** the one before, Esc closes. In editor mode a part is selected as if clicked; otherwise the yellow ring marks it. A pad is selected as if clicked, in either mode, and ringed. Only a real designator counts before the dash or dot, so a channel part `R63.4` is still found as a part. *Zoom to* frames it as well (2D). |
 
 The Help tab inside the viewer has the authoritative, always-current

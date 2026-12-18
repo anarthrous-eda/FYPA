@@ -39,7 +39,7 @@ OPEN_DESIGN_CLEAN_LABEL = "Open Design (&Clean)…"
 OPEN_DESIGN_CLEAN_SHORTCUT = "Ctrl+Shift+L"
 
 _DESIGN_TYPES = ("Altium project or board (*.PrjPcb *.PcbDoc);;"
-                 "KiCad project or board, beta (*.kicad_pro *.kicad_pcb)")
+                 "KiCad project or board (*.kicad_pro *.kicad_pcb)")
 DESIGN_FILTER = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pro *.kicad_pcb *.fypa);;"
                  f"{_DESIGN_TYPES};;FYPA project (*.fypa);;All files (*)")
 CLEAN_DESIGN_FILTER = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pro *.kicad_pcb);;"
@@ -78,14 +78,14 @@ def open_design_status_tip(auto_solve: bool, *, clean: bool = False) -> str:
     """Status tip for File > Open Design[ (Clean)]."""
     if clean:
         pick = ("Pick an Altium .PrjPcb or .PcbDoc, or a KiCad .kicad_pro or "
-                ".kicad_pcb (beta)")
+                ".kicad_pcb")
         then = ("ignore any cached design info or solution and the setup "
                 "saved beside the board (kept as a .bak), and read it again "
                 "from scratch")
         then += " and solve" if auto_solve else " (press Run when ready)"
     else:
         pick = ("Pick an Altium .PrjPcb or .PcbDoc, a KiCad .kicad_pro or "
-                ".kicad_pcb (beta), or a .fypa project")
+                ".kicad_pcb, or a .fypa project")
         then = ("reuse the cached solution if the design is unchanged, "
                 "otherwise read and solve" if auto_solve else
                 "load the design info, then press Run to run the simulation")
@@ -617,8 +617,13 @@ def _open_altium_project_at(
         return
 
     from dataclasses import replace
+    from fypa.viewer.prefs import new_design_solve_defaults
     try:
-        settings = replace(window._solve_settings, **window._mesh_form_values())
+        # A design opened here is new to this window: it starts from the
+        # Settings > Solver defaults, not the previous design's choices.
+        settings = replace(window._solve_settings,
+                           **{**window._mesh_form_values(),
+                              **new_design_solve_defaults()})
     except ValueError as exc:
         QMessageBox.warning(window, "Check mesh settings", str(exc))
         return

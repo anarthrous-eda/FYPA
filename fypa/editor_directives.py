@@ -712,6 +712,39 @@ def _resolve_regulator_terminals(ed, label, component_center, resolve_terminal,
     return tuple(terms), None
 
 
+def smps_gain(vout: float, vin: float | None, eff: float,
+              topo: str | None) -> float:
+    """Input-to-output current ratio of an SMPS: ``Vout / (Vin · η)``, or
+    ``1/η`` for an inverter or when nothing gives the input voltage."""
+    if topo != "INVERTER" and vin and vin > 0:
+        return vout / (vin * eff)
+    return 1.0 / eff
+
+
+def editor_regulator_gain(ed, vin: float | None) -> float | None:
+    """The gain :func:`_append_editor_regulators` gives an editor REGULATOR
+    whose input rail sits at ``vin`` (``None`` when nothing drives it), or
+    ``None`` for one it would skip. Lets the viewer estimate rail loads with
+    pending regulators without re-running the resolve."""
+    if ed.voltage is None or ed.voltage <= 0:
+        return None
+    efficiency = getattr(ed, "efficiency", None)
+    topology = getattr(ed, "smps_topology", None)
+    reg_type = (getattr(ed, "regulator_type", None) or "").upper() or (
+        "SMPS" if (efficiency or topology) else "LDO")
+    if reg_type == "LDO":
+        return 1.0
+    if reg_type != "SMPS":
+        return None
+    eff = float(efficiency) if efficiency else 1.0
+    if not (0.0 < eff <= 1.0):
+        return None
+    topo = (topology or "").upper() or None
+    if topo not in _SMPS_TOPOLOGIES:
+        topo = None
+    return smps_gain(float(ed.voltage), vin, eff, topo)
+
+
 def _append_editor_regulators(loaded, pending, rail_root, warnings) -> int:
     """Build a RegulatorSpec for each resolved editor regulator.
 
@@ -778,14 +811,12 @@ def _append_editor_regulators(loaded, pending, rail_root, warnings) -> int:
                                 f"{eff}; skipped.")
                 continue
             if topo == "INVERTER":
-                gain = 1.0 / eff
+                gain = smps_gain(vout, None, eff, topo)
             else:
                 adaptive = True
                 vin = supply.get(_rail(terms[2]) or "")
-                if vin and vin > 0:
-                    gain = vout / (vin * eff)
-                else:
-                    gain = 1.0 / eff
+                gain = smps_gain(vout, vin, eff, topo)
+                if not (vin and vin > 0):
                     warnings.append(
                         f"{label}: nothing drives the input rail "
                         f"{ed.in_p_net!r}, so the SMPS gain can't be derived "

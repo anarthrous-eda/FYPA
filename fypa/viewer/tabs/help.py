@@ -56,7 +56,7 @@ _HELP_SECTIONS: tuple[tuple[str, str], ...] = (
   <tr><td><kbd>B</kbd></td><td>Collapse / expand the side panel</td></tr>
   <tr><td><kbd>F5</kbd></td><td><i>Run</i> - the green button at the right-hand end of the tab row, on every tab</td></tr>
   <tr><td><kbd>Ctrl</kbd>+<kbd>R</kbd></td><td><i>Reload Design</i> - read the Altium or KiCad design from disk again and solve</td></tr>
-  <tr><td><kbd>Ctrl</kbd>+<kbd>O</kbd></td><td><i>Open Design</i> - an Altium or KiCad (beta) design or a <code>.fypa</code> project; <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> for a clean open</td></tr>
+  <tr><td><kbd>Ctrl</kbd>+<kbd>O</kbd></td><td><i>Open Design</i> - an Altium or KiCad design or a <code>.fypa</code> project; <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> for a clean open</td></tr>
   <tr><td><kbd>Shift</kbd>+<kbd>B</kbd></td><td>Collapse / expand the right-hand editor panel (editor mode)</td></tr>
   <tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td><i>Find</i> a part by designator or part number, or a pad (<i>U1-1</i>) - see below</td></tr>
   <tr><td><kbd>F3</kbd> / <kbd>Shift</kbd>+<kbd>F3</kbd></td><td>Next / previous Find match</td></tr>
@@ -100,9 +100,9 @@ are listed under <i>Editor mode</i> below.</p>
 <h3>Mouse controls</h3>
 <table>
   <tr><th>Gesture</th><th>Action</th></tr>
-  <tr><td>Right-button drag</td><td>Pan the view (in 2D it stops before the board leaves it)</td></tr>
-  <tr><td>Mouse wheel</td><td>Zoom in / out (around cursor in 2D, dolly camera in 3D)</td></tr>
-  <tr><td>Middle-button drag &uarr;/&darr;</td><td>Exponential zoom - drag up = zoom in, down = zoom out</td></tr>
+  <tr><td>Right-button drag</td><td>Pan the view - the point you grab stays under the cursor (in 2D it stops before the board leaves it)</td></tr>
+  <tr><td>Mouse wheel</td><td>Zoom in / out around the cursor</td></tr>
+  <tr><td>Middle-button drag &uarr;/&darr;</td><td>Exponential zoom around the press point - drag up = zoom in, down = zoom out</td></tr>
   <tr><td>Left click</td><td>Clear the yellow jump highlight (from a Vias/Nodes-tab Go)</td></tr>
 </table>
 
@@ -115,12 +115,21 @@ are listed under <i>Editor mode</i> below.</p>
     Voltage Drop mode, the difference (<code>Δ</code>) of the cursor's
     voltage from the voltage there. Release <kbd>Shift</kbd> to clear
     it.</td></tr>
+  <tr><td>Hold <kbd>Shift</kbd>+<kbd>Ctrl</kbd></td><td>Draw a <b>current cut</b>: release
+    to leave the line on the board, labelled with the current crossing it on
+    each visible layer, per net. The arrow at its middle is the positive
+    direction. Only layers and rails on screen count. Draw it across the
+    whole branch, both ends in a gap: an end on copper lets current flow
+    round it, so that net is marked <i>partial</i>. Across a branch the
+    figure is the current its loads draw (the solver's own conductances, so
+    two 1 A branches read exactly 2 A).</td></tr>
+  <tr><td><kbd>Shift</kbd>+<kbd>C</kbd></td><td>Clear every current cut</td></tr>
 </table>
 
 <h3>3D mode only</h3>
 <table>
   <tr><th>Gesture</th><th>Action</th></tr>
-  <tr><td><kbd>Shift</kbd> + right-button drag</td><td>Rotate (orbit the camera around the board centre)</td></tr>
+  <tr><td><kbd>Shift</kbd> + right-button drag</td><td>Rotate around the point under the cursor, which stays where it is on screen</td></tr>
 </table>
 
 <h3>Editor mode <span class='muted'>(2D only)</span></h3>
@@ -350,18 +359,23 @@ sources and sinks on the Board instead.</p>
 """),
     ("Properties", """
 <p>Everything that defines this design's solve. <b>Left - Base
-properties:</b> what the real board is - physics (temperature, copper
-resistivity, via plating, electro-thermal), conductive via fill and
-per-layer copper thickness and resistivity, with mesh accuracy and the
-capacitor loop-inductance knobs under a collapsed <b>Advanced</b> section.
-Edited fields are outlined; <b>Re-run Solver</b> (or Run) replaces the
-base result with one solved from the new values. To try alternatives
-without changing the base, use What-Ifs. <b>Right:</b> a read-only
+properties</b>, in two sections. <b>Board:</b> what the real board is -
+assembly variant, copper and via plating, thermal (board temperature, heat
+transfer coefficient), conductive via fill and per-layer copper thickness
+and resistivity. <b>Analysis:</b> how FYPA solves this design - solve
+quality, model options (coupling, adaptive SMPS gain), the electro-thermal
+solve and a collapsed <b>Mesh settings</b> section. A design you open
+starts its Analysis values from Settings &gt; Solver &gt; Defaults for new
+designs, then keeps its own. Edited fields are outlined; <b>Re-run
+Solver</b> (or Run) replaces the base result with one solved from the new
+values. To try alternatives without changing the base, use What-Ifs. The
+capacitor loop-inductance settings are on the Capacitors tab.
+<b>Right:</b> a read-only
 report of what the solver was given: extracted records, stackup, physics
 constants, parsed PDN_* directives (collapsible), active nets, solver
 diagnostics, warnings / errors.</p>
 <p><b>Solve quality</b> defaults to <b>Standard</b> (0.6 mm, with manual
-mesh settings under Advanced). <b>Accurate</b> uses a finer 0.3 mm mesh.
+mesh settings under Mesh settings). <b>Accurate</b> uses a finer 0.3 mm mesh.
 <b>Draft</b> is approximate. It coarsens planes and traces, which can
 change drops, losses and via currents. Its hotspots are indicative only.
 Check critical results in Accurate. Peak current density depends on the
@@ -581,11 +595,13 @@ filterable by level. <b>Clear</b> empties the list without touching
 <code>fypa.log</code>.</p>
 """),
     ("Settings", """
-<p>Application preferences - how FYPA looks and behaves: appearance,
-display options, general behaviour, performance and experimental options.
-They persist across launches and never change a solve result. The design's
-base properties are on the Properties tab. Before opening a board, the
-launcher also offers Solve quality for the initial import.</p>
+<p>Application preferences, saved on this computer: appearance, display
+options, general behaviour and the <b>Solver</b> page - defaults for new
+designs (solve quality, electro-thermal, adaptive SMPS gain), Run and
+copper sensitivity, performance and GPU, and experimental options. The
+defaults apply to designs you open later; they never change a result
+already on screen. An open design's own inputs are on the Properties
+tab.</p>
 """),
     ("What-Ifs", """
 <p>Try a change and see whether it helps or hurts, without losing the

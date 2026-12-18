@@ -77,7 +77,7 @@ __version__ = "2.1.0"
 _PROJECT_ARG_HELP = ("Design to load: an Altium .PrjPcb, an Altium .PcbDoc on its "
                      "own (board only: no schematic PDN_* parameters or variants "
                      "- use the .PrjPcb when you have it), or a KiCad .kicad_pcb "
-                     "/ .kicad_pro (beta)")
+                     "/ .kicad_pro")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -160,7 +160,7 @@ def _build_parser() -> argparse.ArgumentParser:
             help="Select the linear solver for this session. CUDA is experimental, "
                  "requires the optional NVIDIA runtime on Windows and falls back "
                  "to the CPU. Overrides FYPA_CUDSS and the GUI preference. "
-                 "Enable CUDA in Settings > Performance to install the libraries.",
+                 "Enable CUDA in Settings > Solver to install the libraries.",
         )
         sp_.add_argument(
             "--quality", choices=tuple(QUALITY_NOTES), type=str.lower,
@@ -945,6 +945,10 @@ def _settings_fingerprint(settings=None) -> dict:
         settings = SolveSettings()
     from dataclasses import asdict, is_dataclass
     raw = asdict(settings) if is_dataclass(settings) else dict(settings)
+    # Added after solves were cached: left out while unused, so those
+    # caches keep their key.
+    if not raw.get("regulators_lumped"):
+        raw.pop("regulators_lumped", None)
     return {k: raw[k] for k in sorted(raw)}
 
 

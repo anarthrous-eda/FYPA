@@ -8980,3 +8980,119 @@ def test_solve_settings_carry_the_run_choice():
         _loader.SolveSettings().apply_to_modules()
     assert _loader.RUN_LOADS_OFF == frozenset()
     assert _loader.COPPER_SENSITIVITY is True
+
+
+# --- Regulators lumped into a load on their input (SolveSettings.regulators_lumped)
+
+def _lumped_board():
+    # 12V (net 1) fed by J1 with load U4 (0.5 A); U10 12V -> 3V3 (net 2,
+    # gain 0.3, Iq 10 mA) with load U1 (1 A); U11 3V3 -> 1V0 (net 3, gain
+    # 0.5) with load U3 (2 A).
+    import dataclasses
+    u10 = dataclasses.replace(_reg_spec(2, 1, 0, "U10"), gain=0.3,
+                              quiescent_current=0.01)
+    u11 = dataclasses.replace(_reg_spec(3, 2, 0, "U11"), gain=0.5)
+    u4 = dataclasses.replace(_two_terminal_sink(1, 0, des="U4"), current=0.5)
+    u3 = dataclasses.replace(_two_terminal_sink(3, 0, des="U3"), current=2.0)
+    return _fake_loaded([
+        _two_terminal_source(1, 0), u4, u10, _two_terminal_sink(2, 0, des="U1"),
+        u11, u3,
+    ], ["GND", "12V", "3V3", "1V0"])
+
+
+@pytest.fixture
+def _lumped(monkeypatch):
+    def _set(*labels, off=()):
+        monkeypatch.setattr(_loader, "RUN_REGULATORS_LUMPED",
+                            frozenset(x.upper() for x in labels))
+        monkeypatch.setattr(_loader, "RUN_LOADS_OFF",
+                            frozenset(x.upper() for x in off))
+    return _set
+
+
+def _excluded(loaded):
+    return {d.designator for d in loaded.annotations.directives
+            if d.solve_excluded}
+
+
+def test_lumped_regulator_leaves_out_its_output_and_draws_its_loads(_lumped):
+    _lumped("U10")
+    loaded = _lumped_board()
+    assert _flag_open_loop_rails(loaded) == []       # no design fault
+    # U10, and everything beyond it, is left out of the FEM ...
+    assert _excluded(loaded) == {"U10", "U1", "U11", "U3"}
+    # ... and a load on its input stands in for it: 0.3 x (1 A + U11's
+    # 0.5 x 2 A) + 10 mA.
+    ((label, stand_in),) = loaded.lumped_regulators
+    assert label == "U10"
+    assert isinstance(stand_in, SinkSpec)
+    assert stand_in.current == pytest.approx(0.3 * (1.0 + 0.5 * 2.0) + 0.01)
+    assert {p.net_index for p in stand_in.p.pins} == {1}     # its input
+
+
+def test_lumped_current_counts_only_the_ticked_loads(_lumped):
+    _lumped("U10", off=("U3",))
+    loaded = _lumped_board()
+    _flag_open_loop_rails(loaded)
+    ((_label, stand_in),) = loaded.lumped_regulators
+    assert stand_in.current == pytest.approx(0.3 * 1.0 + 0.01)
+
+
+def test_lumping_a_nested_regulator_keeps_the_rails_above(_lumped):
+    _lumped("U11")
+    loaded = _lumped_board()
+    _flag_open_loop_rails(loaded)
+    assert _excluded(loaded) == {"U11", "U3"}
+    ((label, stand_in),) = loaded.lumped_regulators
+    assert label == "U11" and stand_in.current == pytest.approx(1.0)
+    assert {p.net_index for p in stand_in.p.pins} == {2}
+
+
+def test_lumped_regulator_with_no_ticked_load_beyond_is_just_left_out(_lumped):
+    _lumped("U11", off=("U3",))
+    loaded = _lumped_board()
+    _flag_open_loop_rails(loaded)
+    assert loaded.lumped_regulators == []
+    assert _excluded(loaded) == {"U11", "U3"}
+
+
+def test_lumping_is_reconciled_on_the_next_run(_lumped):
+    loaded = _lumped_board()
+    _lumped("U10")
+    _flag_open_loop_rails(loaded)
+    _lumped()
+    _flag_open_loop_rails(loaded)
+    assert _excluded(loaded) == set()
+    assert loaded.lumped_regulators == []
+
+
+def test_lumped_external_fet_stage_draws_from_its_vin_pads():
+    import dataclasses
+    # An external-FET stage's IN_P is its switch node (net 4); its VIN-side
+    # pads are on net 1.
+    reg = dataclasses.replace(_reg_spec(2, 4, 0, "U20"), cut_resistance=0.01,
+                              vin_sense_p=_term(1), vin_sense_n=_term(0))
+    stand_in = _loader._lumped_stand_in(reg, 0.25)
+    assert {p.net_index for p in stand_in.p.pins} == {1}
+    assert stand_in.current == 0.25
+    plain = _loader._lumped_stand_in(_reg_spec(2, 1, 0, "U21"), 0.1)
+    assert {p.net_index for p in plain.p.pins} == {1}
+
+
+def test_solve_settings_carry_the_lumped_regulators():
+    s = _loader.SolveSettings(regulators_lumped=("u10",))
+    try:
+        s.apply_to_modules()
+        assert _loader.RUN_REGULATORS_LUMPED == frozenset({"U10"})
+    finally:
+        _loader.SolveSettings().apply_to_modules()
+    assert _loader.RUN_REGULATORS_LUMPED == frozenset()
+
+
+def test_unused_lumping_leaves_the_solve_cache_key_alone():
+    from fypa.cli import _settings_fingerprint
+    assert "regulators_lumped" not in _settings_fingerprint(
+        _loader.SolveSettings())
+    assert _settings_fingerprint(
+        _loader.SolveSettings(regulators_lumped=("U10",))
+    )["regulators_lumped"] == ("U10",)

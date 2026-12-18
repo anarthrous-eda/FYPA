@@ -284,6 +284,10 @@ def base_fingerprint(settings, stackup_overrides: dict | None = None,
         s = dataclasses.asdict(settings)
     else:
         s = dict(settings or {})
+    # Added after scenarios were saved: left out while unused, so those
+    # scenarios stay up to date.
+    if not s.get("regulators_lumped"):
+        s.pop("regulators_lumped", None)
     doc = {
         "settings": s,
         "stackup": {str(k): v for k, v in sorted(

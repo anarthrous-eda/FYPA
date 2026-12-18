@@ -15,6 +15,7 @@ from fypa.altium.extract import paused_gc
 from fypa.solve_quality import has_draft_result
 from fypa.viewer.assets import _load_app_icon
 from fypa.viewer.copper_pick import _CopperPickMixin
+from fypa.viewer.current_cuts import _CurrentCutMixin
 from fypa.viewer.design_fetch import _DesignFetchMixin
 from fypa.viewer.diagnostics import (
     _activate_mesh_failure_layer,
@@ -98,6 +99,7 @@ class PdnViewer(
     _MarqueeMixin,
     _PendingRailsMixin,
     _ProbeMixin,
+    _CurrentCutMixin,
     _FileMenuMixin,
     _ReportExportMixin,
     _DesignFetchMixin,
@@ -510,6 +512,11 @@ class PdnViewer(
         # cursor's dx / dy from it and, in Voltage / Voltage Drop mode, the
         # voltage difference (Δ).
         self._measure_anchor_xy: tuple[float, float] | None = None
+        # Its last far end, and whether Ctrl turned it into a current cut.
+        self._measure_end_xy: tuple[float, float] | None = None
+        self._measure_cut = False
+        # Current cuts left on the board (fypa/viewer/current_cuts.py).
+        self._current_cuts: list[dict] = []
 
         self._build_ui()
         self._init_find_bar()
@@ -852,6 +859,10 @@ class PdnViewer(
             self._solve_settings = new_settings
             if getattr(self, "_solve_quality_combo", None) is not None:
                 self._restore_mesh_controls()
+            # Adaptive SMPS gain is the design's own too, but lives outside
+            # SolveSettings: follow what this result was solved with.
+            self._show_design_adaptive_gain(
+                metadata, new_design=is_import or project is not None)
             self._via_current_warn_a = warn_a
             self._display_percentile_high = pct
             self._has_adaptive_smps = _viewer_has_adaptive_smps(

@@ -706,18 +706,22 @@ class _MarkerOverlayMixin:
             if not p_pins or not n_pins:
                 continue
 
-            # Find the first pin on a visible layer for each terminal.
-            def _pick_pin(pins: list[dict]) -> dict | None:
-                for pin in pins:
-                    if pin.get("layer_id") in target_layer_ids:
-                        return pin
-                # fall back to any pin that has an associated visible phys
-                return pins[0] if pins else None
+            # Each terminal's pins on a visible layer (all of them when none
+            # is). The bar ends at their centroid, the same anchor the dashed
+            # P-to-N link uses (see _centroid3 in vias.py); ending at one pin
+            # instead left the bar and the link pointing at different pads
+            # on a multi-pin side such as a FET's source pins.
+            def _visible_pins(pins: list[dict]) -> list[dict]:
+                return ([p for p in pins
+                         if p.get("layer_id") in target_layer_ids]
+                        or pins)
 
-            p_pin = _pick_pin(p_pins)
-            n_pin = _pick_pin(n_pins)
-            if p_pin is None or n_pin is None:
-                continue
+            p_vis = _visible_pins(p_pins)
+            n_vis = _visible_pins(n_pins)
+            # The first visible pin of each side stands for the side's net,
+            # layer and voltage sample.
+            p_pin = p_vis[0]
+            n_pin = n_vis[0]
 
             # Skip if neither terminal pin is on the rail.
             if rail_members:
@@ -726,10 +730,10 @@ class _MarkerOverlayMixin:
                 if p_net not in rail_members and n_net not in rail_members:
                     continue
 
-            x1 = float(p_pin.get("x_mm", 0.0))
-            y1 = float(p_pin.get("y_mm", 0.0))
-            x2 = float(n_pin.get("x_mm", 0.0))
-            y2 = float(n_pin.get("y_mm", 0.0))
+            x1 = sum(float(p.get("x_mm", 0.0)) for p in p_vis) / len(p_vis)
+            y1 = sum(float(p.get("y_mm", 0.0)) for p in p_vis) / len(p_vis)
+            x2 = sum(float(p.get("x_mm", 0.0)) for p in n_vis) / len(n_vis)
+            y2 = sum(float(p.get("y_mm", 0.0)) for p in n_vis) / len(n_vis)
 
             phys1 = id_to_phys.get(p_pin.get("layer_id"))
             phys2 = id_to_phys.get(n_pin.get("layer_id"))

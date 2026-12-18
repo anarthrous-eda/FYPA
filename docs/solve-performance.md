@@ -54,7 +54,7 @@ Standard targets five. All modes keep pad and via grading, double
 precision and support for Copper ROI. Peak current density is
 mesh-sensitive in every mode. No fixed error bound applies to a new board.
 
-**Settings → Run and copper sensitivity** controls Copper ROI separately.
+**Settings → Solver → Run and copper sensitivity** controls Copper ROI separately.
 Skipping sensitivity saves work and removes the ROI ranking. Sharing
 a field between identical terminals preserves the per-load result.
 One field per rail instead ranks copper by its effect on the group's
@@ -64,8 +64,8 @@ ROI contributions. Turn off grouping and trimming for full per-load
 fields. These options leave the forward voltages unchanged for a fixed
 set of active loads. Excluding a load changes the circuit being solved.
 
-The launcher's **Settings** tab sets quality for the first import.
-Change it under **Properties** for the next solve. The manual mesh fields
+**Settings → Solver → Defaults for new designs** sets the quality a design
+starts with. Change one design's under **Properties** for its next solve. The manual mesh fields
 are available in Standard. Choosing a fixed preset preserves those values.
 The title bar identifies a displayed Draft solution even while the form
 contains pending edits. HTML, PDF and JSON reports record the solved mode.

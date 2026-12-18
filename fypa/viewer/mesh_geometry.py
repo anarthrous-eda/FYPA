@@ -461,6 +461,48 @@ class _FastTriSampler:
         val = t * self._va[ti] + u * self._vb[ti] + w * self._vc[ti]
         return np.ma.masked_array(float(val), mask=False)
 
+    def sample_many(self, xs, ys, *, exact_locate: bool = False
+                    ) -> tuple[np.ndarray, np.ndarray]:
+        """Vectorised :meth:`__call__` and :meth:`locate` over many points:
+        ``(values, triangles)``. ``values[i]`` is NaN where ``__call__``
+        would be masked; ``triangles[i]`` is the containing triangle, or
+        ``-1`` when none of the nearest candidates holds the point. With
+        ``exact_locate`` those ``-1`` entries are settled exactly, so
+        ``triangles`` matches :meth:`locate` point for point (a full pass
+        per such point - leave it off unless the triangle is needed). One
+        k-d tree query for the whole batch, so the relief hover's ray march
+        costs one call per layer instead of hundreds of scalar ones."""
+        xs = np.asarray(xs, dtype=np.float64).ravel()
+        ys = np.asarray(ys, dtype=np.float64).ravel()
+        n = xs.size
+        if n == 0:
+            return np.zeros(0), np.zeros(0, dtype=np.intp)
+        _d, idx = self._tree.query(np.column_stack([xs, ys]), k=self._k)
+        idx = idx.reshape(n, -1)
+        px = xs[:, None] - self._ax[idx]
+        py = ys[:, None] - self._ay[idx]
+        v0x, v0y = self._v0x[idx], self._v0y[idx]
+        v1x, v1y = self._v1x[idx], self._v1y[idx]
+        inv = self._inv_det[idx]
+        u = (px * v1y - v1x * py) * inv
+        w = (v0x * py - px * v0y) * inv
+        t = 1.0 - u - w
+        min_w = np.minimum(np.minimum(t, u), w)
+        min_w[inv == 0.0] = -np.inf
+        j = np.argmax(min_w, axis=1)
+        rows = np.arange(n)
+        ti = idx[rows, j]
+        tj, uj, wj, mw = t[rows, j], u[rows, j], w[rows, j], min_w[rows, j]
+        values = tj * self._va[ti] + uj * self._vb[ti] + wj * self._vc[ti]
+        values = np.where(mw < -0.5, np.nan, values)
+        tris = np.where(mw >= -self._LOCATE_EPS, ti, -1).astype(np.intp)
+        if exact_locate:
+            # Points none of the nearest centroids' triangles hold: settle
+            # each exactly, as locate() does (near the mesh edge only).
+            for i in np.flatnonzero(tris < 0):
+                tris[i] = self.locate(float(xs[i]), float(ys[i]))
+        return values, tris
+
 
 
 

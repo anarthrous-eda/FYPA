@@ -18,6 +18,13 @@ wide at every zoom. A draw (:class:`SurfaceDraw`) names a buffer, its colour
 and its material, a z added to its vertices and a sign for its normals' z (one
 flat buffer serves the board's top face and, turned over, its bottom one).
 
+A buffer may instead be :data:`COLOUR_STRIDE` wide: the same 8 floats, then a
+colour (r, g, b) and a weight (0..1) giving how much of it replaces the draw's
+own colour. Component bodies use this for their STEP models' colours; a face
+the model leaves uncoloured has weight 0 and takes the draw's colour. A draw
+with ``own_colours`` off ignores the extra columns, so the colours switch on
+and off without uploading again.
+
 A draw can also name one of the viewer's per-layer copper buffers
 (:meth:`GLMeshViewer.set_copper_geometry`), which hold bare xy: it is lit as
 a flat face, so the copper already on the GPU is drawn again without a copy.
@@ -38,6 +45,9 @@ import numpy as np
 
 #: Floats a vertex: position, normal, bevel offset.
 STRIDE = 8
+#: Floats a vertex of a buffer with its own colours: the above, then colour
+#: (r, g, b) and its weight.
+COLOUR_STRIDE = STRIDE + 4
 #: The tilt of a bevel strip's normal from the face's (degrees): how steep the
 #: copper's edge is lit as.
 BEVEL_TILT_DEG = 50.0
@@ -57,14 +67,17 @@ VERTEX_SRC = """
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_nrm;
 layout(location = 2) in vec2 a_off;
+layout(location = 3) in vec4 a_col;
 uniform mat4 u_mvp;
 uniform float u_z;
 uniform float u_nz;
 uniform float u_bevel;
 out vec3 v_pos;
 out vec3 v_nrm;
+out vec4 v_col;
 void main() {
     vec3 p = a_pos;
+    v_col = a_col;
     p.xy += a_off * u_bevel;
     p.z += u_z;
     v_pos = p;
@@ -77,6 +90,7 @@ FRAGMENT_SRC = """
 #version 330 core
 in vec3 v_pos;
 in vec3 v_nrm;
+in vec4 v_col;
 uniform vec4 u_color;
 uniform float u_metal;
 uniform float u_gloss;
@@ -109,7 +123,8 @@ void main() {
     float ndh = max(dot(n, h), 0.0);
     float shin = mix(6.0, 220.0, u_gloss * u_gloss);
     float lobe = pow(ndh, shin) * (shin + 8.0) / 40.0;
-    vec3 base = u_color.rgb;
+    // A vertex's own colour (a STEP model's) over the draw's, by its weight.
+    vec3 base = mix(u_color.rgb, v_col.rgb, clamp(v_col.a, 0.0, 1.0));
     // The normal and the reflection in the camera's frame (for the studio).
     vec3 nc = vec3(dot(n, u_right), dot(n, u_up), dot(n, u_back));
     vec3 vc = vec3(dot(v, u_right), dot(v, u_up), dot(v, u_back));
@@ -138,7 +153,9 @@ class SurfaceDraw:
     ``("copper", k)`` for the viewer's copper buffer *k* (bare xy, lit as a
     face whose normal is +z times *nz*). *metal* draws it as a metal (its
     colour the reflection's tint); *gloss* 0 is matte, 1 polished; *spec*
-    scales the highlight. *base*: an opaque solid that writes depth (3D)."""
+    scales the highlight. *base*: an opaque solid that writes depth (3D).
+    *own_colours*: draw a :data:`COLOUR_STRIDE` buffer's own vertex colours
+    (off: all in *rgba*)."""
     key: object
     rgba: tuple[float, float, float, float]
     z: float = 0.0
@@ -147,6 +164,7 @@ class SurfaceDraw:
     gloss: float = 0.4
     spec: float = 0.5
     base: bool = False
+    own_colours: bool = True
 
 
 def flat_vertices(tris_xy: np.ndarray, z: float = 0.0) -> np.ndarray:
@@ -156,6 +174,21 @@ def flat_vertices(tris_xy: np.ndarray, z: float = 0.0) -> np.ndarray:
     out[:, :2] = xy
     out[:, 2] = z
     out[:, 5] = 1.0
+    return out
+
+
+def with_colours(verts: np.ndarray, rgb: np.ndarray | None = None) -> np.ndarray:
+    """*verts* (``(n, STRIDE)``) widened to :data:`COLOUR_STRIDE`, with a
+    colour per vertex from *rgb* (``(n, 3)``; NaN rows, or None, for none:
+    those take the draw's colour)."""
+    v = np.asarray(verts, np.float32).reshape(-1, STRIDE)
+    out = np.zeros((len(v), COLOUR_STRIDE), np.float32)
+    out[:, :STRIDE] = v
+    if rgb is not None:
+        rgb = np.asarray(rgb, np.float32).reshape(-1, 3)
+        own = np.isfinite(rgb).all(axis=1)
+        out[own, STRIDE:STRIDE + 3] = np.clip(rgb[own], 0.0, 1.0)
+        out[own, STRIDE + 3] = 1.0
     return out
 
 
@@ -299,11 +332,14 @@ class LitSurfacePass:
         return buf is not None and buf["version"] == version
 
     def set_geometry(self, key, verts: np.ndarray, version=None) -> None:
-        arr = np.ascontiguousarray(verts, dtype=np.float32).reshape(-1, STRIDE)
+        arr = np.ascontiguousarray(verts, dtype=np.float32)
+        stride = COLOUR_STRIDE if arr.ndim == 2 and arr.shape[1] == COLOUR_STRIDE else STRIDE
+        arr = arr.reshape(-1, stride)
         buf = self._bufs.get(key)
         if buf is None:
             buf = self._bufs[key] = {"vbo": None}
         buf["n"] = int(arr.shape[0])
+        buf["stride"] = stride
         buf["version"] = version
         buf["pending"] = arr
 
@@ -432,17 +468,26 @@ class LitSurfacePass:
                     buf["vbo"].release()
                     GL.glDisableVertexAttribArray(1)
                     GL.glDisableVertexAttribArray(2)
+                    GL.glDisableVertexAttribArray(3)
                     GL.glVertexAttrib3f(1, 0.0, 0.0, 1.0)
                     GL.glVertexAttrib2f(2, 0.0, 0.0)
+                    GL.glVertexAttrib4f(3, 0.0, 0.0, 0.0, 0.0)
                 else:
                     buf = self._bufs.get(d.key)
                     if buf is None or buf["vbo"] is None or buf["n"] <= 0:
                         continue
+                    stride = buf.get("stride", STRIDE)
+                    attribs = [(3, 0), (3, 12), (2, 24)]
+                    if stride == COLOUR_STRIDE and d.own_colours:
+                        attribs.append((4, STRIDE * 4))
+                    else:
+                        GL.glDisableVertexAttribArray(3)
+                        GL.glVertexAttrib4f(3, 0.0, 0.0, 0.0, 0.0)
                     buf["vbo"].bind()
-                    for i, (size, off) in enumerate(((3, 0), (3, 12), (2, 24))):
+                    for i, (size, off) in enumerate(attribs):
                         GL.glEnableVertexAttribArray(i)
                         GL.glVertexAttribPointer(i, size, GL.GL_FLOAT, GL.GL_FALSE,
-                                                 STRIDE * 4, ctypes.c_void_p(off))
+                                                 stride * 4, ctypes.c_void_p(off))
                     buf["vbo"].release()
                 r, g, b, a = (float(c) for c in d.rgba)
                 GL.glUniform4f(loc["u_color"], r, g, b, a)
@@ -457,7 +502,7 @@ class LitSurfacePass:
                 GL.glDisable(GL.GL_POLYGON_OFFSET_FILL)
                 GL.glDepthMask(GL.GL_TRUE)
                 GL.glDepthFunc(GL.GL_LESS)
-            for i in range(3):
+            for i in range(4):
                 GL.glDisableVertexAttribArray(i)
             GL.glDisable(GL.GL_BLEND)
             vao.release()

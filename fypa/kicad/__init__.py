@@ -1,4 +1,4 @@
-"""KiCad project import for FYPA (beta).
+"""KiCad project import for FYPA.
 
 Reads KiCad's S-expression board / schematic files (``.kicad_pcb`` /
 ``.kicad_sch``) and adapts them into the same

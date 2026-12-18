@@ -4,14 +4,10 @@ from __future__ import annotations
 
 from fypa.altium_viewer import PdnViewer
 from fypa.project_file import ProjectFile
+from fypa.viewer.panels.overlays import _OverlayPanelMixin
 
 
-class _OverlayViewerStub:
-    _init_overlay_state = PdnViewer._init_overlay_state
-    _load_overlay_colors_from_project = PdnViewer._load_overlay_colors_from_project
-    _load_overlay_visibility_from_project = (
-        PdnViewer._load_overlay_visibility_from_project
-    )
+class _OverlayViewerStub(_OverlayPanelMixin):
     _store_viewer_settings = PdnViewer._store_viewer_settings
 
     def __init__(self) -> None:

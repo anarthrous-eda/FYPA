@@ -50,7 +50,8 @@ MU0_H_PER_MM = 4π × 10⁻¹⁰      # μ0 = 4π×10⁻⁷ H/m
 
 See [fypa/caploop/constants.py](../fypa/caploop/constants.py) for the user
 knobs (`CapLoopSettings`), which persist in the `.fypa` project file's
-`viewer_settings` and are edited in the Settings tab. They are *analysis*
+`viewer_settings` and are edited under *Loop inductance settings* below the
+Capacitors tab's table (applied by **Re-run Capacitor Check**). They are *analysis*
 parameters: changing them never invalidates the voltage solve.
 
 ## Finding the capacitors

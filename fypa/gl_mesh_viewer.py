@@ -576,6 +576,23 @@ def _marker_drop_cursor(color: str, up: bool, dpr: float,
     return cur
 
 
+_Vec3 = tuple[float, float, float]
+
+
+def _v3_combine(base: _Vec3, *terms: tuple[float, _Vec3]) -> _Vec3:
+    """``base + sum(k * v for k, v in terms)`` for 3-vectors."""
+    x, y, z = base
+    for k, v in terms:
+        x += k * v[0]
+        y += k * v[1]
+        z += k * v[2]
+    return x, y, z
+
+
+def _v3_dot(a: _Vec3, b: _Vec3) -> float:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
 @dataclass
 class LegendRow:
     """One clickable row in the top-right legend chip.
@@ -928,6 +945,66 @@ class CopperDraw:
     under: bool
     passes: list = field(default_factory=list)
     depth: bool = False
+
+
+def _segment_hits_rect(p0: tuple[float, float], p1: tuple[float, float],
+                       r: QRectF) -> bool:
+    """Whether the screen segment ``p0`` -> ``p1`` touches rectangle ``r``
+    (Liang-Barsky clip)."""
+    x0, y0 = p0
+    dx, dy = p1[0] - x0, p1[1] - y0
+    t0, t1 = 0.0, 1.0
+    for p, q in ((-dx, x0 - r.left()), (dx, r.right() - x0),
+                 (-dy, y0 - r.top()), (dy, r.bottom() - y0)):
+        if p == 0.0:
+            if q < 0.0:
+                return False
+            continue
+        t = q / p
+        if p < 0.0:
+            t0 = max(t0, t)
+        else:
+            t1 = min(t1, t)
+        if t0 > t1:
+            return False
+    return True
+
+
+def _place_label_rect(candidates: list[QRectF], placed: list[QRectF],
+                      segments: list[tuple[tuple[float, float],
+                                           tuple[float, float]]],
+                      bounds: QRectF, gap: float = 4.0) -> QRectF:
+    """Where to put a label box (screen px): the first of ``candidates``
+    (preferred spots, best first), each also tried a row at a time below
+    and above and a box-width aside, that - kept inside ``bounds`` - covers
+    no label already ``placed`` and no line in ``segments``. When every spot
+    collides, the first candidate (in bounds) wins."""
+
+    def inside(r: QRectF) -> QRectF:
+        dx = dy = 0.0
+        if r.width() < bounds.width():
+            dx = max(bounds.left() + 2.0 - r.left(),
+                     min(0.0, bounds.right() - 2.0 - r.right()))
+        if r.height() < bounds.height():
+            dy = max(bounds.top() + 2.0 - r.top(),
+                     min(0.0, bounds.bottom() - 2.0 - r.bottom()))
+        return r.translated(dx, dy)
+
+    def free(r: QRectF) -> bool:
+        grown = r.adjusted(-gap, -gap, gap, gap)
+        return (not any(grown.intersects(p) for p in placed)
+                and not any(_segment_hits_rect(a, b, grown)
+                            for a, b in segments))
+
+    for rect in candidates:
+        row, col = rect.height() + gap, rect.width() + gap
+        for ox, oy in ((0, 0), (0, 1), (0, -1), (1, 0), (-1, 0), (0, 2),
+                       (0, -2), (1, 1), (-1, 1), (1, -1), (-1, -1), (0, 3),
+                       (0, -3)):
+            r = inside(rect.translated(ox * col, oy * row))
+            if free(r):
+                return r
+    return inside(candidates[0])
 
 
 class GLMeshViewer(OffscreenGLWidget):
@@ -1321,15 +1398,17 @@ class GLMeshViewer(OffscreenGLWidget):
         self._right_press_pitch: float = 0.0
         self._right_press_shift: bool = False
         self._right_is_dragging: bool = False
-        # Middle-button press: drag up = zoom in, drag down = zoom out.
-        # In 2D this scales mm/pixel around the world point under the
-        # press cursor. In 3D this dollies the camera in/out (pivots
-        # around the camera target, which is the simplest sensible
-        # behaviour without doing per-frame ray-casts).
+        # 3D: the board point under the press cursor - orbit pivots on it.
+        self._right_press_pivot: tuple[float, float, float] = (0.0, 0.0, 0.0)
+        # Middle-button press: drag up = zoom in, drag down = zoom out,
+        # about the point under the press cursor (2D: scales mm/pixel;
+        # 3D: moves the camera toward / away from the board point there).
         self._middle_press_origin: QPointF | None = None
         self._middle_press_world: tuple[float, float] = (0.0, 0.0)
         self._middle_press_mpp: float = 1.0
         self._middle_press_distance: float = 1.0
+        self._middle_press_target: tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self._middle_press_pivot: tuple[float, float, float] = (0.0, 0.0, 0.0)
         # Last hover position in widget-logical pixels - kept so the host
         # can re-unproject the cursor against an arbitrary z-plane (used
         # by the 3D-mode probe to pick the layer under the cursor without
@@ -1379,6 +1458,11 @@ class GLMeshViewer(OffscreenGLWidget):
         # ``None`` when no measurement is active. Drawn by the QPainter
         # overlay pass as a thin white line on top of everything else.
         self._measurement_line: tuple[float, float, float, float] | None = None
+        # The held line is a current cut in the making (Shift+Ctrl): drawn
+        # yellow, not the measure's white.
+        self._measurement_cut = False
+        # Current cuts (host's Shift+Ctrl tool): see set_current_cuts.
+        self._current_cuts: list[dict] | None = None
         # View > Board origin: draw a fixed-size circle-and-cross glyph at
         # world (0 mm, 0 mm) - the board's user origin, since every
         # coordinate is already relative to it.
@@ -2539,7 +2623,9 @@ class GLMeshViewer(OffscreenGLWidget):
 
     def set_surface_geometry(self, key, verts: np.ndarray, version=None) -> None:
         """Hand over a lit buffer: ``(N, 8)`` vertices (position, normal,
-        bevel offset), N a multiple of 3; kept until dropped."""
+        bevel offset), or ``(N, 12)`` with each vertex's own colour and its
+        weight after them (:func:`fypa.viewer.lit_surface.with_colours`), N a
+        multiple of 3; kept until dropped."""
         self._lit.set_geometry(key, verts, version)
         self.update()
 
@@ -2793,7 +2879,8 @@ class GLMeshViewer(OffscreenGLWidget):
 
     def _dolly_cam_distance(self, base_distance: float,
                               factor: float) -> float:
-        """New camera distance for a wheel/middle-drag zoom step.
+        """New camera distance for a SpaceMouse zoom step (the mouse wheel
+        and middle drag zoom about the cursor: :meth:`_zoom_3d_about`).
 
         Naive ``base_distance * factor`` is what the old code did, and it
         feels like the zoom slows down as the camera gets close - because
@@ -2948,6 +3035,146 @@ class GLMeshViewer(OffscreenGLWidget):
         return (-math.sin(pitch) * math.sin(yaw),
                 math.sin(pitch) * math.cos(yaw),
                 math.cos(pitch))
+
+    def _camera_basis(
+        self, yaw_deg: float | None = None, pitch_deg: float | None = None,
+    ) -> tuple[tuple[float, float, float], tuple[float, float, float],
+               tuple[float, float, float]]:
+        """(right, up, back) unit vectors of the orbit camera at (yaw,
+        pitch), the current ones by default. ``back`` points from the
+        target to the camera, so the view direction is ``-back``; right x
+        up = back."""
+        yaw = math.radians(self._cam_yaw_deg if yaw_deg is None else yaw_deg)
+        pitch = math.radians(self._cam_pitch_deg if pitch_deg is None
+                             else pitch_deg)
+        sy, cy = math.sin(yaw), math.cos(yaw)
+        sp, cp = math.sin(pitch), math.cos(pitch)
+        return ((cy, sy, 0.0),
+                (-sp * sy, sp * cy, cp),
+                (cp * sy, -cp * cy, sp))
+
+    def _pick_ray_3d(
+        self, x_px: float, y_px: float,
+    ) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+        """Camera ray through a widget pixel, in the camera's (exaggerated)
+        world space: ``(origin, direction)``. The direction is scaled so
+        its component along the view direction is 1, so ``origin + t *
+        direction`` lies at eye depth ``t`` (perspective) or ``t`` in
+        front of the camera plane (orthographic)."""
+        right, up, back = self._camera_basis()
+        w_px = max(1, self.width())
+        h_px = max(1, self.height())
+        ndc_x = 2.0 * float(x_px) / w_px - 1.0
+        ndc_y = 1.0 - 2.0 * float(y_px) / h_px
+        tan_h = math.tan(math.radians(self._cam_fov_deg) * 0.5)
+        sx = ndc_x * tan_h * (w_px / h_px)
+        sy = ndc_y * tan_h
+        cam = self._camera_position()
+        fwd = (-back[0], -back[1], -back[2])
+        if self._cam_projection == "orthographic":
+            d = self._cam_distance
+            return _v3_combine(cam, (d * sx, right), (d * sy, up)), fwd
+        return cam, _v3_combine(fwd, (sx, right), (sy, up))
+
+    def _pick_point_3d(self, x_px: float, y_px: float) -> tuple[float, float, float]:
+        """The board point under a widget pixel, in the camera's
+        (exaggerated) world space: where the cursor's ray enters the
+        board's box (outline by the drawn stack height), so the copper top
+        seen from above, the bottom seen from below, an edge seen side on.
+
+        It is the box, not the depth buffer: a part body or heatsink
+        standing above the copper is picked at the copper under it. When
+        the ray misses the board the point at the camera target's depth
+        is returned instead, so a gesture started off the board behaves
+        as it did before."""
+        origin, d = self._pick_ray_3d(x_px, y_px)
+        bounds = self._frame_bounds()
+        if bounds is not None:
+            x_min, x_max, y_min, y_max = bounds
+            lo = (x_min, y_min, 0.0)
+            hi = (x_max, y_max, max(self._scene_z_top_scaled(), 1e-6))
+            t_near, t_far = -math.inf, math.inf
+            for i in range(3):
+                if abs(d[i]) < 1e-12:
+                    if not lo[i] <= origin[i] <= hi[i]:
+                        t_near = math.inf
+                        break
+                    continue
+                t0 = (lo[i] - origin[i]) / d[i]
+                t1 = (hi[i] - origin[i]) / d[i]
+                if t0 > t1:
+                    t0, t1 = t1, t0
+                t_near = max(t_near, t0)
+                t_far = min(t_far, t1)
+            # An orthographic camera sees behind its own plane, so a hit
+            # there counts; a perspective one only sees ahead.
+            ortho = self._cam_projection == "orthographic"
+            if t_near <= t_far and math.isfinite(t_near) and (ortho or t_near > 0.0):
+                return _v3_combine(origin, (t_near, d))
+        return _v3_combine(origin, (self._cam_distance, d))
+
+    def _rebase_target_to(self, point: tuple[float, float, float]) -> None:
+        """Move the camera target along the view axis to ``point``'s
+        depth, without changing the picture.
+
+        Pan speed, wheel zoom and orbit all work at the target's depth,
+        so a target left floating in front of or behind the board (by
+        panning a tilted view, or zooming the camera down to the copper)
+        made them misbehave: panning crawled when the target ended up
+        just in front of the camera. Each mouse gesture first re-bases
+        the target to the board point under the cursor."""
+        _right, _up, back = self._camera_basis()
+        cam = self._camera_position()
+        depth = -_v3_dot(_v3_combine(point, (-1.0, cam)), back)
+        if self._cam_projection == "orthographic":
+            # The distance sets the orthographic scale: keep it, and slide
+            # target and camera together along the view axis.
+            shift = depth - self._cam_distance
+            self._cam_target = _v3_combine(self._cam_target, (-shift, back))
+            return
+        if depth <= 1e-6:
+            return
+        self._cam_target = _v3_combine(cam, (-depth, back))
+        self._cam_distance = depth
+
+    def _zoom_3d_about(self, pivot: tuple[float, float, float],
+                       base_target: tuple[float, float, float],
+                       base_distance: float, factor: float) -> None:
+        """Zoom the 3D camera by ``factor`` (< 1 zooms in) from the pose
+        (``base_target``, ``base_distance``), keeping ``pivot`` where it
+        is on screen. The base pose must already be re-based to the
+        pivot's depth (:meth:`_rebase_target_to`).
+
+        Perspective moves the camera toward the pivot, a constant
+        magnification step per wheel click, and stops
+        :attr:`_CAM_MIN_COPPER_CLEARANCE` from it. Orthographic scales
+        the view about it."""
+        new_distance = base_distance * factor
+        min_distance = self._CAM_MIN_COPPER_CLEARANCE
+        if factor < 1.0:
+            # Zooming in never pushes the camera back out, even if it
+            # already sits closer than the stop.
+            new_distance = max(new_distance, min(base_distance, min_distance))
+        new_distance = max(min(new_distance, 1e7), 0.01)
+        s = new_distance / max(base_distance, 1e-12)
+        self._cam_target = _v3_combine(pivot, (s, base_target), (-s, pivot))
+        self._cam_distance = new_distance
+
+    def _orbit_about(self, pivot: tuple[float, float, float],
+                     base_target: tuple[float, float, float],
+                     base_yaw: float, base_pitch: float,
+                     yaw: float, pitch: float) -> None:
+        """Turn the camera from (``base_yaw``, ``base_pitch``) to (``yaw``,
+        ``pitch``) around ``pivot``, which stays where it is on screen:
+        the whole camera rig (target and camera) is rotated about it."""
+        r0, u0, b0 = self._camera_basis(base_yaw, base_pitch)
+        r1, u1, b1 = self._camera_basis(yaw, pitch)
+        v = _v3_combine(base_target, (-1.0, pivot))
+        self._cam_target = _v3_combine(
+            pivot, (_v3_dot(v, r0), r1), (_v3_dot(v, u0), u1),
+            (_v3_dot(v, b0), b1))
+        self._cam_yaw_deg = yaw
+        self._cam_pitch_deg = pitch
 
     def _scene_z_top_scaled(self) -> float:
         """Top of the drawn stack in 3D world units (exaggerated z plus
@@ -3637,17 +3864,28 @@ class GLMeshViewer(OffscreenGLWidget):
         self.update()
 
     def set_measurement_line(self, x0: float, y0: float,
-                              x1: float, y1: float) -> None:
+                              x1: float, y1: float, cut: bool = False) -> None:
         """Show a thin white line from world-mm ``(x0, y0)`` to ``(x1, y1)``.
         Drawn on top of every other overlay (markers / chips). Used by
         the host's Shift-drag voltage-difference tool."""
         self._measurement_line = (float(x0), float(y0),
                                   float(x1), float(y1))
+        self._measurement_cut = bool(cut)
         self.update()
 
     def clear_measurement_line(self) -> None:
         if self._measurement_line is not None:
             self._measurement_line = None
+            self.update()
+
+    def set_current_cuts(self, cuts: list[dict] | None) -> None:
+        """Set (or clear, with ``None``) the current cuts drawn over the
+        board. Each is a dict with ``a`` / ``b`` (world-mm ends) and
+        ``lines``, the label as ``(text, warn)`` rows. Positive current is
+        drawn as an arrow to the right of ``a`` -> ``b``."""
+        cuts = list(cuts) if cuts else None
+        if cuts != self._current_cuts:
+            self._current_cuts = cuts
             self.update()
 
     # ------------------------------------------------------------------
@@ -5625,6 +5863,7 @@ class GLMeshViewer(OffscreenGLWidget):
         self._draw_overlay_labels(painter, on_top=True)
         self._draw_board_origin(painter)
         self._draw_relief_axis(painter)
+        self._draw_current_cuts(painter)
         self._draw_measurement_line(painter)
         self._draw_scale_bar(painter)
         self._draw_cursor_readout(painter)
@@ -6248,6 +6487,123 @@ class GLMeshViewer(OffscreenGLWidget):
         painter.fillPath(path, QBrush(QColor("#ffffff")))
         painter.restore()
 
+    def _draw_current_cuts(self, painter: QPainter) -> None:
+        """Draw the host's current cuts: each a magenta line (a colour no
+        heatmap scheme uses) on a dark rim, an arrow from its middle showing
+        the positive direction (to the right of first -> second point), and
+        its label in a dark box past the line's right-hand end on screen -
+        the end the user usually leaves in a gap, so the label sits off the
+        copper and stays with the line at any zoom. A label that would
+        cover another label or any cut's line moves aside
+        (:func:`_place_label_rect`). The text is drawn
+        as text (hinted, pixel-aligned), not as outline paths, so it stays
+        sharp. Warning rows (a partial cut) are orange."""
+        cuts = self._current_cuts
+        if not cuts:
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.TextAntialiasing, True)
+        font = QFont(painter.font())
+        font.setPixelSize(13)
+        font.setWeight(QFont.DemiBold)
+        fm = QFontMetricsF(font)
+        line_h = float(math.ceil(fm.height()))
+        pad_x, pad_y = 5.0, 3.0
+        bounds = QRectF(0.0, 0.0, float(self.width()), float(self.height()))
+        placed: list[QRectF] = []
+        labels: list[tuple[QRectF, list]] = []
+        pending: list[tuple[list[QRectF], list]] = []
+        segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
+        painter.setBrush(Qt.NoBrush)
+        for cut in cuts:
+            (ax, ay), (bx, by) = cut["a"], cut["b"]
+            length = math.hypot(bx - ax, by - ay)
+            if length <= 0.0:
+                continue
+            a_px = self.world_to_screen(ax, ay)
+            b_px = self.world_to_screen(bx, by)
+            mx, my = 0.5 * (ax + bx), 0.5 * (ay + by)
+            m_px = self.world_to_screen(mx, my)
+            # Positive direction in world, projected so a flipped view
+            # still points the right way on screen.
+            n_px = self.world_to_screen(mx + (by - ay) / length,
+                                        my - (bx - ax) / length)
+            if min(a_px[0], b_px[0], m_px[0], n_px[0]) < -1e8:
+                continue
+            ux, uy = n_px[0] - m_px[0], n_px[1] - m_px[1]
+            un = math.hypot(ux, uy)
+            if un <= 0.0:
+                continue
+            ux, uy = ux / un, uy / un
+            seg_px = math.hypot(b_px[0] - a_px[0], b_px[1] - a_px[1])
+            # The arrow shrinks with the line when zoomed out, and goes
+            # when the line is too short to carry one.
+            arrow_px = min(30.0, 0.3 * seg_px)
+            strokes = [(QPointF(*a_px), QPointF(*b_px))]
+            if arrow_px >= 8.0:
+                mid = QPointF(m_px[0], m_px[1])
+                tip = QPointF(m_px[0] + ux * arrow_px,
+                              m_px[1] + uy * arrow_px)
+                head = 0.3 * arrow_px
+                strokes += [
+                    (mid, tip),
+                    (tip, QPointF(tip.x() - ux * head - uy * head * 0.6,
+                                  tip.y() - uy * head + ux * head * 0.6)),
+                    (tip, QPointF(tip.x() - ux * head + uy * head * 0.6,
+                                  tip.y() - uy * head - ux * head * 0.6)),
+                ]
+            for colour, width in (("#000000", 4.0), ("#ff4fd8", 2.0)):
+                pen = QPen(QColor(colour))
+                pen.setWidthF(width)
+                pen.setCosmetic(True)
+                pen.setCapStyle(Qt.RoundCap)
+                painter.setPen(pen)
+                for p0, p1 in strokes:
+                    painter.drawLine(p0, p1)
+            segments += [((p0.x(), p0.y()), (p1.x(), p1.y()))
+                         for p0, p1 in strokes]
+            lines = cut.get("lines") or []
+            if not lines:
+                continue
+            box_w = math.ceil(
+                max(fm.horizontalAdvance(t) for t, _w in lines) + 2 * pad_x)
+            box_h = math.ceil(line_h * len(lines) + 2 * pad_y)
+            # Past an end, along the line, clear of it: the right-hand end
+            # first, then the other.
+            cands = []
+            ends = (b_px, a_px) if b_px[0] >= a_px[0] else (a_px, b_px)
+            for end, other in (ends, ends[::-1]):
+                dx, dy = end[0] - other[0], end[1] - other[1]
+                dn = math.hypot(dx, dy)
+                dx, dy = (dx / dn, dy / dn) if dn > 0.0 else (1.0, 0.0)
+                reach = 10.0 + 0.5 * (abs(dx) * box_w + abs(dy) * box_h)
+                cands.append(QRectF(round(end[0] + dx * reach - 0.5 * box_w),
+                                    round(end[1] + dy * reach - 0.5 * box_h),
+                                    box_w, box_h))
+            pending.append((cands, lines))
+        # Labels after every line, placed clear of all of them and of each
+        # other, so no cut's line runs under a label.
+        for cands, lines in pending:
+            rect = _place_label_rect(cands, placed, segments, bounds)
+            placed.append(rect)
+            labels.append((rect, lines))
+        painter.setFont(font)
+        for rect, lines in labels:
+            border = QPen(QColor("#ff4fd8"))
+            border.setWidthF(1.0)
+            border.setCosmetic(True)
+            painter.setPen(border)
+            painter.setBrush(QBrush(QColor(18, 18, 18, 225)))
+            painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5),
+                                    4.0, 4.0)
+            base = rect.top() + pad_y + fm.ascent()
+            for i, (text, warn) in enumerate(lines):
+                painter.setPen(QColor("#ffb74d" if warn else "#ffffff"))
+                painter.drawText(QPointF(rect.left() + pad_x,
+                                         round(base + i * line_h)), text)
+        painter.restore()
+
     def _draw_measurement_line(self, painter: QPainter) -> None:
         """Draw the host-supplied measurement line (Shift-drag voltage
         probe) as a thin white segment in pixel space, plus a small
@@ -6265,12 +6621,35 @@ class GLMeshViewer(OffscreenGLWidget):
         if min(x0_px, x1_px) < -1e8 or min(y0_px, y1_px) < -1e8:
             return
         painter.save()
+        p0, p1 = QPointF(x0_px, y0_px), QPointF(x1_px, y1_px)
+        if self._measurement_cut:
+            # A current cut being drawn (Shift+Ctrl): yellow on a dark rim,
+            # smoothed, so it reads apart from the white measure and on
+            # yellow copper.
+            painter.setRenderHint(QPainter.Antialiasing, True)
+            painter.setBrush(Qt.NoBrush)
+            for colour, width in (("#000000", 4.0), ("#ffd54a", 2.0)):
+                pen = QPen(QColor(colour))
+                pen.setWidthF(width)
+                pen.setCosmetic(True)
+                pen.setCapStyle(Qt.RoundCap)
+                painter.setPen(pen)
+                painter.drawLine(p0, p1)
+            pen = QPen(QColor("#000000"))
+            pen.setWidthF(1.5)
+            pen.setCosmetic(True)
+            painter.setPen(pen)
+            painter.setBrush(QBrush(QColor("#ffd54a")))
+            painter.drawEllipse(p0, 4.0, 4.0)
+            painter.restore()
+            return
+        painter.setRenderHint(QPainter.Antialiasing, True)
         pen = QPen(QColor("#ffffff"))
         pen.setWidthF(1.0)
         pen.setCosmetic(True)
         painter.setPen(pen)
         painter.setBrush(Qt.NoBrush)
-        painter.drawLine(QPointF(x0_px, y0_px), QPointF(x1_px, y1_px))
+        painter.drawLine(p0, p1)
         # Origin marker: small filled white disc anchored at (x0, y0).
         # 3 px radius reads at any zoom level without obscuring the
         # underlying copper.
@@ -6740,7 +7119,9 @@ class GLMeshViewer(OffscreenGLWidget):
     # Mouse interaction (matches Altium's PCB view conventions)
     #   Both modes: RightDrag = pan, Wheel = zoom, LeftClick = clicked,
     #               MiddleDrag vertical = exponential zoom
-    #   3D mode also: Shift+RightDrag = rotate (orbit around target)
+    #   3D mode also: Shift+RightDrag = rotate (orbit around the board
+    #               point under the cursor). In 3D, pan, wheel and middle
+    #               zoom also act on that point (see _pick_point_3d).
     #   Left-drag (any mode) is just drag-detection so the click-clears-
     #   highlight handler can ignore accidental tiny drags.
     # ------------------------------------------------------------------
@@ -6811,6 +7192,14 @@ class GLMeshViewer(OffscreenGLWidget):
             return
         if ev.button() == Qt.RightButton:
             # Right-button pans (both modes); Shift+Right rotates in 3D.
+            # 3D: both act on the board point under the cursor - the pan
+            # keeps it under the cursor, the orbit pivots on it - so
+            # re-base the target to its depth first (no visible change).
+            if self._view_mode == "3d":
+                pivot = self._pick_point_3d(ev.position().x(),
+                                            ev.position().y())
+                self._rebase_target_to(pivot)
+                self._right_press_pivot = pivot
             self._right_press_origin = QPointF(ev.position())
             self._right_press_center = (
                 self._view_center_x, self._view_center_y,
@@ -6833,8 +7222,12 @@ class GLMeshViewer(OffscreenGLWidget):
                 self._middle_press_world = self.screen_to_world(pos.x(), pos.y())
                 self._middle_press_mpp = self._mm_per_pixel
             else:
-                # 3D: dolly the camera in/out (pivots around the camera
-                # target - simplest sensible behaviour without ray-casts).
+                # 3D: move the camera toward / away from the board point
+                # under the press cursor.
+                pivot = self._pick_point_3d(pos.x(), pos.y())
+                self._rebase_target_to(pivot)
+                self._middle_press_pivot = pivot
+                self._middle_press_target = self._cam_target
                 self._middle_press_distance = self._cam_distance
             ev.accept()
             return
@@ -6927,38 +7320,36 @@ class GLMeshViewer(OffscreenGLWidget):
                     # camera, matching Altium / SolidWorks convention).
                     # Pitch follows the drag direction directly: drag
                     # down → camera tilts to look more top-down.
-                    self._cam_yaw_deg = (self._right_press_yaw
-                                          - dx_px / self._ROTATE_PIXELS_PER_DEG)
+                    new_yaw = (self._right_press_yaw
+                               - dx_px / self._ROTATE_PIXELS_PER_DEG)
                     new_pitch = (self._right_press_pitch
                                   + dy_px / self._ROTATE_PIXELS_PER_DEG)
                     # Clamp so we never flip past straight-up or straight-
                     # down (avoids gimbal-style camera roll surprises).
                     # Exactly +/-90 is fine: _orbit_up_vector keeps the
                     # camera's up defined there.
-                    self._cam_pitch_deg = max(-90.0, min(90.0, new_pitch))
+                    new_pitch = max(-90.0, min(90.0, new_pitch))
+                    # Orbit the board point under the press cursor, which
+                    # stays put on screen (as CAD tools do).
+                    self._orbit_about(self._right_press_pivot,
+                                      self._right_press_target,
+                                      self._right_press_yaw,
+                                      self._right_press_pitch,
+                                      new_yaw, new_pitch)
                 else:
                     # Pan: shift the camera target in the view plane.
-                    # mm per screen pixel at the target depth ≈
-                    # 2 * dist * tan(fov/2) / widget_height
+                    # The press re-based the target to the depth of the
+                    # board point under the cursor, so mm per pixel at
+                    # the target depth (2 * dist * tan(fov/2) / height)
+                    # keeps that point under the cursor, however far in
+                    # the view is zoomed.
                     h_px = max(1, self.height())
                     mm_per_px = (2.0 * self._cam_distance * math.tan(
                         math.radians(self._cam_fov_deg) * 0.5)) / h_px
-                    yaw = math.radians(self._cam_yaw_deg)
-                    pitch = math.radians(self._cam_pitch_deg)
-                    # Right and up basis vectors in world space.
-                    right = (math.cos(yaw), math.sin(yaw), 0.0)
-                    up = (-math.sin(pitch) * math.sin(yaw),
-                           math.sin(pitch) * math.cos(yaw),
-                           math.cos(pitch))
-                    tx0, ty0, tz0 = self._right_press_target
-                    self._cam_target = (
-                        tx0 - dx_px * mm_per_px * right[0]
-                            + dy_px * mm_per_px * up[0],
-                        ty0 - dx_px * mm_per_px * right[1]
-                            + dy_px * mm_per_px * up[1],
-                        tz0 - dx_px * mm_per_px * right[2]
-                            + dy_px * mm_per_px * up[2],
-                    )
+                    right, up, _back = self._camera_basis()
+                    self._cam_target = _v3_combine(
+                        self._right_press_target,
+                        (-dx_px * mm_per_px, right), (dy_px * mm_per_px, up))
                 self.viewChanged.emit()
                 self.update()
 
@@ -6980,8 +7371,9 @@ class GLMeshViewer(OffscreenGLWidget):
                 new_cy = wy0 + (anchor_py - self.height() * 0.5) * new_mpp
                 self.set_view_center_scale(new_cx, new_cy, new_mpp)
             else:  # 3D
-                self._cam_distance = self._dolly_cam_distance(
-                    self._middle_press_distance, factor)
+                self._zoom_3d_about(self._middle_press_pivot,
+                                    self._middle_press_target,
+                                    self._middle_press_distance, factor)
                 self.viewChanged.emit()
                 self.update()
 
@@ -7065,10 +7457,13 @@ class GLMeshViewer(OffscreenGLWidget):
         # 120 = one wheel click; 1.2x zoom factor per click.
         factor = pow(1.0 / 1.2, delta / 120.0)
         if self._view_mode == "3d":
-            # 3D: dolly the camera in/out. See _dolly_cam_distance for
-            # why we don't just multiply cam_distance directly.
-            self._cam_distance = self._dolly_cam_distance(
-                self._cam_distance, factor)
+            # 3D: zoom toward / away from the board point under the
+            # cursor, which stays put on screen (as 2D does).
+            pos = ev.position()
+            pivot = self._pick_point_3d(pos.x(), pos.y())
+            self._rebase_target_to(pivot)
+            self._zoom_3d_about(pivot, self._cam_target,
+                                self._cam_distance, factor)
             self.viewChanged.emit()
             self.update()
             ev.accept()

@@ -21,10 +21,6 @@ ALTIUM = "altium"
 KICAD = "kicad"
 GERBER = "gerber"
 
-# Shown after "KiCad" wherever FYPA names the format while KiCad import is in
-# beta (menus, the start window, the report).
-KICAD_BETA_TAG = "(beta)"
-
 
 def kind_of_path(path: str | Path | None) -> str:
     """``"kicad"`` for a KiCad board / project path, else ``"altium"``."""

@@ -1,7 +1,8 @@
-"""The Run chooser: which loads to solve in this run, and which get a
-copper-sensitivity field (the Fixes tab's Copper ROI).
+"""The Run chooser: which loads to solve in this run, which regulators'
+output copper to solve, and which loads get a copper-sensitivity field (the
+Fixes tab's Copper ROI).
 
-Shown by Run / F5 while Settings > Run and copper sensitivity > "Choose which
+Shown by Run / F5 while Settings > Solver > Run and copper sensitivity > "Choose which
 loads to solve when Run is pressed" is on. The loads are shown as the power
 tree they sit in: each supply rail (a net a SOURCE drives) at the root, with
 the loads on it, the regulators it feeds and the series parts (ferrites,
@@ -12,11 +13,18 @@ Ticking any branch ticks every load beneath it.
 An unticked load is left out of the run: it draws no current, and a rail
 left with no load is left out too (see
 ``fypa.altium.loader._flag_open_loop_rails``) - so unticking a supply rail
-leaves out it, its regulators and everything they feed. The choice is kept
-for the window's design and reaches the solve through
-``SolveSettings.loads_off`` / ``sensitivity_loads_off``. It is stored as
-what is *off*, so a load added since is solved (and ranked) until it is
-unticked.
+leaves out it, its regulators and everything they feed.
+
+A regulator with **Output copper** unticked is lumped: its output rail and
+everything beyond it are not meshed, and the regulator is solved as a fixed
+load on its input rail drawing what the ticked loads beyond it would (see
+``fypa.altium.loader._run_choice_exclusions``). That is how a run solves
+just the supply rails.
+
+The choice is kept for the window's design and reaches the solve through
+``SolveSettings.loads_off`` / ``regulators_lumped`` /
+``sensitivity_loads_off``. It is stored as what is *off*, so a load or
+regulator added since is solved (and ranked) until it is unticked.
 """
 from __future__ import annotations
 
@@ -24,6 +32,7 @@ import logging
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QBrush, QPalette
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -40,16 +49,25 @@ from PySide6.QtWidgets import (
 
 log = logging.getLogger(__name__)
 
-_COL_NAME, _COL_CURRENT, _COL_ROI = 0, 1, 2
+_COL_NAME, _COL_CURRENT, _COL_ROI, _COL_COPPER = 0, 1, 2, 3
+
+# Item data roles.
+_ROLE_LOAD = Qt.UserRole              # a load row's label
+_ROLE_KIND = Qt.UserRole + 1          # a branch row's kind
+_ROLE_REG = Qt.UserRole + 2           # a regulator row's label
+_ROLE_AMPS = Qt.UserRole + 3          # a load's current (A) or None
+_ROLE_GAIN = Qt.UserRole + 4          # a regulator's (gain, quiescent A)
 
 
 @dataclass(frozen=True)
 class RunChoice:
-    """Loads (labels, "U5" / "U7#1") left out of the run, and left without
-    a copper-sensitivity field, for one design."""
+    """For one design: loads (labels, "U5" / "U7#1") left out of the run,
+    loads left without a copper-sensitivity field, and regulators whose
+    output copper is left out (lumped into a load on their input)."""
     design: str = ""
     loads_off: frozenset[str] = field(default_factory=frozenset)
     sensitivity_off: frozenset[str] = field(default_factory=frozenset)
+    lumped: frozenset[str] = field(default_factory=frozenset)
 
 
 @dataclass(frozen=True)
@@ -69,11 +87,14 @@ class SupplyRow:
 
 @dataclass(frozen=True)
 class RegulatorRow:
-    """A REGULATOR: draws from ``in_net``, drives ``out_net``."""
+    """A REGULATOR: draws from ``in_net``, drives ``out_net``. Its input
+    draws ``gain`` x its output current plus ``quiescent_a``."""
     label: str
     in_net: str
     out_net: str
     voltage: float | None = None
+    gain: float | None = None
+    quiescent_a: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -101,6 +122,7 @@ class TreeNode:
     detail: str = ""
     load: LoadRow | None = None
     children: list[TreeNode] = field(default_factory=list)
+    reg: RegulatorRow | None = None
 
     def loads(self) -> list[LoadRow]:
         if self.load is not None:
@@ -148,6 +170,10 @@ def _rail_of(p_net: str | None, n_net: str | None) -> str | None:
     return p_net
 
 
+def _num(v) -> float | None:
+    return float(v) if isinstance(v, (int, float)) else None
+
+
 def _setup_from_loaded(view, loaded) -> PowerSetup:
     from fypa.altium.annotations import (
         OPEN_SERIES_OHMS,
@@ -184,8 +210,9 @@ def _setup_from_loaded(view, loaded) -> PowerSetup:
             a = _rail_of(_term_net(d.in_p, nets), _term_net(d.in_n, nets))
             b = _rail_of(_term_net(d.out_p, nets), _term_net(d.out_n, nets))
             if a and b:
-                out.regulators.append(
-                    RegulatorRow(label, a, b, float(d.voltage)))
+                out.regulators.append(RegulatorRow(
+                    label, a, b, float(d.voltage), float(d.gain),
+                    float(d.quiescent_current or 0.0)))
         elif isinstance(d, ResistorSpec):
             if (d.resistance >= OPEN_SERIES_OHMS
                     or getattr(d, "reverse_open", False)):
@@ -207,8 +234,7 @@ def _setup_from_metadata(metadata: dict) -> PowerSetup:
     for d in metadata.get("directives") or []:
         role = d.get("role")
         label = str(d.get("label") or d.get("designator") or "?")
-        value = d.get("value")
-        value = float(value) if isinstance(value, (int, float)) else None
+        value = _num(d.get("value"))
         if role == "SINK":
             if label.upper() in seen:
                 continue
@@ -223,7 +249,9 @@ def _setup_from_metadata(metadata: dict) -> PowerSetup:
             a = _rail_of(_md_net(d, "IN_P"), _md_net(d, "IN_N"))
             b = _rail_of(_md_net(d, "OUT_P"), _md_net(d, "OUT_N"))
             if a and b:
-                out.regulators.append(RegulatorRow(label, a, b, value))
+                out.regulators.append(RegulatorRow(
+                    label, a, b, value, _num(d.get("gain")),
+                    _num(d.get("quiescent_current")) or 0.0))
         elif role == "RESISTOR" and not d.get("is_open"):
             a, b = _md_net(d, "P"), _md_net(d, "N")
             if a and b and a != b:
@@ -275,7 +303,8 @@ def build_power_tree(setup: PowerSetup) -> list[TreeNode]:
             if r.out_net in placed:
                 continue        # its output already sits under another feed
             link = TreeNode("regulator", r.label,
-                            f"{_fmt_v(r.voltage)} → {r.out_net}".strip())
+                            f"{_fmt_v(r.voltage)} → {r.out_net}".strip(),
+                            reg=r)
             link.children.append(rail(r.out_net))
             node.children.append(link)
         for label, other in sorted(series_adj.get(net, []),
@@ -310,17 +339,19 @@ def build_power_tree(setup: PowerSetup) -> list[TreeNode]:
 
 def solved_choice(metadata: dict | None) -> tuple:
     """``(loads_off, sensitivity_loads_off, copper_sensitivity,
-    sensitivity_per_rail)`` the shown result was solved with (labels
-    upper-cased). A result from before the chooser solved every load with a
-    field per load."""
+    sensitivity_per_rail, regulators_lumped)`` the shown result was solved
+    with (labels upper-cased). A result from before the chooser solved every
+    load and regulator, with a field per load."""
     rc = (metadata or {}).get("run_choice")
     if not isinstance(rc, dict):
-        return (frozenset(), frozenset(), True, False)
+        return (frozenset(), frozenset(), True, False, frozenset())
     return (frozenset(str(k).upper() for k in rc.get("loads_off") or ()),
             frozenset(str(k).upper()
                       for k in rc.get("sensitivity_loads_off") or ()),
             bool(rc.get("copper_sensitivity", True)),
-            bool(rc.get("sensitivity_per_rail", False)))
+            bool(rc.get("sensitivity_per_rail", False)),
+            frozenset(str(k).upper()
+                      for k in rc.get("regulators_lumped") or ()))
 
 
 def wanted_choice(choice: RunChoice, sensitivity_on: bool,
@@ -329,7 +360,8 @@ def wanted_choice(choice: RunChoice, sensitivity_on: bool,
     these Settings."""
     return (frozenset(k.upper() for k in choice.loads_off),
             frozenset(k.upper() for k in choice.sensitivity_off),
-            bool(sensitivity_on), bool(per_rail))
+            bool(sensitivity_on), bool(per_rail),
+            frozenset(k.upper() for k in choice.lumped))
 
 
 def _fmt_amps(a: float | None) -> str:
@@ -343,10 +375,26 @@ def _fmt_amps(a: float | None) -> str:
 _KIND_PREFIX = {"regulator": "⤷ ", "series": "↔ "}
 
 
+def _aggregate(states) -> Qt.CheckState:
+    """A branch's tick from its children's: all ticked, none, or partly."""
+    seen = set(states)
+    if seen == {Qt.Checked}:
+        return Qt.Checked
+    if not seen or seen == {Qt.Unchecked}:
+        return Qt.Unchecked
+    return Qt.PartiallyChecked
+
+
 class RunChooserDialog(QDialog):
-    """Tick the loads to solve (the name column) and the loads to rank copper
-    for (the Copper ROI column). A rail, regulator or series row ticks every
-    load beneath it."""
+    """Tick the loads to solve (the name column), the loads to rank copper
+    for (the Copper ROI column) and the regulators whose output copper is
+    solved (the Output copper column). A rail, regulator or series row's
+    tick sets every load beneath it.
+
+    The branch ticks are kept by this dialog, not by Qt's auto-tristate:
+    that re-derived every branch from all the loads beneath it on each
+    paint and fired a change signal per load and per branch above it, so on
+    a board with hundreds of loads one click took seconds."""
 
     def __init__(self, parent, setup: PowerSetup | list[LoadRow],
                  choice: RunChoice, sensitivity_on: bool) -> None:
@@ -355,6 +403,7 @@ class RunChooserDialog(QDialog):
             setup = PowerSetup(loads=list(setup))
         self.setWindowTitle("Run: choose loads")
         self._sens_on = bool(sensitivity_on)
+        self._syncing = False
         lay = QVBoxLayout(self)
 
         intro = QLabel(
@@ -363,11 +412,16 @@ class RunChooserDialog(QDialog):
             "and series parts it feeds. An unticked load draws no current; "
             "a rail left with no ticked load is left out too, and so is "
             "whatever feeds only it - so the run meshes and solves less "
-            "copper."
+            "copper. Untick a regulator's <b>Output copper</b> to solve it "
+            "as a fixed load on its input instead: its output rail and "
+            "everything beyond are not meshed, but their ticked loads still "
+            "draw current through it. <b>Supply rails only</b> does that "
+            "for every regulator, so only the rails a source drives are "
+            "solved."
             + (" <b>Copper ROI</b> picks the loads that get a "
                "copper-sensitivity field for the Fixes tab - each one costs "
                "an extra solve." if self._sens_on else
-               " Copper sensitivity is off in Settings > Run and copper "
+               " Copper sensitivity is off in Settings > Solver > Run and copper "
                "sensitivity, so no Copper ROI is computed."))
         intro.setWordWrap(True)
         lay.addWidget(intro)
@@ -378,15 +432,19 @@ class RunChooserDialog(QDialog):
         lay.addWidget(self._filter)
 
         tree = QTreeWidget()
-        tree.setColumnCount(3)
+        tree.setColumnCount(4)
         tree.setHeaderLabels(["Rail / part / load", "Load current",
-                              "Copper ROI"])
+                              "Copper ROI", "Output copper"])
         tree.setColumnHidden(_COL_ROI, not self._sens_on)
         tree.header().setSectionResizeMode(_COL_NAME, QHeaderView.Stretch)
+        tree.header().setStretchLastSection(False)
         tree.setUniformRowHeights(True)
         self._tree = tree
+        self._dim = QBrush(self.palette().color(QPalette.Disabled,
+                                                QPalette.Text))
         self._off = {k.upper() for k in choice.loads_off}
         self._sens_off = {k.upper() for k in choice.sensitivity_off}
+        self._lumped = {k.upper() for k in choice.lumped}
         roots = build_power_tree(setup)
         for node in roots:
             tree.addTopLevelItem(self._make_item(node))
@@ -396,14 +454,30 @@ class RunChooserDialog(QDialog):
         else:
             for i in range(tree.topLevelItemCount()):
                 tree.topLevelItem(i).setExpanded(True)
-        tree.resizeColumnToContents(_COL_CURRENT)
+        for col in (_COL_CURRENT, _COL_ROI, _COL_COPPER):
+            tree.resizeColumnToContents(col)
         tree.itemChanged.connect(self._on_item_changed)
         lay.addWidget(tree, 1)
 
         btns = QHBoxLayout()
-        for text, fn in (("Select all", lambda: self._set_all(_COL_NAME, True)),
-                         ("Select none", lambda: self._set_all(_COL_NAME, False))):
+        for text, fn, tip in (
+                ("Select all", lambda: self._set_all(_COL_NAME, True), ""),
+                ("Select none", lambda: self._set_all(_COL_NAME, False), "")):
             b = QPushButton(text)
+            b.clicked.connect(fn)
+            btns.addWidget(b)
+        btns.addSpacing(16)
+        for text, fn, tip in (
+                ("Supply rails only", self._supply_rails_only,
+                 "Untick Output copper on every regulator a supply rail "
+                 "feeds: only the rails a source drives (and the series "
+                 "parts on them) are meshed, and each regulator draws its "
+                 "loads' current from them as a fixed load."),
+                ("All copper", self._all_copper,
+                 "Tick Output copper on every regulator: every rail with a "
+                 "ticked load is solved.")):
+            b = QPushButton(text)
+            b.setToolTip(tip)
             b.clicked.connect(fn)
             btns.addWidget(b)
         if self._sens_on:
@@ -420,10 +494,11 @@ class RunChooserDialog(QDialog):
         lay.addLayout(btns)
 
         self._summary = QLabel()
+        self._summary.setWordWrap(True)
         lay.addWidget(self._summary)
         self._dont_ask = QCheckBox(
             "Don't ask again - solve every load (turn back on in Settings > "
-            "Run and copper sensitivity)")
+            "Solver > Run and copper sensitivity)")
         lay.addWidget(self._dont_ask)
 
         box = QDialogButtonBox(QDialogButtonBox.Cancel)
@@ -432,14 +507,15 @@ class RunChooserDialog(QDialog):
         box.accepted.connect(self.accept)
         box.rejected.connect(self.reject)
         lay.addWidget(box)
-        self._update_summary()
-        self.resize(620, 620)
+        self._refresh()
+        self.resize(760, 640)
 
     def _make_item(self, node: TreeNode) -> QTreeWidgetItem:
         if node.kind == "load":
             ld = node.load
-            it = QTreeWidgetItem([ld.label, _fmt_amps(ld.current_a), ""])
-            it.setData(_COL_NAME, Qt.UserRole, ld.label)
+            it = QTreeWidgetItem([ld.label, _fmt_amps(ld.current_a), "", ""])
+            it.setData(_COL_NAME, _ROLE_LOAD, ld.label)
+            it.setData(_COL_NAME, _ROLE_AMPS, ld.current_a)
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
             it.setCheckState(_COL_NAME, Qt.Unchecked
                              if ld.label.upper() in self._off else Qt.Checked)
@@ -453,8 +529,8 @@ class RunChooserDialog(QDialog):
             text += f"  ({node.detail})"
         if node.kind == "rail":
             text += f"  · {n} load{'s' if n != 1 else ''}"
-        it = QTreeWidgetItem([text, "", ""])
-        it.setData(_COL_NAME, Qt.UserRole + 1, node.kind)
+        it = QTreeWidgetItem([text, "", "", ""])
+        it.setData(_COL_NAME, _ROLE_KIND, node.kind)
         it.setToolTip(_COL_NAME, {
             "rail": "A rail. Unticking it unticks every load on it and "
                     "beyond it.",
@@ -463,68 +539,223 @@ class RunChooserDialog(QDialog):
             "series": "A series part (ferrite, sense resistor) to the net "
                       "beyond. Unticking it unticks every load past it.",
         }.get(node.kind, ""))
-        # No explicit tick: Qt's auto-tristate derives it from the loads
-        # beneath (in every column), and setting one would push it down.
-        it.setFlags(it.flags() | Qt.ItemIsUserCheckable
-                    | Qt.ItemIsAutoTristate)
+        it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
         for child in node.children:
             it.addChild(self._make_item(child))
+        # The branch's ticks follow the loads beneath (see _sync_up).
+        for col in (_COL_NAME, _COL_ROI):
+            it.setCheckState(col, _aggregate(
+                it.child(j).checkState(col) for j in range(it.childCount())))
+        if node.reg is not None:
+            reg = node.reg
+            it.setData(_COL_NAME, _ROLE_REG, reg.label)
+            it.setData(_COL_NAME, _ROLE_GAIN, (reg.gain, reg.quiescent_a))
+            it.setCheckState(_COL_COPPER, Qt.Unchecked
+                             if reg.label.upper() in self._lumped
+                             else Qt.Checked)
+            it.setToolTip(_COL_COPPER, (
+                "Ticked: this regulator's output rail and everything beyond "
+                "it are meshed and solved.\nUnticked: they are not; the "
+                "regulator is solved as a fixed load on its input rail, "
+                "drawing gain x the current of the ticked loads beyond it "
+                "(their copper losses are left out)."))
         return it
 
-    # --- state ---------------------------------------------------------------
+    # --- walking the tree ------------------------------------------------------
 
-    def _leaves(self):
+    def _items(self):
         stack = [self._tree.topLevelItem(i)
                  for i in range(self._tree.topLevelItemCount())]
         while stack:
             it = stack.pop()
-            if it.data(_COL_NAME, Qt.UserRole) is not None:
-                yield it
+            yield it
             stack.extend(it.child(j) for j in range(it.childCount()))
+
+    def _leaves(self):
+        return (it for it in self._items()
+                if it.data(_COL_NAME, _ROLE_LOAD) is not None)
+
+    def _regulators(self):
+        return (it for it in self._items()
+                if it.data(_COL_NAME, _ROLE_REG) is not None)
+
+    # --- state ---------------------------------------------------------------
 
     def choice(self, design: str) -> RunChoice:
         off, sens_off = set(), set()
         for it in self._leaves():
-            label = it.data(_COL_NAME, Qt.UserRole)
+            label = it.data(_COL_NAME, _ROLE_LOAD)
             if it.checkState(_COL_NAME) != Qt.Checked:
                 off.add(label)
             if it.checkState(_COL_ROI) != Qt.Checked:
                 sens_off.add(label)
-        return RunChoice(design, frozenset(off), frozenset(sens_off))
+        lumped = {it.data(_COL_NAME, _ROLE_REG) for it in self._regulators()
+                  if it.checkState(_COL_COPPER) != Qt.Checked}
+        return RunChoice(design, frozenset(off), frozenset(sens_off),
+                         frozenset(lumped))
 
     def dont_ask_again(self) -> bool:
         return self._dont_ask.isChecked()
 
     # --- ticking -------------------------------------------------------------
 
+    def _quiet(self):
+        """Change ticks without each change re-entering _on_item_changed."""
+        dlg = self
+
+        class _Quiet:
+            def __enter__(self):
+                dlg._syncing = True
+                dlg._tree.blockSignals(True)
+
+            def __exit__(self, *exc):
+                dlg._tree.blockSignals(False)
+                dlg._syncing = False
+                return False
+        return _Quiet()
+
     def _set_all(self, col: int, on: bool) -> None:
         state = Qt.Checked if on else Qt.Unchecked
-        self._tree.blockSignals(True)
-        try:
-            for it in self._leaves():
+        with self._quiet():
+            for it in self._items():
                 it.setCheckState(col, state)
-        finally:
-            self._tree.blockSignals(False)
-        self._tree.viewport().update()
-        self._update_summary()
+        self._refresh()
 
-    def _on_item_changed(self, _item: QTreeWidgetItem, _col: int) -> None:
-        self._update_summary()
+    def _set_copper(self, want) -> None:
+        """Set each regulator's Output copper tick to ``want(item, nested)``,
+        ``nested`` being whether another regulator sits above it."""
+        with self._quiet():
+            for it, nested in self._regulator_depths():
+                it.setCheckState(_COL_COPPER, want(it, nested))
+        self._refresh()
 
-    def _update_summary(self) -> None:
-        n = solved = roi = 0
-        for it in self._leaves():
-            n += 1
-            on = it.checkState(_COL_NAME) == Qt.Checked
-            it.setToolTip(_COL_ROI, "" if on else
-                          "Not solved in this run, so no Copper ROI")
-            if on:
-                solved += 1
-                if it.checkState(_COL_ROI) == Qt.Checked:
-                    roi += 1
+    def _regulator_depths(self):
+        stack = [(self._tree.topLevelItem(i), False)
+                 for i in range(self._tree.topLevelItemCount())]
+        while stack:
+            it, under = stack.pop()
+            is_reg = it.data(_COL_NAME, _ROLE_REG) is not None
+            if is_reg:
+                yield it, under
+            stack.extend((it.child(j), under or is_reg)
+                         for j in range(it.childCount()))
+
+    def _supply_rails_only(self) -> None:
+        self._set_copper(
+            lambda _it, nested: Qt.Checked if nested else Qt.Unchecked)
+
+    def _all_copper(self) -> None:
+        self._set_copper(lambda _it, _nested: Qt.Checked)
+
+    def _on_item_changed(self, item: QTreeWidgetItem, col: int) -> None:
+        if self._syncing:
+            return
+        if col in (_COL_NAME, _COL_ROI):
+            with self._quiet():
+                if item.childCount():
+                    state = item.checkState(col)
+                    if state == Qt.PartiallyChecked:
+                        state = Qt.Checked
+                    self._sync_down(item, col, state)
+                self._sync_up(item.parent(), col)
+        self._refresh()
+
+    def _sync_down(self, item: QTreeWidgetItem, col: int,
+                   state: Qt.CheckState) -> None:
+        stack = [item]
+        while stack:
+            it = stack.pop()
+            it.setCheckState(col, state)
+            stack.extend(it.child(j) for j in range(it.childCount()))
+
+    def _sync_up(self, parent: QTreeWidgetItem | None, col: int) -> None:
+        while parent is not None:
+            state = _aggregate(parent.child(j).checkState(col)
+                               for j in range(parent.childCount()))
+            if parent.checkState(col) == state:
+                return              # nothing above changes either
+            parent.setCheckState(col, state)
+            parent = parent.parent()
+
+    # --- the summary, lumped estimates and dimming -----------------------------
+
+    def _refresh(self) -> None:
+        """One pass over the tree: the counts, each lumped regulator's
+        estimated input current, and the rows a lumped regulator leaves
+        unmeshed dimmed."""
+        counts = {"n": 0, "solved": 0, "roi": 0, "lumped": 0}
+
+        def walk(it: QTreeWidgetItem, lumped_by: str | None) -> float | None:
+            """The current ``it``'s branch draws from the rail above it
+            (amps; None when a gain is unknown)."""
+            it.setForeground(_COL_NAME, self._dim if lumped_by
+                             else QBrush())
+            label = it.data(_COL_NAME, _ROLE_LOAD)
+            if label is not None:
+                counts["n"] += 1
+                on = it.checkState(_COL_NAME) == Qt.Checked
+                if not on:
+                    tip = "Not solved in this run, so no Copper ROI"
+                elif lumped_by:
+                    tip = (f"Its copper is not solved ({lumped_by} above is "
+                           f"lumped), so no Copper ROI")
+                else:
+                    tip = ""
+                it.setToolTip(_COL_ROI, tip)
+                it.setToolTip(_COL_NAME, (
+                    f"Not meshed: {lumped_by} above draws its current as a "
+                    f"lumped load." if lumped_by and on else ""))
+                if on:
+                    counts["solved"] += 1
+                    if not lumped_by and it.checkState(_COL_ROI) == Qt.Checked:
+                        counts["roi"] += 1
+                    return it.data(_COL_NAME, _ROLE_AMPS) or 0.0
+                return 0.0
+            reg = it.data(_COL_NAME, _ROLE_REG)
+            lumps_here = (reg is not None and not lumped_by
+                          and it.checkState(_COL_COPPER) != Qt.Checked)
+            inner: float | None = 0.0
+            for j in range(it.childCount()):
+                got = walk(it.child(j), lumped_by or (reg if lumps_here
+                                                      else None))
+                inner = None if inner is None or got is None else inner + got
+            if reg is None:
+                return inner
+            if lumped_by:
+                it.setToolTip(_COL_COPPER, f"Not meshed: {lumped_by} above "
+                              f"is lumped.")
+            gain, quiescent = it.data(_COL_NAME, _ROLE_GAIN) or (None, 0.0)
+            if inner is None or gain is None:
+                draw: float | None = None
+            elif inner == 0.0:
+                draw = 0.0                 # nothing ticked: left out
+            else:
+                draw = gain * inner + (quiescent or 0.0)
+            if lumps_here and inner != 0.0:
+                counts["lumped"] += 1
+                it.setText(_COL_CURRENT, "lumped" if draw is None
+                           else f"≈ {_fmt_amps(draw)} in")
+                it.setToolTip(_COL_CURRENT, (
+                    "Solved as a fixed load on its input rail drawing this "
+                    "current: gain x the ticked loads beyond it, plus its "
+                    "quiescent current. Copper losses beyond it are left "
+                    "out."))
+            else:
+                it.setText(_COL_CURRENT, "")
+                it.setToolTip(_COL_CURRENT, "")
+            return draw
+
+        with self._quiet():
+            for i in range(self._tree.topLevelItemCount()):
+                walk(self._tree.topLevelItem(i), None)
+
+        n, solved = counts["n"], counts["solved"]
         text = f"{solved} of {n} load(s) ticked to solve"
+        if counts["lumped"]:
+            text += (f"; {counts['lumped']} regulator(s) lumped, so their "
+                     f"output copper is not meshed")
         if self._sens_on:
-            text += f"; {roi} of them with Copper ROI"
+            text += f"; {counts['roi']} load(s) with Copper ROI"
         if not solved:
             text += " - nothing to run."
         self._summary.setText(text)

@@ -89,6 +89,49 @@ def test_component_orientation_and_missing_models(monkeypatch, tmp_path):
     assert out["R1"][2]
 
 
+def test_component_meshes_keep_model_colours(monkeypatch, tmp_path):
+    """A STEP model's own colours ride on its vertices; faces it leaves
+    uncoloured, and outline bodies, take the draw's colour."""
+    pytest.importorskip("PySide6")
+    from fypa.viewer import component_models as models
+    from fypa.viewer.lit_surface import COLOUR_STRIDE, STRIDE
+    from fypa.viewer.step_model import Mesh
+
+    (tmp_path / "led.step").touch()
+    mesh = Mesh(
+        np.array([[0.0, 0, 0], [1, 0, 1], [0, 1, 1], [1, 1, 1]]),
+        np.array([[0, 1, 2], [1, 3, 2]]),
+        np.array([[0.9, 0.1, 0.2], [np.nan, np.nan, np.nan]], np.float32),
+    )
+    monkeypatch.setattr(models, "read_step", lambda _: mesh)
+    rec = NS(component_index=0, source="kicad model", model="led.step",
+             model_transform=(0.0,) * 6 + (1.0,) * 3)
+    part = NS(designator="D1", layer_name="TOP", rotation_deg=0.0, center=NS(x=0.0, y=0.0))
+    x = NS(component_bodies=[rec], pcb_components=[part],
+           pcbdoc_path=tmp_path / "board.kicad_pcb")
+    out = models.component_meshes({"components": [{"designator": "R1", "bbox": [1, 1, 2, 3]}]}, x)
+    vertices = out["D1"][1]
+    assert vertices.shape == (6, COLOUR_STRIDE)
+    np.testing.assert_allclose(vertices[:3, STRIDE:], [[0.9, 0.1, 0.2, 1.0]] * 3, rtol=1e-6)
+    np.testing.assert_array_equal(vertices[3:, STRIDE:], 0.0)
+    outline = out["R1"][1]
+    assert outline.shape[1] == COLOUR_STRIDE and not outline[:, STRIDE:].any()
+
+
+def test_lit_pass_takes_coloured_buffers():
+    from fypa.viewer.lit_surface import (
+        COLOUR_STRIDE, STRIDE, LitSurfacePass, SurfaceDraw, with_colours,
+    )
+
+    lit = LitSurfacePass()
+    plain = np.zeros((3, STRIDE), np.float32)
+    lit.set_geometry("plain", plain)
+    lit.set_geometry("own", with_colours(plain, np.full((3, 3), 0.5)))
+    assert lit._bufs["plain"]["stride"] == STRIDE and lit._bufs["plain"]["n"] == 3
+    assert lit._bufs["own"]["stride"] == COLOUR_STRIDE and lit._bufs["own"]["n"] == 3
+    assert SurfaceDraw("own", (0, 0, 0, 1)).own_colours
+
+
 def test_mode_availability_contours_and_restore(monkeypatch):
     pytest.importorskip("PySide6")
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
@@ -176,5 +219,63 @@ def test_mode_availability_contours_and_restore(monkeypatch):
     finally:
         w._shutdown_copper_layers()
         app.removeEventFilter(w)
+        w.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+def test_realistic_board_keeps_board_features_and_shows_progress(monkeypatch):
+    """Realistic keeps the Board Features rows (their own set: one eye, no
+    rows it does not draw) and shows a progress card while it builds."""
+    pytest.importorskip("PySide6")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("FYPA_COPPER_BACKGROUND", "0")
+    from PySide6.QtCore import QCoreApplication, QEvent, QThreadPool
+    from PySide6.QtWidgets import QApplication, QLabel
+    from shapely.geometry import Polygon, box
+    from fypa.lean_solution import LeanLayer
+    from fypa.viewer import board_scene, prefs
+    from fypa.viewer.window import PdnViewer
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(prefs, "view_option", lambda name, default=False: default)
+    monkeypatch.setattr(prefs, "save_view_option", lambda *a: None)
+    ring = list(box(0, 0, 50, 40).exterior.coords)
+    small = {"all_copper": [{"layer_id": 1, "polygons": [{"exterior": ring}]}],
+             "board_outline": ring}
+    x = NS(pads=[], tracks=[], arcs=[], vias=[], texts=[])
+    real_artwork, real_manufactured = board_scene.artwork, board_scene.manufactured
+    monkeypatch.setattr(board_scene, "artwork",
+                        lambda _x, ids, *a: real_artwork(x, [1, 32]))
+    monkeypatch.setattr(board_scene, "manufactured",
+                        lambda _md, f, ids: real_manufactured(small, f, [1, 32]))
+    sol = _gradient()
+    xys = np.array([[0.0, 0.0], [50.0, 0.0], [50.0, 40.0], [0.0, 40.0]])
+    layer = sol.layer_solutions[0]
+    layer.vertex_xys = [xys, xys]
+    layer.potentials = [np.array([1.0, 0.9, 0.8, 0.7])] * 2
+    sol.problem.layers = [LeanLayer("Top|VCC", 10.0, Polygon(xys), 1)]
+    w = PdnViewer(sol, metadata={"directives": []})
+    try:
+        c = w._canvas
+        c.select(w.mode_combo.findText("Copper"))
+        assert w._plain_copper and not w._overlay_realistic
+        c.toggle_realistic()
+        assert w.statusBar().progress_text("realistic").startswith(
+            "Building the realistic board")
+        for _ in range(3):
+            QThreadPool.globalInstance().waitForDone(30000)
+            app.processEvents()
+        assert c.scene.data.get("board") is not None
+        assert w._overlay_realistic
+        assert not w.overlay_list.isHidden()
+        assert w.statusBar().progress_text("realistic") == ""
+        names = {lab.text() for i in range(w.overlay_list.count())
+                 for lab in w.overlay_list.itemWidget(w.overlay_list.item(i)).findChildren(QLabel)}
+        assert {"Pads", "Overlay", "Solder mask", "Designators"} <= names
+        assert not names & {"Components", "Board outline"}
+        c.toggle_realistic()
+        assert not w._overlay_realistic
+    finally:
+        w._shutdown_copper_layers()
         w.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)

@@ -625,6 +625,35 @@ def test_page_marks_a_row_with_an_error_and_keeps_it(qapp) -> None:
     assert len(page.result_directives()) == 1      # kept, not refused
 
 
+def test_mark_issues_rewrites_a_sorted_table_in_one_pass(qapp, monkeypatch) -> None:
+    """Every row's issue lands on its own row with the table sorted, and the
+    whole table is sorted and measured once - row by row it was ~10 s for
+    600 rows on a big board, each time the tab was shown."""
+    loads = []
+    for i in range(40):
+        d = M.new_load()
+        d.p_net, d.designator, d.current = f"+R{i:02d}", "U3", 0.1
+        loads.append(d)
+    page = _page(loads)
+    ld = page.loads
+    ld.table.sortByColumn(ld._col["Net"], Qt.DescendingOrder)
+    fits = []
+    real_fit = ld._fit_columns
+    monkeypatch.setattr(ld, "_fit_columns", lambda: (fits.append(1), real_fit()))
+    bad = {d.id: ("error", f"bad {d.p_net}") for d in loads[::3]}
+    ld.mark_issues(bad)
+    assert len(fits) == 1
+    nets = [ld.table.item(r, ld._col["Net"]).text() for r in range(ld.table.rowCount())]
+    assert nets == sorted(nets, reverse=True)              # still sorted
+    by_net = {d.p_net: d.id for d in loads}
+    for r, net in enumerate(nets):
+        issue = ld.table.item(r, ld._col["Issues"]).text()
+        if by_net[net] in bad:
+            assert issue == f"✖ bad {net}"
+        else:
+            assert issue == ""
+
+
 def test_columns_widen_for_a_new_rows_text(qapp) -> None:
     page = _page([])
     ld = page.loads

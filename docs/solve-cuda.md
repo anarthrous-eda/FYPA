@@ -14,7 +14,7 @@ then check convergence with finer elements.
 
 ## Enable CUDA in FYPA
 
-1. In the launcher or an open board, go to **Settings → Performance**.
+1. In the launcher or an open board, go to **Settings → Solver** (under *Performance and GPU*).
 2. Tick **Use NVIDIA CUDA (experimental)**. Leave the progress window open
    while FYPA checks the GPU, installs any missing libraries and runs a
    small double-precision solve. You can cancel at any time.

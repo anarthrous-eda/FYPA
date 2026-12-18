@@ -1,4 +1,5 @@
-# Adapted from FYTA fyta/viewer/features.py and fyta/copper.py at be1b92b for FYPA display and controls.
+# Adapted from FYTA fyta/viewer/features.py and fyta/copper.py at be1b92b for FYPA display and controls;
+# threaded triangulation and texts as printed geometry from FYTA at 2ce16fb.
 # AGPL-3.0-or-later. See NOTICE.
 # Copied from FYSA (github.com/anarthrous-eda/FYSA) fysa/viewer/features.py at commit
 # 8a00653, adapted for FYTA: no Components row (FYTA's part outlines are a result,
@@ -27,8 +28,10 @@ view's.
 
 Geometry follows FYPA's loader (``_build_overlay_records``): silkscreen is the
 tracks and arcs on the overlay layers (Altium 33 / 34), and FYTA adds their
-regions and fills (logos, a Gerber silk file); designators are the designator
-texts.
+regions and fills (logos, a Gerber silk file) and the free overlay text;
+designators are the designator texts. Each text is drawn in its printed shape
+(:mod:`fypa.viewer.text_geometry`: Altium's stroke font or the TrueType face, at
+its height, anchored and mirrored as Altium places it), not as a screen label.
 
 FYTA's Solder mask row draws the mask's openings on each side
 (:func:`mask_openings`): what is drawn on the mask layer (Altium 37 / 38), and
@@ -124,6 +127,10 @@ TOP_SOLDER_LAYER_ID = 37
 BOTTOM_SOLDER_LAYER_ID = 38
 _SILK_MIN_WIDTH_MM = 0.05
 _CIRCLE_SEGS = 24
+#: A row with at least this many shapes is triangulated in threads, in
+#: batches of this many.
+_THREADED_MESH_MIN = 256
+_MESH_CHUNK = 256
 
 
 @dataclass
@@ -217,8 +224,24 @@ def default_styles() -> dict[tuple[str, str], FeatureStyle]:
 
 
 def _mesh_from(key: str, side: str, geoms: list[BaseGeometry]) -> FeatureMesh:
-    tri_parts = [_tris(g) for g in geoms]
-    edge_parts = [_edges(g) for g in geoms]
+    """One row's mesh: *geoms* triangulated and outlined, a batch of shapes
+    per GEOS call (one call per shape costs more than the shapes), and on a
+    dense board the batches in threads (GEOS releases the GIL; map keeps
+    their order)."""
+    arr = np.asarray([g for g in geoms if g is not None], dtype=object)
+    if len(arr):
+        arr = arr[~shapely.is_empty(arr)]
+    chunks = [arr[i:i + _MESH_CHUNK] for i in range(0, len(arr), _MESH_CHUNK)]
+    if len(arr) >= _THREADED_MESH_MIN and len(chunks) > 1:
+        import os
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(min(16, os.cpu_count() or 1, len(chunks))) as pool:
+            tri_parts = list(pool.map(_tris, chunks))
+            edge_parts = list(pool.map(_edges, chunks))
+    else:
+        tri_parts = [_tris(c) for c in chunks]
+        edge_parts = [_edges(c) for c in chunks]
     tris = [t for t in tri_parts if len(t)]
     edges = [e for e in edge_parts if len(e)]
     return FeatureMesh(
@@ -229,9 +252,8 @@ def _mesh_from(key: str, side: str, geoms: list[BaseGeometry]) -> FeatureMesh:
         n_items=len(geoms))
 
 
-def _tris(g: BaseGeometry) -> np.ndarray:
-    if g.is_empty:
-        return np.zeros((0, 2))
+def _tris(g) -> np.ndarray:
+    """``(3k, 2)`` triangles filling a shape, or an array of shapes."""
     t = shapely.get_parts(shapely.constrained_delaunay_triangles(g))
     if len(t) == 0:
         return np.zeros((0, 2))
@@ -239,20 +261,18 @@ def _tris(g: BaseGeometry) -> np.ndarray:
         .reshape(-1, 2)
 
 
-def _edges(geom: BaseGeometry) -> np.ndarray:
-    """``(2 * n, 2)`` line-segment endpoints of every ring of *geom*."""
-    if geom.is_empty:
-        return np.zeros((0, 2))
+def _edges(geom) -> np.ndarray:
+    """``(2 * n, 2)`` line-segment endpoints of every ring of a shape, or an
+    array of shapes."""
     rings = shapely.get_rings(shapely.get_parts(geom))
-    out = []
-    for r in rings:
-        c = shapely.get_coordinates(r)
-        if len(c) >= 2:
-            seg = np.empty((2 * (len(c) - 1), 2))
-            seg[0::2] = c[:-1]
-            seg[1::2] = c[1:]
-            out.append(seg)
-    return np.concatenate(out) if out else np.zeros((0, 2))
+    if not len(rings):
+        return np.zeros((0, 2))
+    c, ring = shapely.get_coordinates(rings, return_index=True)
+    same = ring[:-1] == ring[1:]
+    seg = np.empty((2 * int(same.sum()), 2))
+    seg[0::2] = c[:-1][same]
+    seg[1::2] = c[1:][same]
+    return seg
 
 
 def pad_polygon(p: RawPad) -> BaseGeometry:
@@ -295,11 +315,12 @@ def build_features(board: Board) -> BoardFeatures:
 
     # Pads, per side.
     pads: dict[str, list[BaseGeometry]] = {TOP: [], BOTTOM: []}
-    for p in x.pads:
+    pad_of: dict[int, BaseGeometry] = {}
+    for i, p in enumerate(x.pads):
         sides = _pad_sides(p, top_id, bottom_id)
         if not sides:
             continue
-        poly = pad_polygon(p)
+        poly = pad_of[i] = pad_polygon(p)
         for side in sides:
             pads[side].append(poly)
     for side, g in pads.items():
@@ -321,10 +342,20 @@ def build_features(board: Board) -> BoardFeatures:
     for side, g in silk.items():
         g.extend(_layer_areas(x, TOP_OVERLAY_LAYER_ID if side == TOP
                               else BOTTOM_OVERLAY_LAYER_ID))
-        meshes[("silkscreen", side)] = _mesh_from("silkscreen", side, g)
+
+    # Texts, as printed: free overlay text is part of the Overlay row's
+    # geometry, the designators are their own row's.
+    texts, shapes = _texts(board)
+    des: dict[str, list[BaseGeometry]] = {TOP: [], BOTTOM: []}
+    for rec, g in zip(texts, shapes, strict=True):
+        if g is not None and not g.is_empty:
+            (silk if rec.key == "silkscreen" else des)[rec.side].append(g)
+    for side in (TOP, BOTTOM):
+        meshes[("silkscreen", side)] = _mesh_from("silkscreen", side, silk[side])
+        meshes[("designators", side)] = _mesh_from("designators", side, des[side])
 
     # FYTA: the solder mask's openings, and the drilled holes each side shows.
-    openings = mask_openings(board)
+    openings = mask_openings(board, pad_of)
     for side, g in openings.items():
         meshes[("soldermask", side)] = _mesh_from(
             "soldermask", side, [q for q in shapely.get_parts(g) if not q.is_empty])
@@ -339,23 +370,37 @@ def build_features(board: Board) -> BoardFeatures:
         npth.append(_circle(h.center.x, h.center.y, h.diameter_mm))
     meshes[("npth", BOTH)] = _mesh_from("npth", BOTH, npth)
 
-    # Texts.
+    return BoardFeatures(meshes=meshes, texts=texts, mask_openings=openings,
+                         pad_shapes=pads, drills=drills, via_counts=via_counts)
+
+
+def _texts(board: Board) -> tuple[list[TextRecord], list[BaseGeometry | None]]:
+    """The designators and the free overlay text, with each one's printed
+    shape (:mod:`fypa.viewer.text_geometry`). KiCad anchors a text at its
+    middle, Altium at its corner (``board.kind``, the design's source kind)."""
+    from fypa.viewer.text_geometry import text_shape
+
+    centred = getattr(board, "kind", None) == "kicad"
     texts: list[TextRecord] = []
-    for t in getattr(x, "texts", ()) or ():
+    raw: list = []
+    for t in getattr(board.extract, "texts", ()) or ():
         if not t.text:
             continue
         if t.is_designator:
+            key = "designators"
             side = (BOTTOM if t.layer_id == BOTTOM_OVERLAY_LAYER_ID
                     or (t.layer_id != TOP_OVERLAY_LAYER_ID and t.is_mirrored) else TOP)
-            texts.append(TextRecord("designators", side, t.text, t.center.x, t.center.y,
-                                    t.height_mm, t.rotation_deg, t.is_mirrored))
         elif (t.layer_id in (TOP_OVERLAY_LAYER_ID, BOTTOM_OVERLAY_LAYER_ID)
               and not t.is_comment and not t.text.startswith(".")):
+            key = "silkscreen"
             side = TOP if t.layer_id == TOP_OVERLAY_LAYER_ID else BOTTOM
-            texts.append(TextRecord("silkscreen", side, t.text, t.center.x, t.center.y,
-                                    t.height_mm, t.rotation_deg, t.is_mirrored))
-    return BoardFeatures(meshes=meshes, texts=texts, mask_openings=openings,
-                         pad_shapes=pads, drills=drills, via_counts=via_counts)
+        else:
+            continue
+        texts.append(TextRecord(key, side, t.text, t.center.x, t.center.y,
+                                t.height_mm, t.rotation_deg, t.is_mirrored))
+        raw.append(t)
+    shapes = [text_shape(t, centred=centred) for t in raw]
+    return texts, shapes
 
 
 def _layer_areas(x, layer_id: int) -> list[BaseGeometry]:
@@ -395,12 +440,14 @@ def _grown(g: BaseGeometry, by: float) -> BaseGeometry:
     return g.buffer(by, quad_segs=4, join_style="mitre", mitre_limit=1.5) if by else g
 
 
-def mask_openings(board: Board) -> dict[str, BaseGeometry]:
+def mask_openings(board: Board, pad_shapes: dict[int, BaseGeometry] | None = None
+                  ) -> dict[str, BaseGeometry]:
     """FYTA: the solder mask's openings on each side: what is drawn on the
     side's mask layer, and (unless the design's mask came from a mask file,
     :attr:`~fypa.altium.extract.ExtractedProject.mask_from_layer`)
     every pad open there and every untented via reaching the side, grown by
-    its mask expansion."""
+    its mask expansion. *pad_shapes*: the pads' outlines already made, by
+    index in the extract's pads."""
     x = board.extract
     cu = [c.layer_id for c in board.stackup.copper]
     top_id, bottom_id = (cu[0], cu[-1]) if cu else (1, 32)
@@ -411,9 +458,10 @@ def mask_openings(board: Board) -> dict[str, BaseGeometry]:
         geoms = _layer_areas(x, mask_id)
         if sname not in exact:
             attr = "mask_open_top" if side == TOP else "mask_open_bottom"
-            for p in x.pads:
+            for i, p in enumerate(x.pads):
                 if side in _pad_sides(p, top_id, bottom_id) and getattr(p, attr, True):
-                    geoms.append(_grown(pad_polygon(p),
+                    poly = (pad_shapes or {}).get(i)
+                    geoms.append(_grown(poly if poly is not None else pad_polygon(p),
                                         float(getattr(p, "mask_expansion_mm", 0.0) or 0.0)))
             outer = top_id if side == TOP else bottom_id
             for v in x.vias:
@@ -467,3 +515,52 @@ def _holes(x, top_id: int, bottom_id: int, layers: list[int]
 # --- cache (as the copper cache; building a large board's features takes seconds) --
 
 FEATURES_CACHE_NAME = "features.pkl"
+
+
+def load_or_build_features(board: Board, cache_dir, fingerprint: dict | None,
+                           read_cache: bool = True) -> BoardFeatures:
+    """:func:`build_features`, through a pickle cache in *cache_dir* (``None``
+    disables it) keyed on *fingerprint* (the design source's identity; ``None``
+    disables it), this file and text_geometry. Adapted from FYTA's."""
+    import hashlib
+    import logging
+    import pickle
+    from pathlib import Path
+
+    log = logging.getLogger(__name__)
+    fp = fingerprint if cache_dir is not None else None
+    if fp is not None:
+        try:
+            # The texts' shapes come from text_geometry, so it keys the cache too.
+            code = hashlib.sha1(Path(__file__).read_bytes() + Path(__file__).with_name(
+                "text_geometry.py").read_bytes()).hexdigest()
+        except OSError:          # frozen build: the release version stands in
+            from fypa.cli import __version__
+            code = __version__
+        fp = dict(fp, features=code)
+    path = Path(cache_dir) / FEATURES_CACHE_NAME if fp is not None else None
+    if read_cache and path is not None and path.is_file():
+        try:
+            with open(path, "rb") as f:
+                if pickle.load(f) == fp:
+                    got = pickle.load(f)
+                    if isinstance(got, BoardFeatures):
+                        return got
+        except Exception as e:  # noqa: BLE001 - a bad cache is rebuilt
+            log.warning("Features cache at %s couldn't be read (%s); rebuilding.", path, e)
+    feats = build_features(board)
+    if path is not None:
+        tmp = path.with_name(path.name + ".tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(tmp, "wb") as f:
+                pickle.dump(fp, f, protocol=pickle.HIGHEST_PROTOCOL)
+                pickle.dump(feats, f, protocol=pickle.HIGHEST_PROTOCOL)
+            tmp.replace(path)
+        except Exception as e:  # noqa: BLE001
+            log.warning("Couldn't write the features cache (%s); ignoring.", e)
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    return feats

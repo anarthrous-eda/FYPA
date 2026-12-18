@@ -133,6 +133,56 @@ def _editor_directive_to_metadata_dict(ed) -> dict | None:
     return common
 
 
+def _supply_voltage(directives: list[dict], members: set[str]) -> float | None:
+    """Voltage of the first SOURCE / REGULATOR output on ``members``."""
+    from fypa.rail_currents import pin_nets, to_float
+
+    for d in directives:
+        term = {"SOURCE": "P", "REGULATOR": "OUT_P"}.get(str(d.get("role")))
+        if term and pin_nets(d, term) & members:
+            v = to_float(d.get("value"))
+            if v:
+                return v
+    return None
+
+
+def editor_directives_for_rail_currents(
+    editor_directives: list,
+    base_directives: list[dict],
+    rail_to_members: dict[str, list[str]],
+) -> list[dict]:
+    """Metadata dicts for ``editor_directives``, each regulator given the
+    gain the re-solve would derive for it, so a
+    :class:`~fypa.rail_currents.RailCurrents` over ``base_directives`` plus
+    these gives the loads the Topology tab's live preview shows, without
+    re-applying the edits to a copy of the design. A regulator the re-solve
+    would skip is left out. ``base_directives`` must already exclude the
+    solved copies of editor directives and the schematic ones they override.
+    """
+    from fypa.editor_directives import editor_regulator_gain
+
+    pairs = [(ed, d) for ed in editor_directives
+             if (d := _editor_directive_to_metadata_dict(ed)) is not None]
+    everything = list(base_directives) + [d for _, d in pairs]
+    net_to_rail = {n: rail for rail, members in rail_to_members.items()
+                   for n in members}
+    out: list[dict] = []
+    for ed, d in pairs:
+        if d["role"] == "REGULATOR":
+            in_net = getattr(ed, "in_p_net", None)
+            if not in_net or not ed.p_net:
+                continue
+            rail = net_to_rail.get(in_net, in_net)
+            vin = _supply_voltage(
+                everything, set(rail_to_members.get(rail, [in_net])))
+            gain = editor_regulator_gain(ed, vin)
+            if gain is None:
+                continue
+            d["gain"] = gain
+        out.append(d)
+    return out
+
+
 def _merge_editor_fallback(
     base: dict,
     editor_directives: list,

@@ -54,6 +54,18 @@ def test_progress_card_updates_in_place_and_ends_as_a_message(window):
     assert not card.bar.isVisible() and card.timer.isActive()
 
 
+def test_a_short_message_after_a_long_one_gets_a_narrow_card(window):
+    win, bar = window
+    bar.showMessage("A long message that wraps onto more than one line of the card, "
+                    "as wide as a card's text goes.")
+    wide = bar._status.width()
+    bar.showMessage("Saved")
+    assert bar._status.width() < wide / 2
+    bar.progress("job", "Working…")
+    bar.end_progress("job", "Done.")
+    assert all(t.width() < wide for t in bar._extra if t.isVisible())
+
+
 def test_progress_card_waits_its_delay_and_a_quick_job_shows_nothing(qapp, window):
     win, bar = window
     bar.progress("quick", "Working…", delay_ms=200)

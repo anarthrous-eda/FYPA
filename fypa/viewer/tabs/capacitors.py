@@ -397,6 +397,7 @@ class _CapacitorsTabMixin(_AcStateMixin):
             numeric_cols=[i for i, (_n, num) in enumerate(cols) if num])
         filter_row.addWidget(self.caps_export.make_button())
         outer.addWidget(self.caps_table, 1)
+        outer.addWidget(self._build_caploop_settings_section())
         # Page 0 asks for the check, page 1 shows it - the same pattern as
         # the Fixes tab. Opening the tab doesn't start seconds of geometry
         # work; pressing Run does.
@@ -411,6 +412,39 @@ class _CapacitorsTabMixin(_AcStateMixin):
         self._caps_stack = self._wrap_placeholder(self._caps_pages)
         self._sync_placeholder_tabs()
         return self._caps_stack
+
+    def _build_caploop_settings_section(self) -> QWidget:
+        """The loop-inductance analysis knobs, collapsed under the table.
+        They describe how this tab estimates loop inductance, not the board,
+        so they live here rather than in Properties. Saved with the project;
+        applied by Re-run Capacitor Check (no FEM re-solve)."""
+        box = self._make_settings_group(
+            "", self._SETTINGS_CAPLOOP_FIELDS,
+            source=self._caploop_settings(), attr_prefix="settings_edit_cl_")
+        t = _T()
+        # The Properties tab's field look (this tab has no settings page
+        # stylesheet to inherit it from).
+        box.setStyleSheet(
+            "QGroupBox { border: none; margin: 0; padding: 0; }"
+            f"QLineEdit {{ background-color: {t['bg_input']}; color: {t['fg']};"
+            f"            border: 1px solid {t['border']}; padding: 3px 6px;"
+            f"            selection-background-color: {t['bg_selection']}; }}"
+            f"QLineEdit:focus {{ border: 1px solid {t['accent']}; }}")
+        btn = QPushButton("Re-run Capacitor Check")
+        btn.setToolTip(
+            "Apply the values above to this tab - re-identifies escape vias "
+            "/ cavities and recomputes the Tier-1 inductances. No FEM "
+            "re-solve.")
+        btn.clicked.connect(self._on_rerun_cap_check)
+        row = QHBoxLayout()
+        row.addWidget(btn)
+        row.addStretch(1)
+        form = box.layout()
+        if form is not None:
+            form.addRow(row)
+        section, _header = self._make_collapsible_section(
+            "Loop inductance settings", box, expanded=False)
+        return section
 
     def _build_cap_check_run_page(self, message: str, run) -> QWidget:
         """The page a tab shows until the capacitor check has run: what
@@ -889,10 +923,11 @@ class _CapacitorsTabMixin(_AcStateMixin):
             self._populate_caps_table()
 
     def _on_rerun_cap_check(self) -> None:
-        """Settings-tab apply for the capacitor loop-inductance knobs:
-        gather the ``settings_edit_cl_*`` fields into a fresh
+        """Re-run Capacitor Check under the Capacitors tab's loop-inductance
+        settings: gather the ``settings_edit_cl_*`` fields into a fresh
         CapLoopSettings, persist it with the viewer state, and recompute
         the Capacitors tab in place. No FEM re-solve."""
+        status = getattr(self, "caps_progress_label", None)
         import dataclasses as _dc
         from fypa.caploop.constants import CapLoopSettings
         values = {}
@@ -903,10 +938,11 @@ class _CapacitorsTabMixin(_AcStateMixin):
             try:
                 values[f.name] = self._parse_settings_value(edit.text())
             except ValueError:
-                self._settings_status_label.setText(
-                    f"<span style='color:{_T()['warn_fg']};'>"
-                    f"Capacitor check: {f.name} is not a number "
-                    f"({edit.text().strip()!r})</span>")
+                if status is not None:
+                    status.setText(
+                        f"<span style='color:{_T()['warn_fg']};'>"
+                        f"Capacitor check: {f.name} is not a number "
+                        f"({edit.text().strip()!r})</span>")
                 return
         # Replace onto the *current* settings, not onto fresh defaults: the
         # fields with no Settings-tab editor (the plane-detection knobs) would
@@ -921,9 +957,10 @@ class _CapacitorsTabMixin(_AcStateMixin):
         # Settings feed escape-via clustering and cavity selection, so the
         # identification itself has to be redone - that's the slow path.
         self._invalidate_caps_cache(heavy=True)
-        self._settings_status_label.setText(
-            f"<span style='color:{_T()['accent']};'>Capacitor check "
-            f"re-run with the new settings.</span>")
+        if status is not None:
+            status.setText(
+                f"<span style='color:{_T()['accent']};'>Capacitor check "
+                f"re-run with the new settings.</span>")
 
     # What each capacitor flag means, keyed by its base token. The
     # side-specific ones carry the offending pad's net in parentheses.

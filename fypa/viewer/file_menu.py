@@ -800,55 +800,11 @@ class _FileMenuMixin:
         if isinstance(sidebar_w, int) and sidebar_w > 0:
             proj.viewer_settings["sidebar_content_w"] = int(sidebar_w)
 
-        overlay_state = getattr(self, "_overlay_state", None)
-        if overlay_state:
-            proj.viewer_settings["overlay_state"] = {
-                key: {
-                    "split": bool(st.get("split", False)),
-                    **{
-                        variant: {
-                            "vis": sub.get("vis"),
-                            "solid": bool(sub.get("solid", False)),
-                            "alpha_step": int(sub.get("alpha_step", 0)),
-                        }
-                        for variant, sub in st.items()
-                        if variant in ("both", "top", "bottom")
-                        and isinstance(sub, dict)
-                    },
-                }
-                for key, st in overlay_state.items()
-                if isinstance(st, dict)
-            }
-            # Via-kind sub-rows of the Vias row: the kinds set apart from
-            # the row, and whether the sub-rows are unfolded.
-            vias_st = overlay_state.get("vias")
-            if isinstance(vias_st, dict) and "kinds" in vias_st:
-                saved_vias = proj.viewer_settings["overlay_state"]["vias"]
-                saved_vias["kinds"] = {
-                    kind: {"vis": sub.get("vis")}
-                    for kind, sub in vias_st["kinds"].items()
-                }
-                saved_vias["kinds_open"] = bool(vias_st.get("kinds_open"))
-
-        colors = getattr(self, "_overlay_colors", None)
-        if not colors:
-            return
-        bottoms = getattr(self, "_overlay_bottom_colors", {})
-
-        def _enc(rgb) -> list[float]:
-            return [round(float(c), 6) for c in rgb]
-
-        out: dict[str, dict] = {}
-        for key, rgb in colors.items():
-            entry = {"primary": _enc(rgb)}
-            bot = bottoms.get(key)
-            if bot is not None:
-                entry["bottom"] = _enc(bot)
-            kind_colors = getattr(self, "_via_kind_colors", None)
-            if key == "vias" and kind_colors:
-                entry["kinds"] = {k: _enc(c) for k, c in kind_colors.items()}
-            out[key] = entry
-        proj.viewer_settings["overlay_colors"] = out
+        # Board Features: the layer views' rows and colours, and the
+        # realistic board's (see fypa.viewer.panels.overlays).
+        settings = getattr(self, "_overlay_settings", None)
+        if callable(settings):
+            proj.viewer_settings.update(settings())
 
     def _save_project(self, path: Path | None = None, *,
                       solution_target: Path | None = None) -> bool:

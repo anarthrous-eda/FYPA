@@ -286,8 +286,9 @@ class SetupChooserDialog(QDialog):
                        "board, then choose <b>File &gt; Reload Design</b> "
                        "(Ctrl+R) here.</p>")
             tip = (f"<p style='margin:10px 0 2px 0; color:{t['fg_muted']};'>"
-                   "KiCad import is in beta: check the copper on the Board "
-                   "tab against KiCad, and fill all zones before saving.</p>")
+                   "Tip: fill all zones in KiCad (<b>Edit &gt; Fill All "
+                   "Zones</b>, B) before saving, so their copper is in the "
+                   "board file.</p>")
             guide = _KICAD_GUIDE_URL
         else:
             lead = ("Add these parameters to each part in the schematic (on "

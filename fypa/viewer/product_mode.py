@@ -129,13 +129,7 @@ class _ProductModeMixin:
         """Show or hide the AC parts of the window for the current mode."""
         mode = self._product_mode()
         self._sync_product_mode_chip()
-        box = getattr(self, "_settings_caploop_box", None)
-        if box is not None:
-            try:
-                box.setVisible(mode == "ac")
-            except RuntimeError:
-                pass
-        tabs = getattr(self, "tabs", None)
+        tabs =getattr(self, "tabs", None)
         if tabs is not None:
             from fypa.viewer.ui_build import _TAB_SPECS
             current = tabs.currentIndex()

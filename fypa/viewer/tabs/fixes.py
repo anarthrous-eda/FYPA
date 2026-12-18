@@ -391,7 +391,7 @@ class _FixesTabMixin:
         if group:
             rail = str(group).split(":", 1)[-1]
             text += (f" The fixes are for {rail}'s loads together (one field "
-                     "per rail, Settings > Run and copper sensitivity).")
+                     "per rail, Settings > Solver > Run and copper sensitivity).")
         self.fixes_summary.setText(text)
 
     def _fill_fixes_table(self) -> None:

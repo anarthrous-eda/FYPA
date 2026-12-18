@@ -90,10 +90,12 @@ class LauncherWindow(_SettingsTabMixin, TitledWindow):
         # The launcher has no loaded design, so these are placeholders /
         # defaults; ``_settings_launcher_mode`` makes the builder skip the
         # design-only sections (Project/PcbDoc labels, stackup, Re-run /
-        # Reload actions) and treat the physics fields as session defaults.
+        # Reload actions). The next import starts from Settings > Solver's
+        # defaults for new designs, kept in step as they change there.
         from fypa.altium.loader import SolveSettings as _SolveSettings
+        from fypa.viewer.prefs import new_design_solve_defaults
         self._settings_launcher_mode = True
-        self._solve_settings = _SolveSettings()
+        self._solve_settings = _SolveSettings(**new_design_solve_defaults())
         self.metadata = None
         self._loaded_project = None
         self._gl_viewer = None
@@ -174,7 +176,7 @@ class LauncherWindow(_SettingsTabMixin, TitledWindow):
             centre,
             buttons=[
                 ("Open Design…", "Ctrl+O: an Altium .PrjPcb / .PcbDoc, a "
-                 "KiCad .kicad_pro / .kicad_pcb (beta) or a .fypa project",
+                 "KiCad .kicad_pro / .kicad_pcb or a .fypa project",
                  lambda _b: self._on_menu_open_design(clean=False)),
                 ("Open (Clean)…", "Ctrl+Shift+L: read the design again, "
                  "without the caches or the saved setup (kept as a .bak)",

@@ -112,15 +112,26 @@ def test_launcher_and_viewer_quality_controls(monkeypatch):
     from fypa.viewer.launcher import LauncherWindow
     from fypa.viewer.window import PdnViewer
 
+    from fypa.viewer import prefs
+
     app = QApplication.instance() or QApplication([])
     launcher = LauncherWindow()
     try:
-        combo = launcher._solve_quality_combo
+        # Settings > Solver > Defaults for new designs, first in the launcher.
+        assert launcher._settings_pages.page_keys()[0] == "solver"
+        assert not hasattr(launcher, "_solve_quality_combo")
+        combo = launcher._default_quality_combo
         assert combo.currentData() == "standard"
         combo.setCurrentIndex(combo.findData("draft"))
+        assert prefs.load_default_solve_quality() == "draft"
         assert launcher._solve_settings.quality == "draft"
         assert launcher._gerber_initial_settings({}).quality == "draft"
-        assert "indicative only" in launcher._solve_quality_note.text()
+        assert "indicative only" in launcher._default_quality_note.text()
+        launcher._settings_default_electrothermal_check.setChecked(True)
+        assert prefs.load_default_electrothermal()
+        assert launcher._solve_settings.electrothermal
+        assert launcher._gerber_initial_settings({}).electrothermal
+        launcher._settings_default_electrothermal_check.setChecked(False)
     finally:
         launcher.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
@@ -144,8 +155,42 @@ def test_launcher_and_viewer_quality_controls(monkeypatch):
         assert requested.quality == "accurate"
         assert requested.mesher_config().maximum_size == 0.3
         assert requested.mesh_max_size_mm == 0.47
-        assert viewer._gerber_initial_settings({}).quality == "accurate"
+        # A new board starts from the Settings > Solver default, not from the
+        # design on screen.
+        assert viewer._gerber_initial_settings({}).quality == "draft"
+        assert viewer._default_quality_combo.currentData() == "draft"
         assert not viewer._settings_adaptive_check.isEnabled()
+        # Properties: Board holds what the board is, Analysis how it's solved.
+        from PySide6.QtWidgets import QGroupBox
+
+        def group_of(widget):
+            parent = widget.parentWidget()
+            while parent is not None and not isinstance(parent, QGroupBox):
+                parent = parent.parentWidget()
+            return parent.title() if parent is not None else None
+
+        assert group_of(viewer.settings_edit_temperature_c) == "Thermal"
+        assert group_of(viewer.settings_edit_heat_transfer_w_per_m2k) == "Thermal"
+        assert group_of(viewer.settings_edit_plating_thickness_mm) == "Copper and via plating"
+        assert group_of(viewer._settings_electrothermal_check) == "Electro-thermal"
+        assert group_of(viewer.settings_edit_coupling_resistance_ohm) == "Model"
+        assert group_of(viewer._adaptive_gain_check) == "Model"
+        cap_field = getattr(viewer, "settings_edit_cl_cap_l_warn_nh", None)
+        if cap_field is not None:      # the Capacitors tab is built (AC mode)
+            assert viewer.caps_table.parentWidget().isAncestorOf(cap_field)
+        # Adaptive SMPS gain is the design's own: toggling it leaves the
+        # new-design default alone, and a result's record sets it.
+        gain = viewer._adaptive_gain_check
+        default = prefs.load_adaptive_regulator_gain()
+        gain.setChecked(not gain.isChecked())
+        assert prefs.load_adaptive_regulator_gain() is default
+        record = {"regulator_adaptive_gain": {"enabled": not default}}
+        viewer._show_design_adaptive_gain(record, new_design=False)
+        assert gain.isChecked() is (not default)
+        viewer._show_design_adaptive_gain({}, new_design=False)   # nothing recorded: kept
+        assert gain.isChecked() is (not default)
+        viewer._show_design_adaptive_gain({}, new_design=True)    # just opened: the default
+        assert gain.isChecked() is default
         assert "Draft - approximate" in viewer.windowTitle()  # displayed result
         combo.setCurrentIndex(combo.findData("draft"))
         assert not viewer._settings_dirty  # unsolved Standard edits are inactive

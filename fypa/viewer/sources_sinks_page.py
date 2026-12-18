@@ -978,10 +978,27 @@ class _RolePage(QWidget):
                 head.resizeSection(c, need)
 
     def mark_issues(self, issues: dict[str, tuple[str, str]]) -> None:
-        """``issues``: entry id -> (level, text) of its first problem."""
+        """``issues``: entry id -> (level, text) of its first problem.
+
+        Rewrites every row in one pass: one sort and one column fit for the
+        whole table. Row by row (:meth:`update_entry_row`) each row re-sorted
+        and re-measured the whole table, ~10 s for 600 rows on a big board,
+        and this runs every time the tab is shown."""
         self._issues = issues
-        for e in self.mine():
-            self.update_entry_row(e)
+        rows: dict[str, int] = {}
+        for r in range(self.table.rowCount()):
+            it = self.table.item(r, 0)
+            if it is not None:
+                rows.setdefault(it.data(Qt.UserRole), r)
+        with QSignalBlocker(self.table):
+            sorting = self.table.isSortingEnabled()
+            self.table.setSortingEnabled(False)
+            for e in self.mine():
+                r = rows.get(e.directive.id, -1)
+                if r >= 0:
+                    self._fill_row(r, e)
+            self.table.setSortingEnabled(sorting)
+        self._fit_columns()
         self._apply_filter()
 
     def _apply_filter(self) -> None:

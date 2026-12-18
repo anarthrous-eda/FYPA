@@ -193,3 +193,106 @@ def test_setup_from_metadata_reads_the_power_tree():
     roots = build_power_tree(s)
     assert _shape(roots[0]) == ["rail:+12V", "  regulator:U10",
                                 "    rail:+3V3", "      load:U1"]
+
+
+# --- Output copper: lumping a regulator into a load on its input -------------------
+
+def _gain_setup():
+    from fypa.viewer.run_chooser import (
+        LoadRow, PowerSetup, RegulatorRow, SupplyRow)
+    return PowerSetup(
+        supplies=[SupplyRow("J1", "+12V", 12.0)],
+        regulators=[RegulatorRow("U10", "+12V", "+3V3", 3.3, 0.3, 0.01),
+                    RegulatorRow("U11", "+3V3", "+1V0", 1.0, 0.5)],
+        loads=[LoadRow("U1", "+3V3", 1.0), LoadRow("U3", "+1V0", 2.0),
+               LoadRow("U4", "+12V", 0.5)])
+
+
+def _reg_item(dlg, label):
+    return next(it for it in dlg._regulators()
+                if it.text(0).split()[1] == label)
+
+
+def test_every_regulator_solves_its_output_copper_by_default(qapp):
+    from fypa.viewer.run_chooser import RunChoice, RunChooserDialog
+    dlg = RunChooserDialog(None, _gain_setup(), RunChoice("d"), False)
+    assert dlg.choice("d").lumped == frozenset()
+    assert dlg._tree.headerItem().text(3) == "Output copper"
+
+
+def test_supply_rails_only_lumps_the_first_regulators(qapp):
+    from fypa.viewer.run_chooser import RunChoice, RunChooserDialog
+    dlg = RunChooserDialog(None, _gain_setup(), RunChoice("d"), False)
+    dlg._supply_rails_only()
+    c = dlg.choice("d")
+    assert c.lumped == {"U10"}             # U11 sits beyond it anyway
+    assert c.loads_off == frozenset()      # its loads still draw current
+    u10 = _reg_item(dlg, "U10")
+    # 0.3 x (1 A + 0.5 x 2 A) + 10 mA
+    assert u10.text(1) == "≈ 610 mA in"
+    assert "1 regulator(s) lumped" in dlg._summary.text()
+    dlg._all_copper()
+    assert dlg.choice("d").lumped == frozenset()
+    assert u10.text(1) == ""
+
+
+def test_lumped_estimate_follows_the_load_ticks(qapp):
+    from PySide6.QtCore import Qt
+    from fypa.viewer.run_chooser import RunChoice, RunChooserDialog
+    dlg = RunChooserDialog(None, _gain_setup(), RunChoice("d"), False)
+    u10 = _reg_item(dlg, "U10")
+    u10.setCheckState(3, Qt.Unchecked)            # the Output copper box
+    assert dlg.choice("d").lumped == {"U10"}
+    _reg_item(dlg, "U11").setCheckState(0, Qt.Unchecked)
+    assert dlg.choice("d").loads_off == {"U3"}
+    assert u10.text(1) == "≈ 310 mA in"           # 0.3 x 1 A + 10 mA
+
+
+def test_lumped_choice_is_shown_again_and_compared(qapp):
+    from fypa.viewer.run_chooser import (
+        RunChoice, RunChooserDialog, solved_choice, wanted_choice)
+    prev = RunChoice("d", lumped=frozenset({"U10"}))
+    dlg = RunChooserDialog(None, _gain_setup(), prev, False)
+    assert dlg.choice("d").lumped == {"U10"}
+    md = {"run_choice": {"loads_off": [], "sensitivity_loads_off": [],
+                         "copper_sensitivity": True,
+                         "sensitivity_per_rail": False,
+                         "regulators_lumped": ["u10"]}}
+    assert wanted_choice(prev, True, False) == solved_choice(md)
+    assert wanted_choice(RunChoice("d"), True, False) != solved_choice(md)
+
+
+def test_branch_ticks_follow_their_loads(qapp):
+    from PySide6.QtCore import Qt
+    from fypa.viewer.run_chooser import RunChoice, RunChooserDialog
+    dlg = RunChooserDialog(None, _gain_setup(), RunChoice("d"), False)
+    top = dlg._tree.topLevelItem(0)
+    _reg_item(dlg, "U11").setCheckState(0, Qt.Unchecked)
+    assert top.checkState(0) == Qt.PartiallyChecked
+    assert _reg_item(dlg, "U10").checkState(0) == Qt.PartiallyChecked
+    _reg_item(dlg, "U11").setCheckState(0, Qt.Checked)
+    assert top.checkState(0) == Qt.Checked
+
+
+def test_unticking_a_big_tree_is_quick(qapp):
+    import time
+    from PySide6.QtCore import Qt
+    from fypa.viewer.run_chooser import (
+        LoadRow, PowerSetup, RegulatorRow, RunChoice, RunChooserDialog,
+        SupplyRow)
+    regs = [RegulatorRow(f"U{i}", "+12V", f"R{i}", 1.0, 0.1)
+            for i in range(40)]
+    regs += [RegulatorRow(f"U{i}_{j}", f"R{i}", f"R{i}_{j}", 1.0, 0.5)
+             for i in range(40) for j in range(4)]
+    rails = [r.out_net for r in regs]
+    setup = PowerSetup(
+        supplies=[SupplyRow("J1", "+12V", 12.0)], regulators=regs,
+        loads=[LoadRow(f"L{k}", rails[k % len(rails)], 0.01)
+               for k in range(600)])
+    dlg = RunChooserDialog(None, setup, RunChoice("d"), True)
+    t0 = time.perf_counter()
+    dlg._tree.topLevelItem(0).setCheckState(0, Qt.Unchecked)
+    took = time.perf_counter() - t0
+    assert len(dlg.choice("d").loads_off) == 600
+    # Was ~O(loads^2) - seconds on a board this size.
+    assert took < 0.5

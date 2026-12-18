@@ -120,10 +120,13 @@ def test_unknown_names_and_bad_values_are_skipped(tmp_path):
 
 def test_later_note_names_what_waits_for_the_next_solve_or_import():
     from fypa.viewer import settings_file as sf
-    note = sf.later_note(["View: board origin (0, 0)", "Solve: adaptive SMPS gain",
-                          "Import: solve automatically on Altium / KiCad import"])
-    assert "From the next solve: Solve: adaptive SMPS gain." in note
-    assert "From the next import: Import: solve automatically" in note
+    note = sf.later_note(["View: board origin (0, 0)", "Solve: choose loads when Run is pressed",
+                          "Import: solve automatically on Altium / KiCad import",
+                          "New designs: adaptive SMPS gain"])
+    assert "From the next solve: Solve: choose loads when Run is pressed." in note
+    # A design's own adaptive SMPS choice stays: the default waits for the next one opened.
+    assert ("From the next import: Import: solve automatically on Altium / KiCad import, "
+            "New designs: adaptive SMPS gain.") in note
     assert "board origin" not in note
     assert sf.later_note(["View: board origin (0, 0)"]) == ""
 

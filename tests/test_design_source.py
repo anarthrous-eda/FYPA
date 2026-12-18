@@ -1,4 +1,4 @@
-"""KiCad (beta) across the app: telling the design's tool apart, and what that
+"""KiCad across the app: telling the design's tool apart, and what that
 changes - wording, the Y shown for What-If vias, report rows, Recent entries,
 the setup chooser and Import Setup."""
 from __future__ import annotations
@@ -69,10 +69,10 @@ def _report(**kw):
     return Report(**base)
 
 
-def test_report_header_names_kicad_beta_and_skips_the_repeated_board():
+def test_report_header_names_kicad_and_skips_the_repeated_board():
     from fypa.report.model import design_rows
     rows = dict(design_rows(_report(source_kind="kicad")))
-    assert rows["Source"] == "KiCad (beta)"
+    assert rows["Source"] == "KiCad"
     assert "PCB" not in rows                       # the board is the project path
     altium = dict(design_rows(_report(prjpcb_path="d/B.PrjPcb",
                                       pcbdoc_path="d/B.PcbDoc")))
@@ -126,17 +126,12 @@ def test_import_setup_reads_the_file_beside_a_kicad_board(tmp_path):
 
 
 # --- design issues --------------------------------------------------------------------
-def test_kicad_design_carries_a_beta_note_and_kicad_fix_wording():
-    from fypa.design_issues import NOTE, collect_design_issues
+def test_kicad_design_gets_kicad_fix_wording():
+    from fypa.design_issues import collect_design_issues
     md = {"prjpcb_path": "B.kicad_pcb", "source_kind": "kicad",
           "mesh_failures": [{"net": "VIN", "summary": ""}]}
-    issues = collect_design_issues(md)
-    beta = [i for i in issues if i.kind == "kicad-beta"]
-    assert len(beta) == 1 and beta[0].severity == NOTE
-    mesh = next(i for i in issues if i.kind == "mesh-failed")
+    mesh = next(i for i in collect_design_issues(md) if i.kind == "mesh-failed")
     assert "in KiCad" in mesh.message
-    assert not any(i.kind == "kicad-beta"
-                   for i in collect_design_issues({"prjpcb_path": "B.PrjPcb"}))
 
 
 # --- variant picker wording ---------------------------------------------------------

@@ -27,7 +27,7 @@ example, then importing the project into FYPA.
 
 > **Using KiCad?** The same `PDN_*` parameters work as KiCad symbol fields;
 > [Section 10](10-kicad-import.md) covers adding them and importing the
-> design (beta).
+> design.
 
 > **You will need:**
 > - An Altium project (`.PrjPcb`) that compiles cleanly.

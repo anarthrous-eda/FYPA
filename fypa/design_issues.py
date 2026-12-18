@@ -224,11 +224,6 @@ def collect_design_issues(metadata: dict | None, *,
             kicad_no_schematic_summary(str(metadata.get("prjpcb_path") or "")))
     fix_where = {KICAD: "in KiCad", GERBER: "in the design and export the "
                  "Gerbers again"}.get(kind_now, "in Altium")
-    if kind_now == KICAD:
-        add(NOTE, "kicad-beta", "KiCad import (beta)",
-            "This design was read from KiCad files, which FYPA supports in "
-            "beta. Check the copper on the Board tab against KiCad - zones "
-            "must be filled before saving - and report anything that differs.")
 
     failures = [mf for mf in metadata.get("mesh_failures") or []
                 if isinstance(mf, dict)]

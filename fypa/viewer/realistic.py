@@ -1,4 +1,5 @@
-# Adapted from FYTA fyta/viewer/realistic.py at be1b92b for FYPA display and controls.
+# Adapted from FYTA fyta/viewer/realistic.py at be1b92b for FYPA display and controls;
+# designators and seamless pad bevels from FYTA at 2ce16fb.
 # AGPL-3.0-or-later. See NOTICE.
 # FYTA's own. The colour choices and the order the layers are laid down in follow
 # VisualGerber's Realistic style (github.com/WeSpeakEnglish/VisualGerber, index.html:
@@ -20,7 +21,7 @@ gold catches the light as the board turns. Each face, back to front:
 1. the face of the board, in the mask colour (the solid, in 3D);
 2. the outer layer's copper (the viewer's own copper buffer) and its edges'
    bevels, in the mask-over-copper colour;
-3. the silkscreen;
+3. the silkscreen (its overlay text included), then the designators;
 4. the mask openings, in the laminate's colour;
 5. the copper in the openings and its bevels, in the finish;
 6. the drilled holes.
@@ -38,6 +39,7 @@ import numpy as np
 
 from fypa.viewer.features import DEFAULT_COLOURS, ON, FeatureStyle
 from fypa.viewer.lit_surface import (
+    STRIDE,
     SurfaceDraw,
     bevel_strips,
     flat_vertices,
@@ -162,42 +164,72 @@ class RealisticBoard:
     *board_tris* is the board's face, ``(3k, 2)``; *outline* its shape;
     *shapes* the copper by ``(layer id, net)``; *features* the Board
     Features geometry (:class:`fypa.viewer.features.BoardFeatures`); *outer*
-    the top and bottom copper layer ids."""
+    the top and bottom copper layer ids; *copper_tris* (optional) each face's
+    copper already triangulated, ``{side: (3k, 2)}``, which spares
+    triangulating a large pour again."""
 
     def __init__(self, board_tris: np.ndarray, outline, shapes, features,
-                 outer: dict[str, int]) -> None:
+                 outer: dict[str, int],
+                 copper_tris: dict[str, np.ndarray] | None = None) -> None:
         self.verts: dict[str, np.ndarray] = {}
         self.verts["board"] = flat_vertices(board_tris)
         self.drills: dict[str, dict[str, tuple[str, str, bool]]] = {TOP: {}, BOTTOM: {}}
-        for side in (TOP, BOTTOM):
+
+        def build(side):
+            """One face's buffers and drill groups (GEOS work, which releases
+            the GIL: the two faces are built at once)."""
+            verts: dict[str, np.ndarray] = {}
+            drills: dict[str, tuple[str, str, bool]] = {}
             lid = outer.get(side)
             copper = _layer_copper(shapes, lid)
             if copper is not None:
-                self.verts[f"trace:{side}"] = flat_vertices(_tris(copper))
-                self.verts[f"bevel:{side}"] = bevel_strips(copper, inset=True)
-            silk = features.meshes.get(("silkscreen", side)) if features else None
-            self.verts[f"silk:{side}"] = flat_vertices(silk.tris if silk is not None
-                                                       else np.zeros((0, 2)))
+                done = (copper_tris or {}).get(side)
+                verts[f"trace:{side}"] = flat_vertices(
+                    done if done is not None else _tris(copper))
+                verts[f"bevel:{side}"] = bevel_strips(copper, inset=True)
+            for key, name in (("silkscreen", "silk"), ("designators", "desig")):
+                ink = features.meshes.get((key, side)) if features else None
+                verts[f"{name}:{side}"] = flat_vertices(ink.tris if ink is not None
+                                                        else np.zeros((0, 2)))
             openings = (features.mask_openings.get(side) if features is not None
                         and getattr(features, "mask_openings", None) else None)
             bare, laminate = _bare_copper(copper, openings, outline)
-            self.verts[f"open:{side}"] = flat_vertices(_tris(laminate))
+            verts[f"open:{side}"] = flat_vertices(_tris(laminate))
             pads = features.pad_shapes.get(side, []) if features else []
             footprints, pad_metal, other = _split_finish(bare, pads, outline)
             if footprints is not None:
-                self.verts[f"pads:{side}"] = flat_vertices(_tris(footprints))
+                verts[f"pads:{side}"] = flat_vertices(_tris(footprints))
             for prefix, geom in (("cu", pad_metal), ("exposed", other)):
                 if geom is not None and not geom.is_empty:
-                    self.verts[f"{prefix}:{side}"] = flat_vertices(_tris(geom))
-                    self.verts[f"{prefix}bevel:{side}"] = bevel_strips(geom)
+                    verts[f"{prefix}:{side}"] = flat_vertices(_tris(geom))
+            if bare is not None and not bare.is_empty:
+                # The raised edge follows the bare copper as one piece, so a
+                # track running into a pad shows no seam where the two meet;
+                # its strips are then sorted by which side of the split they
+                # border, for the pads' own colour and visibility.
+                strips = bevel_strips(bare)
+                on_pad = _strips_on(strips, pad_metal)
+                verts[f"cubevel:{side}"] = strips.reshape(-1, 6, STRIDE)[on_pad] \
+                    .reshape(-1, STRIDE)
+                verts[f"exposedbevel:{side}"] = strips.reshape(-1, 6, STRIDE)[~on_pad] \
+                    .reshape(-1, STRIDE)
             if features is None:
-                continue
-            for (face, key, kind, tented), mesh in features.drills.items():
-                if side == face:
+                return verts, drills
+            for (at, key, kind, tented), mesh in features.drills.items():
+                if side == at:
                     prefix = "tented" if tented else "holes"
                     name = f"{prefix}:{side}:{key}:{kind}"
-                    self.drills[side][name] = (key, kind, tented)
-                    self.verts[name] = flat_vertices(mesh.tris)
+                    drills[name] = (key, kind, tented)
+                    verts[name] = flat_vertices(mesh.tris)
+            return verts, drills
+
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(2) as pool:
+            built = list(pool.map(build, (TOP, BOTTOM)))
+        for side, (verts, drills) in zip((TOP, BOTTOM), built, strict=True):
+            self.verts.update(verts)
+            self.drills[side] = drills
         self.outline = outline
         self.walls: dict[float, np.ndarray] = {}
 
@@ -266,6 +298,8 @@ class RealisticBoard:
 
             silk = style("silkscreen", side)
             add(f"silk:{side}", silk.rgb, _opacity(silk), gloss=0.1, spec=0.1)
+            refs = style("designators", side)
+            add(f"desig:{side}", refs.rgb, _opacity(refs), gloss=0.1, spec=0.1)
             add(f"open:{side}", laminate, coat, gloss=0.15, spec=0.15)
             # The copper buffer and the openings both contain the pads. Cover their
             # footprints when hidden, leaving tracks and non-pad openings alone.
@@ -274,10 +308,12 @@ class RealisticBoard:
             add(f"pads:{side}", face, 1 - pad_alpha, gloss=surface.gloss, spec=surface.spec)
             # Apply a custom colour once across the entire footprint, even under mask.
             fill = "cu" if np.array_equal(pads.rgb, look.finish_rgb()) else "pads"
-            for name in (fill, "cubevel"):
-                add(f"{name}:{side}", pads.rgb, pad_alpha, metal=True, gloss=gloss, spec=shine)
-            for name in ("exposed", "exposedbevel"):
-                add(f"{name}:{side}", look.finish_rgb(), metal=True, gloss=gloss, spec=shine)
+            # Both fills before either bevel, so neither covers the other's edge.
+            for name, rgb, alpha in ((fill, pads.rgb, pad_alpha),
+                                     ("exposed", look.finish_rgb(), 1.0),
+                                     ("cubevel", pads.rgb, pad_alpha),
+                                     ("exposedbevel", look.finish_rgb(), 1.0)):
+                add(f"{name}:{side}", rgb, alpha, metal=True, gloss=gloss, spec=shine)
 
             for name, (key, kind, tented) in self.drills[side].items():
                 hole = style(key, kind)
@@ -295,6 +331,28 @@ class RealisticBoard:
 
 def _opacity(style: FeatureStyle) -> float:
     return style.alpha if style.vis is not None and style.solid else 0.0
+
+
+def _strips_on(strips: np.ndarray, region) -> np.ndarray:
+    """For each edge's strip of :func:`bevel_strips` (six vertices, the
+    first two the edge's ends): whether the copper just inside the edge's
+    middle lies in *region*."""
+    import shapely
+    e = strips.reshape(-1, 6, STRIDE)
+    if region is None or region.is_empty or not len(e):
+        return np.zeros(len(e), bool)
+    a, b = e[:, 0, :2].astype(float), e[:, 1, :2].astype(float)
+    d = b - a
+    ln = np.maximum(np.hypot(d[:, 0], d[:, 1]), 1e-12)
+    # The copper lies left of a -> b; step a hair's breadth into it, off the
+    # line the pad and the other metal were cut along.
+    inward = np.stack([-d[:, 1], d[:, 0]], axis=1) / ln[:, None]
+    points = shapely.points((a + b) / 2 + inward * np.minimum(1e-3, ln / 4)[:, None])
+    parts = _polygons([region])
+    hit, _ = shapely.STRtree(parts).query(points, predicate="intersects")
+    out = np.zeros(len(e), bool)
+    out[hit] = True
+    return out
 
 
 def _split_finish(bare, pads, outline):
@@ -422,15 +480,39 @@ def _bare_copper(copper, openings, outline):
     return bare, openings
 
 
+#: Polygons with at least this many vertices are triangulated by Triangle
+#: (:func:`fypa.viewer.copper_tris.triangulate_rings`): GEOS's constrained
+#: Delaunay takes seconds on a large pour with thousands of clearances.
+_TRIANGLE_MIN_VERTS = 2000
+
+
 def _tris(geom) -> np.ndarray:
     """``(3k, 2)`` triangles filling *geom*'s polygons."""
     import shapely
     if geom is None or geom.is_empty:
         return np.zeros((0, 2))
-    polys = [p for p in shapely.get_parts(geom) if p.geom_type == "Polygon" and not p.is_empty]
-    if not polys:
+    polys = np.asarray([p for p in shapely.get_parts(geom)
+                        if p.geom_type == "Polygon" and not p.is_empty], dtype=object)
+    if not len(polys):
         return np.zeros((0, 2))
-    t = shapely.get_parts(shapely.constrained_delaunay_triangles(np.asarray(polys, dtype=object)))
+    big = shapely.get_num_coordinates(polys) >= _TRIANGLE_MIN_VERTS
+    out = []
+    if big.any():
+        from fypa.viewer.copper_tris import triangulate_rings
+        for p in polys[big]:
+            t = triangulate_rings(shapely.get_coordinates(p.exterior),
+                                  [shapely.get_coordinates(h) for h in p.interiors])
+            out.append(t if len(t) else _cdt(np.asarray([p], dtype=object)))
+    out.append(_cdt(polys[~big]))
+    return np.concatenate([np.asarray(t, np.float64).reshape(-1, 2) for t in out])
+
+
+def _cdt(polys: np.ndarray) -> np.ndarray:
+    """GEOS's constrained Delaunay triangles of *polys*, ``(3k, 2)``."""
+    import shapely
+    if not len(polys):
+        return np.zeros((0, 2))
+    t = shapely.get_parts(shapely.constrained_delaunay_triangles(polys))
     if not len(t):
         return np.zeros((0, 2))
     return shapely.get_coordinates(shapely.get_exterior_ring(t)).reshape(-1, 4, 2)[:, :3, :] \

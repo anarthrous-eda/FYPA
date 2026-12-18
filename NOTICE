@@ -98,6 +98,11 @@ FYTA viewer and importer adaptations
   and canvas controls, colour schemes, board features and realistic rendering,
   OpenGL viewer, STEP reader, model placement and artwork extraction.
   Original source paths are recorded in the corresponding files.
+* Later from FYTA at 2ce16fb: fypa/viewer/text_geometry.py (overlay text and
+  designators as printed geometry, itself adapted from FYPA), threaded
+  feature meshing and the features cache (fypa/viewer/features.py), and the
+  realistic board's designators and seamless pad bevels
+  (fypa/viewer/realistic.py).
 
 --------------------------------------------------------------------------------
 cascadio - STEP to mesh conversion

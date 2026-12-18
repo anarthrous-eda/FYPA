@@ -481,8 +481,8 @@ class _AttachedPdnMixin:
         self._has_adaptive_smps = has_smps
         ag_chk = getattr(self, "_adaptive_gain_check", None)
         if ag_chk is not None:
-            # Lives in the Settings tab now (always visible there); only its
-            # enabled state tracks SMPS eligibility.
+            # Lives in Properties > Analysis > Model (always visible there);
+            # only its enabled state tracks SMPS eligibility.
             ag_chk.setEnabled(has_smps)
             if not has_smps:
                 ag_chk.setToolTip(
@@ -649,8 +649,9 @@ class _AttachedPdnMixin:
         if want == RC.solved_choice(self.metadata):
             return "same"
         logging.getLogger(__name__).info(
-            "Run: %d load(s) left out, %d without Copper ROI - a new choice, "
-            "so solving", len(choice.loads_off), len(choice.sensitivity_off))
+            "Run: %d load(s) left out, %d regulator(s) lumped, %d without "
+            "Copper ROI - a new choice, so solving", len(choice.loads_off),
+            len(choice.lumped), len(choice.sensitivity_off))
         return "changed"
 
     def _mark_project_dirty(self) -> None:

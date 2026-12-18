@@ -803,6 +803,24 @@ class _ViewportMixin:
             return 0.0
         return span * self._relief_fraction(value)
 
+    def _relief_lifts_for_values(self, values) -> np.ndarray:
+        """Array form of :meth:`_relief_lift_for_value`, same mapping and
+        clamp; a NaN or infinite value lifts by 0 (the hover's ray march
+        lifts a whole ray of samples at once with it)."""
+        v = np.asarray(values, dtype=np.float64)
+        span = self._gl_viewer.relief_z_span()
+        combo = getattr(self, "mode_combo", None)
+        if span <= 0.0 or (combo is not None
+                           and combo.currentText() == _VIA_CURRENT_MODE):
+            return np.zeros(v.shape)
+        lo = float(self._gl_scale(self._vmin))
+        hi = float(self._gl_scale(self._vmax))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            t = (self._gl_scale(v) - lo) / max(hi - lo, 1e-30)
+        t = np.where(np.isfinite(v) & np.isfinite(t),
+                     np.clip(t, 0.0, 1.0), 0.0)
+        return span * t
+
     def _relief_surface_z(self, phys: str | None, x: float, y: float,
                           net: str | None = None) -> float:
         """z of the drawn copper surface on physical layer ``phys`` at
@@ -931,6 +949,8 @@ class _ViewportMixin:
             ("Ctrl+F", self._open_find_bar),
             ("F3", lambda: self._find_step(1)),
             ("Shift+F3", lambda: self._find_step(-1)),
+            # Remove every current cut (Shift+Ctrl drag on the 2D board).
+            ("Shift+C", self._clear_current_cuts),
         )
         # Hold references so the shortcuts don't get garbage-collected.
         self._hotkey_shortcuts = []

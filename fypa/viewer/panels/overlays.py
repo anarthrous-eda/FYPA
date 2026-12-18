@@ -1,6 +1,15 @@
-"""The Overlays control: silkscreen / mask / outline layers over the heatmap."""
+"""The Overlays control: silkscreen / mask / outline layers over the heatmap.
+
+The realistic board (Copper mode, Realistic) keeps the same control with a
+row set of its own (FYTA's Board Features panel does the same): its rows
+start shown, a row's colour follows Settings > Appearance until one is
+picked, and each row has one eye (the rails-only eye means nothing on a
+manufactured board). The project saves the two sets apart:
+``overlay_state`` / ``overlay_colors`` and ``overlay_realistic``.
+"""
 from __future__ import annotations
 
+import copy
 import math
 import matplotlib
 import matplotlib.colors
@@ -48,8 +57,75 @@ from fypa.viewer.widgets import (
 )
 
 
+#: Realistic rows shown when first used: what a manufactured board shows.
+#: Designators start as the layer views have them.
+_REALISTIC_SHOWN: frozenset[str] = frozenset(
+    {"pads", "silkscreen", "soldermask", "npth", "vias", "pths"})
+#: Rows the realistic board does not draw (it has its own outline), left out
+#: of the list while it is shown.
+_REALISTIC_HIDDEN_ROWS: frozenset[str] = frozenset({"components", "board_outline"})
+
+
+def _encode_overlay_state(state: dict) -> dict:
+    """``viewer_settings["overlay_state"]``'s form of a row set."""
+    out = {
+        key: {
+            "split": bool(st.get("split", False)),
+            **{
+                variant: {
+                    "vis": sub.get("vis"),
+                    "solid": bool(sub.get("solid", False)),
+                    "alpha_step": int(sub.get("alpha_step", 0)),
+                }
+                for variant, sub in st.items()
+                if variant in ("both", "top", "bottom")
+                and isinstance(sub, dict)
+            },
+        }
+        for key, st in state.items()
+        if isinstance(st, dict)
+    }
+    # Via-kind sub-rows of the Vias row: the kinds set apart from the row,
+    # and whether the sub-rows are unfolded.
+    vias_st = state.get("vias")
+    if isinstance(vias_st, dict) and "kinds" in vias_st and "vias" in out:
+        out["vias"]["kinds"] = {
+            kind: {"vis": sub.get("vis")}
+            for kind, sub in vias_st["kinds"].items()
+        }
+        out["vias"]["kinds_open"] = bool(vias_st.get("kinds_open"))
+    return out
+
+
+def _encode_overlay_colors(colors: dict, bottoms: dict, kind_colors: dict,
+                           only: set[str] | None = None) -> dict:
+    """``viewer_settings["overlay_colors"]``'s form of a row set's colours;
+    with *only*, just those picked (``key`` / ``"bottom:" + key``)."""
+    def _enc(rgb) -> list[float]:
+        return [round(float(c), 6) for c in rgb]
+
+    out: dict[str, dict] = {}
+    for key, rgb in colors.items():
+        entry: dict = {}
+        if only is None or key in only:
+            entry["primary"] = _enc(rgb)
+        bot = bottoms.get(key)
+        if bot is not None and (only is None or "bottom:" + key in only):
+            entry["bottom"] = _enc(bot)
+        if key == "vias" and kind_colors:
+            entry["kinds"] = {k: _enc(c) for k, c in kind_colors.items()}
+        if entry:
+            out[key] = entry
+    return out
+
+
 class _OverlayPanelMixin:
     """The Overlays control: silkscreen / mask / outline layers over the heatmap."""
+
+    #: The realistic board's row set is shown (see _set_overlay_realistic).
+    _overlay_realistic = False
+    _overlay_look = None
+    _overlay_other: dict | None = None
 
     # --- Overlays control ----------------------------------------------------
 
@@ -71,11 +147,25 @@ class _OverlayPanelMixin:
         from :data:`_OVERLAY_DEFAULT_COLORS` /
         :data:`_OVERLAY_DEFAULT_BOTTOM_COLORS` and then overridden by
         anything the open .fypa project saved.
+
+        The realistic board's row set is built the first time it is shown
+        (:meth:`_set_overlay_realistic`).
         """
+        self._overlay_realistic = False
+        self._overlay_look = None
+        self._overlay_other: dict | None = None
+        self._fresh_overlay_state(realistic=False)
+        self._load_overlay_colors_from_project()
+        self._load_overlay_visibility_from_project()
+
+    def _fresh_overlay_state(self, *, realistic: bool) -> None:
+        """Every row as a design opens with nothing saved, for the layer
+        views or (*realistic*) the realistic board."""
         self._overlay_state: dict[str, dict] = {}
         for key, _label, has_sides in _OVERLAY_LAYERS:
-            solid0 = _overlay_default_solid(key)
-            vis0 = _OVERLAY_DEFAULT_VIS.get(key)
+            solid0 = _overlay_default_solid(key) or realistic
+            vis0 = (("all" if key in _REALISTIC_SHOWN else None) if realistic
+                    else _OVERLAY_DEFAULT_VIS.get(key))
             # ``alpha_step`` is the TransparencyButton's step count (0..4);
             # 0 == 0% transparent == fully opaque. New rows start opaque.
             st: dict = {
@@ -102,19 +192,27 @@ class _OverlayPanelMixin:
         # applied to the Bottom side whether the layer is split or merged.
         self._overlay_bottom_colors: dict[
             str, tuple[float, float, float] | None] = {
-            key: _OVERLAY_DEFAULT_BOTTOM_COLORS.get(key)
+            key: None if realistic else _OVERLAY_DEFAULT_BOTTOM_COLORS.get(key)
             for key in _OVERLAY_DEFAULT_COLORS
         }
-        self._load_overlay_colors_from_project()
-        self._load_overlay_visibility_from_project()
+        # Realistic colours the user picked (``key`` / ``"bottom:" + key``);
+        # the rest follow Settings > Appearance.
+        self._overlay_custom: set[str] = set()
+
+    def _overlay_project_setting(self, name: str):
+        proj = getattr(self, "_project", None)
+        if proj is None:
+            return None
+        return (getattr(proj, "viewer_settings", None) or {}).get(name)
 
     def _load_overlay_visibility_from_project(self) -> None:
         """Restore overlay visibility from ``viewer_settings["overlay_state"]``."""
-        proj = getattr(self, "_project", None)
-        if proj is None:
-            return
-        saved = (getattr(proj, "viewer_settings", None) or {}).get(
-            "overlay_state")
+        self._apply_overlay_visibility(
+            self._overlay_project_setting("overlay_state"))
+
+    def _apply_overlay_visibility(self, saved) -> None:
+        """Restore the rows' visibility, style and split from *saved*
+        (:func:`_encode_overlay_state`'s form); bad entries are skipped."""
         if not isinstance(saved, dict):
             return
         valid_vis = {None, "rails", "all"}
@@ -161,11 +259,14 @@ class _OverlayPanelMixin:
         were stored that way before split colours existed). Unknown keys
         and malformed values are skipped so an older or hand-edited project
         still loads cleanly."""
-        proj = getattr(self, "_project", None)
-        if proj is None:
+        self._apply_overlay_colors(
+            self._overlay_project_setting("overlay_colors"))
+
+    def _apply_overlay_colors(self, saved, *, picked: bool = False) -> None:
+        """Take the colours in *saved* (:func:`_encode_overlay_colors`'s
+        form); *picked*: they are realistic colours the user chose."""
+        if not isinstance(saved, dict):
             return
-        saved = (getattr(proj, "viewer_settings", None) or {}).get(
-            "overlay_colors") or {}
 
         clamp = lambda c: min(1.0, max(0.0, c))
 
@@ -192,8 +293,123 @@ class _OverlayPanelMixin:
                 primary, bottom = _rgb(val), None   # legacy flat form
             if primary is not None:
                 self._overlay_colors[key] = primary
+                if picked:
+                    self._overlay_custom.add(key)
             if bottom is not None:
                 self._overlay_bottom_colors[key] = bottom
+                if picked:
+                    self._overlay_custom.add("bottom:" + key)
+
+    # --- Realistic board's row set -------------------------------------------
+
+    def _overlay_bundle(self) -> dict:
+        return {"state": self._overlay_state, "colors": self._overlay_colors,
+                "bottom": self._overlay_bottom_colors,
+                "kinds": self._via_kind_colors, "custom": self._overlay_custom}
+
+    def _apply_overlay_bundle(self, b: dict) -> None:
+        self._overlay_state = b["state"]
+        self._overlay_colors = b["colors"]
+        self._overlay_bottom_colors = b["bottom"]
+        self._via_kind_colors = b["kinds"]
+        self._overlay_custom = b["custom"]
+
+    def _set_overlay_realistic(self, on: bool, look=None) -> bool:
+        """Show the realistic board's rows (*on*, with its Appearance *look*)
+        or the layer views'. Each set keeps its own state; the realistic one
+        is made the first time, from what the project saved, else shown
+        rows with designators as the layer views have them. True when the
+        list switched sets."""
+        on = bool(on)
+        if not hasattr(self, "_overlay_state"):
+            return False
+        if on == getattr(self, "_overlay_realistic", False):
+            if on and look != self._overlay_look:
+                self._overlay_look = look
+                self._apply_look_colors()
+                self._build_overlay_list()
+            return False
+        designators = copy.deepcopy(self._overlay_state["designators"])
+        other, self._overlay_other = self._overlay_other, self._overlay_bundle()
+        self._overlay_realistic = on
+        self._overlay_look = look if on else None
+        if other is not None:
+            self._apply_overlay_bundle(other)
+        else:
+            self._fresh_overlay_state(realistic=True)
+            saved = self._overlay_project_setting("overlay_realistic")
+            if isinstance(saved, dict):
+                self._apply_overlay_visibility(saved.get("state"))
+                self._apply_overlay_colors(saved.get("colors"), picked=True)
+            else:
+                self._overlay_state["designators"] = designators
+            # One eye per realistic row: "on rails only" reads as shown.
+            for st in self._overlay_state.values():
+                for sub in [*st.values(), *(st.get("kinds") or {}).values()]:
+                    if isinstance(sub, dict) and sub.get("vis") == "rails":
+                        sub["vis"] = "all"
+        if on:
+            self._apply_look_colors()
+        self._build_overlay_list()
+        return True
+
+    def _apply_look_colors(self) -> None:
+        """Realistic rows' colours the user has not picked follow the
+        Appearance look (mask, finish, silkscreen; holes dark)."""
+        look = self._overlay_look
+        for key, default in _OVERLAY_DEFAULT_COLORS.items():
+            if key not in self._overlay_custom:
+                self._overlay_colors[key] = (look.feature_colour(key, default)
+                                             if look is not None else default)
+            if "bottom:" + key not in self._overlay_custom:
+                self._overlay_bottom_colors[key] = None
+
+    def _overlay_settings(self) -> dict:
+        """The ``viewer_settings`` entries the Board Features control saves:
+        the layer views' rows and colours, and the realistic board's."""
+        if not getattr(self, "_overlay_state", None):
+            return {}
+        real = getattr(self, "_overlay_realistic", False)
+        normal = self._overlay_other if real else self._overlay_bundle()
+        realistic = self._overlay_bundle() if real else self._overlay_other
+        out: dict = {}
+        if normal is not None:
+            out["overlay_state"] = _encode_overlay_state(normal["state"])
+            if normal["colors"]:
+                out["overlay_colors"] = _encode_overlay_colors(
+                    normal["colors"], normal["bottom"], normal["kinds"])
+        if realistic is not None:
+            out["overlay_realistic"] = {
+                "state": _encode_overlay_state(realistic["state"]),
+                "colors": _encode_overlay_colors(
+                    realistic["colors"], realistic["bottom"], realistic["kinds"],
+                    only=realistic["custom"]),
+            }
+        else:
+            # Not shown this session: keep what the project had.
+            saved = self._overlay_project_setting("overlay_realistic")
+            if isinstance(saved, dict):
+                out["overlay_realistic"] = saved
+        return out
+
+    def _realistic_feature_styles(self, drills) -> dict:
+        """The realistic board's styles (:class:`fypa.viewer.features.
+        FeatureStyle`) from the rows: ``(key, side)`` for the side features
+        and ``(key, kind)`` for each drill group in *drills*."""
+        from fypa.viewer.features import ON, FeatureStyle
+        out: dict = {}
+        for key in ("pads", "silkscreen", "soldermask", "designators"):
+            states = self._overlay_side_states(key)
+            alpha = self._overlay_side_alpha(key)
+            for side in ("top", "bottom"):
+                vis, solid = states[side]
+                out[key, side] = FeatureStyle(
+                    ON if vis else None, tuple(self._overlay_color_for(key, side)),
+                    alpha[side], bool(solid))
+        for key, kind in drills:
+            vis, a, rgb = self._via_row_state(key, kind or None)
+            out[key, kind] = FeatureStyle(ON if vis else None, tuple(rgb), a)
+        return out
 
     def _is_gerber_source(self) -> bool:
         """True when the open design was imported from Gerbers (rather than
@@ -221,6 +437,8 @@ class _OverlayPanelMixin:
             # non-plated through holes and the board outline. Plated drill
             # hits become vias there (no pads), so there is no PTH row.
             if gerber_only and key not in ("vias", "board_outline", "npth", "soldermask", "silkscreen"):
+                continue
+            if self._overlay_realistic and key in _REALISTIC_HIDDEN_ROWS:
                 continue
             if has_sides and self._overlay_state[key]["split"]:
                 self._add_overlay_row(key, "top", f"Top {label}",
@@ -275,7 +493,8 @@ class _OverlayPanelMixin:
         # meaningless when nothing ties the overlay to a rail. That covers
         # the mechanical board outline and the silkscreen "Overlay" layer
         # (graphics-only). Every other overlay keeps the rails-only eye.
-        has_rails_eye = key not in ("board_outline", "silkscreen", "npth", "soldermask")
+        has_rails_eye = (key not in ("board_outline", "silkscreen", "npth", "soldermask")
+                         and not self._overlay_realistic)
         w = QWidget()
         layout = QHBoxLayout(w)
         layout.setContentsMargins(2, 1, 6, 1)
@@ -442,6 +661,12 @@ class _OverlayPanelMixin:
         indent = QLabel()
         indent.setFixedWidth(14)
         layout.addWidget(indent)
+        if self._overlay_realistic:
+            # One eye on the realistic board; keep the column.
+            pol = rails_eye.sizePolicy()
+            pol.setRetainSizeWhenHidden(True)
+            rails_eye.setSizePolicy(pol)
+            rails_eye.hide()
         layout.addWidget(rails_eye)
         layout.addWidget(all_eye)
         colour_btn = OverlayColorButton(rgb=rgb)
@@ -487,6 +712,7 @@ class _OverlayPanelMixin:
         change only, so it does not make the solve stale."""
         self._via_kind_colors[kind] = tuple(float(c) for c in rgb)
         self._display_dirty = True
+        QTimer.singleShot(0, self._build_overlay_list)
         self._on_overlay_changed("vias")
 
     def _on_via_kinds_fold(self) -> None:
@@ -573,6 +799,8 @@ class _OverlayPanelMixin:
             self._overlay_bottom_colors[key] = rgb
         else:
             self._overlay_colors[key] = rgb
+        if self._overlay_realistic:
+            self._overlay_custom.add(("bottom:" + key) if variant == "bottom" else key)
         # Display-only change: it needs saving to the .fypa but does NOT make
         # the solve stale, so use _display_dirty rather than _project_dirty -
         # otherwise a cosmetic colour pick would light the Run button.
@@ -628,7 +856,9 @@ class _OverlayPanelMixin:
         The Vias / Plated TH rows (``key`` in :data:`_VIA_OVERLAY_KEYS`)
         are drawn by the via marker / cylinder path instead, so a change to
         one of them refreshes those and leaves the overlay batch alone."""
-        if key in ("soldermask","silkscreen") and getattr(self,"_canvas",None):
+        if self._overlay_realistic or (
+                key in ("soldermask", "silkscreen") and getattr(self, "_canvas", None)):
+            # The realistic board takes its rows' styles when it is drawn.
             self._render()
             return
         rails = self._visible_rails()
@@ -830,6 +1060,11 @@ class _OverlayPanelMixin:
         # buffers; refreshing it is cheap and independent of the batch built
         # below, so it runs first and on every call.
         self._refresh_copper_layers(rails)
+        if getattr(self, "_overlay_realistic", False):
+            # The realistic board draws its own features (and clears the
+            # batch); rebuild once it is left.
+            self._overlay_geom_sig = None
+            return
         md = self.metadata
         if md is None:
             gv.clear_overlay_fills()

@@ -126,7 +126,8 @@ class _SettingsTabMixin:
         ("heat_transfer_w_per_m2k",
          "Board heat transfer coefficient",
          "W/(m²·K)",
-         "Only used when 'Coupled electro-thermal solve' is ticked. How "
+         "Only used when 'Coupled electro-thermal solve' (Analysis > "
+         "Electro-thermal) is ticked. How "
          "readily the board sheds heat to ambient, counting both faces. "
          "~20 is a bare board in still air; 50-100 with forced air or a "
          "chassis heatsink; lower for a conformally coated board in a "
@@ -265,6 +266,17 @@ class _SettingsTabMixin:
          "sheet when the extraction didn't already perforate the plane."),
     )
 
+    # How the Properties tab groups _SETTINGS_FIELDS. Board: what the real
+    # board is. Analysis: how FYPA solves it (model knobs and mesh). The
+    # conductive-fill resistivity is built with its mode picker instead.
+    _BOARD_COPPER_FIELD_KEYS: frozenset[str] = frozenset({
+        "copper_resistivity_20c_microohm_cm", "copper_temp_coefficient_per_c",
+        "plating_thickness_mm", "plating_blind_mm", "plating_buried_mm",
+        "plating_microvia_mm"})
+    _THERMAL_FIELD_KEYS: frozenset[str] = frozenset(
+        {"temperature_c", "heat_transfer_w_per_m2k"})
+    _MODEL_FIELD_KEYS: frozenset[str] = frozenset(
+        {"coupling_resistance_ohm", "fallback_via_resistance_ohm"})
     # Mesh fields: accuracy knobs, not physics - shown in their own group.
     _MESH_FIELD_KEYS: frozenset[str] = frozenset(
         {"mesh_min_angle_deg", "mesh_max_size_mm"})
@@ -323,12 +335,14 @@ class _SettingsTabMixin:
         )
 
     def _build_settings_tab(self) -> QWidget:
-        """Build the Settings tab. The launcher also has the initial quality
-        setting for imports, before design properties are available.
+        """Build the Settings tab: preferences saved on this computer. Its
+        Solver page holds the defaults a newly opened design starts with,
+        the Run and copper sensitivity choices, performance and GPU, and
+        the experimental options; the launcher opens on it.
 
-        The design's base properties (physics, via fill, stackup, mesh,
-        capacitor loop knobs) live on the Properties tab - see
-        :meth:`_build_design_inputs_widget`. In launcher mode
+        A design's own inputs (Board: physics, via fill, stackup; Analysis:
+        solve quality, model, electro-thermal, mesh) live on the Properties
+        tab - see :meth:`_build_design_inputs_widget`. In launcher mode
         (``self._settings_launcher_mode`` truthy, no design loaded) the
         Re-run Via Check button is left out."""
         launcher = bool(getattr(self, "_settings_launcher_mode", False))
@@ -342,11 +356,12 @@ class _SettingsTabMixin:
         outer.addWidget(tab, 1)
         pages = {}
         names = [("appearance", "Appearance"), ("display", "Display"),
-                 ("general", "General"), ("run", "Run and copper sensitivity"),
-                 ("performance", "Performance and GPU"), ("part", "Capacitor part number"),
-                 ("experimental", "Experimental"), ("share", "Share settings")]
+                 ("general", "General"), ("solver", "Solver"),
+                 ("part", "Capacitor part number"), ("share", "Share settings")]
         if launcher:
-            names.insert(0, ("quality", "Solve quality"))
+            # Before a design is open, the defaults it will start from are
+            # the first thing to choose.
+            names.insert(0, names.pop(3))
         for key, title in names:
             pages[key] = tab.add_page(key, title)
 
@@ -357,25 +372,38 @@ class _SettingsTabMixin:
             box.layout().setContentsMargins(0, 0, 0, 0)
             pages[key].addWidget(box)
 
+        def section(key, box):
+            # A page holding several groups: each keeps its title as a
+            # heading over the borderless group.
+            heading = QLabel(box.title())
+            heading.setStyleSheet(
+                f"QLabel {{ color: {t['fg_strong']}; font-weight: 600; }}")
+            if pages[key].count():
+                pages[key].addSpacing(12)
+            pages[key].addWidget(heading)
+            add(key, box)
+
         intro = QLabel(
-            "Choose the solve quality for this session's imports. You can "
-            "change it later in <b>Properties</b>. Run and copper sensitivity "
-            "settings persist across launches and affect future solves."
+            "Saved on this computer. A design you open starts from the "
+            "defaults below, then keeps its own values in <b>Properties</b> "
+            "under <i>Analysis</i>. Run, copper sensitivity and performance "
+            "settings apply from the next solve."
             if launcher else
-            "Run and copper sensitivity settings persist across launches "
-            "and affect future solves. Change "
-            '<a href="quality">solve quality</a>, physics and stackup in '
-            "<b>Properties</b>. To try changes without replacing the result, "
-            "use <b>What-If</b> on the heatmap.")
+            "Saved on this computer. A design you open starts from the "
+            "defaults below, then keeps its own values: change this "
+            'design\'s <a href="quality">solve quality and model</a> in '
+            "<b>Properties</b> under <i>Analysis</i>. Run, copper sensitivity "
+            "and performance settings apply from the next solve. To try "
+            "changes without replacing the result, use <b>What-If</b> on "
+            "the board.")
         intro.setWordWrap(True)
         if not launcher:
             intro.linkActivated.connect(self._show_solve_quality)
         intro.setStyleSheet(f"QLabel {{ color: {t['fg_label']}; }}")
-        pages["quality" if launcher else "run"].addWidget(intro)
+        pages["solver"].addWidget(intro)
+        section("solver", self._build_new_design_defaults_box())
 
         # ----- Share settings (export / import a settings file) -----
-        if launcher:
-            add("quality", self._build_quality_box())
         add("share", self._build_settings_file_box())
 
         # ----- Appearance group -----
@@ -525,11 +553,14 @@ class _SettingsTabMixin:
         # ----- Capacitor part number group -----
         add("part", self._build_part_number_keys_box())
 
+        # ----- Run and copper sensitivity group -----
+        section("solver", self._build_run_sensitivity_box())
+
         # ----- Performance group -----
         # Tunables previously reachable only via env vars. Persisted and applied
         # (to os.environ + pdnsolver) immediately; they affect the NEXT solve /
         # load, not the current result - no re-solve needed to persist them.
-        perf_box = QGroupBox("Performance")
+        perf_box = QGroupBox("Performance and GPU")
         perf_form = QFormLayout(perf_box)
 
         # Display label per backend; the stored value stays the bare backend
@@ -592,10 +623,7 @@ class _SettingsTabMixin:
         perf_form.addRow("Fusion backend", self._settings_fuse_combo)
         perf_form.addRow("Mesh worker processes", self._settings_mesh_workers_spin)
         perf_form.addRow("Iterative-solver timeout", self._settings_minres_spin)
-        add("performance", perf_box)
-
-        # ----- Run and copper sensitivity group -----
-        add("run", self._build_run_sensitivity_box())
+        section("solver", perf_box)
 
         # ----- Experimental group -----
         # Settings here are persisted immediately (not part of the re-solve
@@ -619,7 +647,7 @@ class _SettingsTabMixin:
         self._settings_cuda = CudaSettings(self._settings_subprocess_check)
         perf_form.addRow(self._settings_cuda)
         exp_layout.addLayout(self._build_result_dir_row())
-        add("experimental", exp_box)
+        section("solver", exp_box)
 
         # ----- Status line + reset -----
         self._prefs_status_label = _SettingsStatus()
@@ -648,28 +676,93 @@ class _SettingsTabMixin:
         def summary(*_):
             tab.set_status({
                 "appearance": current_theme_mode().title() + " · " + current_colour_scheme().title(),
-                "performance": self._settings_fuse_combo.currentData() or "Auto",
                 "general": "Auto solve" if self._settings_auto_solve_check.isChecked() else "Manual",
                 "part": str(len(load_part_number_keys() or [])) + " keys" if load_part_number_keys() else "Default keys",
                 "display": "Markers on top" if self._settings_markers_on_top_check.isChecked() else "Depth tested",
-                "run": "On" if self._settings_sens_enabled_check.isChecked() else "Off",
-                "experimental": "Subprocess" if self._settings_subprocess_check.isChecked() else "In process",
+                "solver": str(self._default_quality_combo.currentData()).title(),
                 "share":"Import or export",
             })
-        for check in (self._settings_sens_enabled_check, self._settings_auto_solve_check,
-                      self._settings_markers_on_top_check,self._settings_subprocess_check):
+        for check in (self._settings_auto_solve_check, self._settings_markers_on_top_check):
             check.toggled.connect(summary)
-        self._settings_fuse_combo.currentIndexChanged.connect(summary)
+        self._default_quality_combo.currentIndexChanged.connect(summary)
         summary()
         tab.show_page(getattr(self, "_settings_page_key", names[0][0]))
         tab.pages.currentRowChanged.connect(
             lambda i: setattr(self, "_settings_page_key", names[i][0]) if i >= 0 else None)
         return inner
 
+    # --- Defaults for new designs -------------------------------------------------
+
+    @staticmethod
+    def _quality_label(key: str) -> str:
+        return "Draft (approximate)" if key == "draft" else key.title()
+
+    def _build_new_design_defaults_box(self) -> QGroupBox:
+        """Settings > Solver > Defaults for new designs: the solve quality,
+        electro-thermal and adaptive SMPS choices a design starts with when
+        it is opened. Saved at once. An open design keeps its own values
+        (Properties > Analysis), which its result records, so changing a
+        default never changes a result already on screen."""
+        t = _T()
+        box = QGroupBox("Defaults for new designs")
+        form = QFormLayout(box)
+        combo = self._default_quality_combo = QComboBox()
+        combo.setAccessibleName("Default solve quality")
+        for key in QUALITY_NOTES:
+            combo.addItem(self._quality_label(key), key)
+        combo.setCurrentIndex(combo.findData(prefs.load_default_solve_quality()))
+        combo.setToolTip(
+            "The solve quality a design starts with when you open it. Change "
+            "an open design's quality in Properties under Analysis.")
+        self._fit_combo_width(combo)
+        form.addRow("Solve quality", combo)
+        note = self._default_quality_note = QLabel(
+            QUALITY_NOTES[combo.currentData()])
+        note.setWordWrap(True)
+        note.setStyleSheet(f"QLabel {{ color: {t['fg_label']}; }}")
+        form.addRow(note)
+        combo.currentIndexChanged.connect(self._on_default_quality_changed)
+
+        et = self._settings_default_electrothermal_check = QCheckBox(
+            "Coupled electro-thermal solve (self-heating)")
+        et.setChecked(prefs.load_default_electrothermal())
+        et.setToolTip(
+            "Whether a design starts with the coupled electro-thermal solve "
+            "on when you open it. Its heat transfer coefficient is a board "
+            "property, set in Properties under Board > Thermal. Off by "
+            "default.")
+        et.toggled.connect(self._on_default_electrothermal_toggled)
+        form.addRow(et)
+
+        ag = self._settings_default_adaptive_gain_check = QCheckBox(
+            "Adaptive SMPS gain")
+        ag.setChecked(load_adaptive_regulator_gain())
+        ag.setToolTip(
+            "Whether a design starts with adaptive SMPS gain on when you open "
+            "it. It applies only to a REGULATOR with PDN_REGULATOR_TYPE=SMPS "
+            "and no PDN_GAIN. Off by default.")
+        ag.toggled.connect(
+            lambda checked: prefs.save_adaptive_regulator_gain(bool(checked)))
+        form.addRow(ag)
+        return box
+
+    def _on_default_quality_changed(self, _idx: int = 0) -> None:
+        quality = self._default_quality_combo.currentData()
+        prefs.save_default_solve_quality(quality)
+        self._default_quality_note.setText(QUALITY_NOTES[quality])
+        if getattr(self, "_settings_launcher_mode", False):
+            # No design yet: the launcher's settings are the next import's.
+            self._solve_settings.quality = quality
+
+    def _on_default_electrothermal_toggled(self, checked: bool) -> None:
+        prefs.save_default_electrothermal(bool(checked))
+        if getattr(self, "_settings_launcher_mode", False):
+            self._solve_settings.electrothermal = bool(checked)
+
     # --- Run and copper sensitivity -----------------------------------------------
 
     def _build_run_sensitivity_box(self) -> QGroupBox:
-        """Settings > Run and copper sensitivity: the Run chooser, and how
+        """Settings > Solver > Run and copper sensitivity: the Run chooser, and how
         much copper-sensitivity work (the Fixes tab's Copper ROI) a solve
         does. Persisted at once; they act from the next solve."""
         from fypa.viewer import prefs
@@ -698,9 +791,12 @@ class _SettingsTabMixin:
             "When checked, Run (and F5) first lists the design's loads by "
             "rail. Untick a load to leave it out of that run: it draws no "
             "current, and a rail left with no load is left out too, so the "
-            "mesh and the solve shrink. The Copper ROI column picks which "
-            "loads get a copper-sensitivity field. Select all / Select none "
-            "are there; with nothing ticked nothing runs. Unchecked, Run "
+            "mesh and the solve shrink. Untick a regulator's Output copper "
+            "to solve it as a fixed load on its input instead, leaving its "
+            "output rail unmeshed; Supply rails only does that for every "
+            "regulator. The Copper ROI column picks which loads get a "
+            "copper-sensitivity field. Select all / Select none are there; "
+            "with nothing ticked nothing runs. Unchecked, Run "
             "solves every load at once, as before. Persists across launches.",
             prefs.save_run_ask_loads)
         _check(
@@ -1013,8 +1109,18 @@ class _SettingsTabMixin:
                 ("_topology_port_v_act", prefs.load_topology_port_voltages())):
             _check(name, on)
 
+        # Defaults for new designs (an open design keeps its own values).
+        combo = getattr(self, "_default_quality_combo", None)
+        if combo is not None:
+            idx = combo.findData(prefs.load_default_solve_quality())
+            if idx >= 0 and idx != combo.currentIndex():
+                combo.setCurrentIndex(idx)
+        _check("_settings_default_electrothermal_check",
+               prefs.load_default_electrothermal())
+        _check("_settings_default_adaptive_gain_check",
+               prefs.load_adaptive_regulator_gain())
+
         # Solve and performance choices (they act from the next solve).
-        _check("_adaptive_gain_check", prefs.load_adaptive_regulator_gain())
         _check("_settings_subprocess_check", prefs.load_solve_in_subprocess())
         if hasattr(self, "_settings_cuda"):
             self._settings_cuda.refresh()
@@ -1183,9 +1289,18 @@ class _SettingsTabMixin:
 
     def _build_design_inputs_widget(self) -> QWidget:
         """The Properties tab's editable half: every input that changes the
-        solve result for THIS design - physics, mesh, via fill, stackup and
-        the capacitor loop-inductance knobs - plus Re-run Solver / Reload
-        Design / Reset.
+        solve result for THIS design, in two sections, plus Re-run Solver /
+        Reload Design / Reset:
+
+        * *Board* - what the real board is: assembly variant, copper and via
+          plating, the thermal environment, conductive via fill, stackup.
+        * *Analysis* - how FYPA solves it: solve quality, model options,
+          electro-thermal coupling and adaptive SMPS gain, mesh. A newly
+          opened design starts from Settings > Solver > Defaults for new
+          designs; from then on these are the design's own, and its result
+          records them.
+
+        The capacitor loop-inductance knobs are on the Capacitors tab.
 
         Editing a field does NOT immediately re-solve; the field is outlined
         as out of date and the Run button appears. Widget attribute
@@ -1203,15 +1318,29 @@ class _SettingsTabMixin:
             f" font-weight: 600; }}")
         outer.addWidget(heading)
         intro = QLabel(
-            "What the real board is - the base result is solved with these. "
-            "Set them to match your fabrication and operating conditions, "
-            "then press <b>Re-run Solver</b> (or Run). To try "
-            "alternatives without changing the base, use the "
-            "<b>What-If</b> button on the heatmap."
+            "The base result is solved with these. Change a value, then "
+            "press <b>Re-run Solver</b> (or Run). To try alternatives "
+            "without changing the base, use the <b>What-If</b> button on "
+            "the board."
         )
         intro.setWordWrap(True)
         intro.setStyleSheet(f"QLabel {{ color: {t['fg_label']}; }}")
         outer.addWidget(intro)
+
+        def section_heading(title: str, note: str) -> None:
+            head = QLabel(title)
+            head.setStyleSheet(
+                f"QLabel {{ color: {t['fg_strong']}; font-size: 14px;"
+                f" font-weight: 600; padding: 8px 0 2px 0;"
+                f" border-bottom: 1px solid {t['border']}; }}")
+            outer.addWidget(head)
+            text = QLabel(note)
+            text.setWordWrap(True)
+            text.setStyleSheet(f"QLabel {{ color: {t['fg_label']}; }}")
+            outer.addWidget(text)
+
+        def fields(keys) -> tuple:
+            return tuple(f for f in self._SETTINGS_FIELDS if f[0] in keys)
 
         prjpcb = ""
         pcbdoc = ""
@@ -1229,21 +1358,54 @@ class _SettingsTabMixin:
             lbl.setWordWrap(True)
             outer.addWidget(lbl)
 
+        # ================= Board: what the real board is =================
+        section_heading(
+            "Board",
+            "What the real board is. Set these to match your fabrication "
+            "and operating conditions.")
+
         # ----- Assembly variant (Altium) -----
         outer.addWidget(self._build_variant_picker())
-        outer.addWidget(self._build_quality_box())
 
-        # ----- Physics group -----
-        solve_box = self._make_settings_group(
-            "Physics",
-            self._SETTINGS_FIELDS,
+        # ----- Copper and via plating -----
+        outer.addWidget(self._make_settings_group(
+            "Copper and via plating",
+            fields(self._BOARD_COPPER_FIELD_KEYS),
             source=self._solve_settings,
             attr_prefix="settings_edit_",
-            # The conductive-fill resistivity field is rebuilt in its own
-            # "Conductive via fill" group below (alongside the mode + material
-            # pickers), and the mesh fields get their own group.
-            skip_keys={"conductive_fill_resistivity_ohm_mm"}
-            | set(self._MESH_FIELD_KEYS),
+        ))
+
+        # ----- Thermal environment -----
+        # The board's operating temperature and how readily it sheds heat.
+        # The heat transfer coefficient is used only by the electro-thermal
+        # solve (Analysis below), which greys it while off.
+        outer.addWidget(self._make_settings_group(
+            "Thermal",
+            fields(self._THERMAL_FIELD_KEYS),
+            source=self._solve_settings,
+            attr_prefix="settings_edit_",
+        ))
+
+        # ----- Conductive via fill group -----
+        outer.addWidget(self._build_conductive_fill_box())
+
+        # ----- Stackup copper-thickness group -----
+        outer.addWidget(self._build_stackup_settings_box())
+
+        # ================= Analysis: how FYPA solves it =================
+        section_heading(
+            "Analysis",
+            "How FYPA solves this design. A design you open starts from "
+            "<i>Settings &gt; Solver &gt; Defaults for new designs</i>; "
+            "changes here apply to this design only.")
+        outer.addWidget(self._build_quality_box())
+
+        # ----- Model options -----
+        model_box = self._make_settings_group(
+            "Model",
+            fields(self._MODEL_FIELD_KEYS),
+            source=self._solve_settings,
+            attr_prefix="settings_edit_",
         )
         self._settings_area_weighted_check = QCheckBox(
             "Weight multi-pin coupling by pad area")
@@ -1258,6 +1420,40 @@ class _SettingsTabMixin:
         )
         self._settings_area_weighted_check.toggled.connect(
             self._on_settings_field_changed)
+        # Adaptive SMPS regulator-gain iteration. Same attribute name +
+        # handler as before, so the solve-time reads and resolve-enable logic
+        # are unchanged. Enabled only for designs with an auto-gain SMPS
+        # regulator; _refresh_solve_stale_overlay keeps the enabled state in
+        # sync as the design changes. The design's own choice: its result
+        # records it, and a design opened without one starts from the
+        # Settings > Solver default.
+        self._adaptive_gain_check = QCheckBox("Adaptive SMPS gain")
+        _ag_on = self._design_adaptive_gain(getattr(self, "metadata", None))
+        self._adaptive_gain_check.setChecked(
+            load_adaptive_regulator_gain() if _ag_on is None else _ag_on)
+        _ag_has_smps = _viewer_has_adaptive_smps(
+            getattr(self, "metadata", None),
+            getattr(self, "_loaded_project", None),
+        )
+        self._adaptive_gain_check.setEnabled(_ag_has_smps)
+        self._adaptive_gain_check.setToolTip(
+            "When checked, re-solve iterates SMPS regulator gain using the "
+            "solved input voltage (includes SERIES and copper IR drop). LDO "
+            "regulators are unaffected. Adds extra solve time."
+            if _ag_has_smps else
+            "Requires a REGULATOR with PDN_REGULATOR_TYPE=SMPS and no PDN_GAIN "
+            "(auto-gain). LDO regulators and manual PDN_GAIN are not iterated."
+        )
+        self._adaptive_gain_check.toggled.connect(self._on_adaptive_gain_toggled)
+        _model_layout = model_box.layout()
+        if _model_layout is not None:
+            _model_layout.addRow(self._settings_area_weighted_check)
+            _model_layout.addRow(self._adaptive_gain_check)
+        outer.addWidget(model_box)
+
+        # ----- Electro-thermal coupling -----
+        thermal_box = QGroupBox("Electro-thermal")
+        thermal_form = QFormLayout(thermal_box)
         # Coupled electro-thermal solve. Off by default: with it off the
         # solve is bit-identical to an isothermal run, so every existing
         # result is reproduced exactly.
@@ -1271,9 +1467,9 @@ class _SettingsTabMixin:
             "rises ~0.39 %/K, so a heavily loaded rail can read 10-20 % "
             "optimistic without this.\n\n"
             "Heat leaves the board through both faces at the 'Board heat "
-            "transfer coefficient' above; with 'Spread heat across the "
-            "board' it first spreads through every net's copper, the "
-            "laminate and the vias. Costs one extra factorisation per "
+            "transfer coefficient' (Board > Thermal); with 'Spread heat "
+            "across the board' it first spreads through every net's copper, "
+            "the laminate and the vias. Costs one extra factorisation per "
             "iteration (typically 3-8).\n\n"
             "Off = isothermal at the board temperature (the default)."
         )
@@ -1299,55 +1495,15 @@ class _SettingsTabMixin:
         )
         self._settings_thermal_spreading_check.toggled.connect(
             self._on_settings_field_changed)
-        _solve_layout = solve_box.layout()
-        if _solve_layout is not None:
-            _solve_layout.addRow(self._settings_area_weighted_check)
-            _solve_layout.addRow(self._settings_electrothermal_check)
-            _solve_layout.addRow(self._settings_thermal_spreading_check)
+        thermal_form.addRow(self._settings_electrothermal_check)
+        thermal_form.addRow(self._settings_thermal_spreading_check)
+        outer.addWidget(thermal_box)
         self._apply_electrothermal_enabled()
-        # Adaptive SMPS regulator-gain iteration. Same attribute name +
-        # handler as before, so the solve-time reads and resolve-enable logic
-        # are unchanged. Enabled only for designs with an auto-gain SMPS
-        # regulator; _refresh_solve_stale_overlay keeps the enabled state in
-        # sync as the design changes.
-        self._adaptive_gain_check = QCheckBox("Adaptive SMPS gain")
-        self._adaptive_gain_check.setChecked(load_adaptive_regulator_gain())
-        _ag_has_smps = _viewer_has_adaptive_smps(
-            getattr(self, "metadata", None),
-            getattr(self, "_loaded_project", None),
-        )
-        self._adaptive_gain_check.setEnabled(_ag_has_smps)
-        self._adaptive_gain_check.setToolTip(
-            "When checked, re-solve iterates SMPS regulator gain using the "
-            "solved input voltage (includes SERIES and copper IR drop). LDO "
-            "regulators are unaffected. Adds extra solve time."
-            if _ag_has_smps else
-            "Requires a REGULATOR with PDN_REGULATOR_TYPE=SMPS and no PDN_GAIN "
-            "(auto-gain). LDO regulators and manual PDN_GAIN are not iterated."
-        )
-        self._adaptive_gain_check.toggled.connect(self._on_adaptive_gain_toggled)
-        if _solve_layout is not None:
-            _solve_layout.addRow(self._adaptive_gain_check)
-        outer.addWidget(solve_box)
 
-        # ----- Conductive via fill group -----
-        outer.addWidget(self._build_conductive_fill_box())
-
-        # ----- Stackup copper-thickness group -----
-        outer.addWidget(self._build_stackup_settings_box())
-
-        # ----- Advanced (collapsed): mesh accuracy + capacitor loop knobs.
-        # Neither describes the board itself, so they stay out of the way.
-        advanced_body = QWidget()
-        advanced_layout = QVBoxLayout(advanced_body)
-        advanced_layout.setContentsMargins(0, 0, 0, 0)
-        advanced_layout.setSpacing(12)
-
-        # ----- Mesh group (accuracy, not physics) -----
+        # ----- Mesh (collapsed): accuracy, mostly set by Solve quality -----
         mesh_box = self._make_settings_group(
             "Standard mesh settings and geometry precision",
-            tuple(f for f in self._SETTINGS_FIELDS
-                  if f[0] in self._MESH_FIELD_KEYS),
+            fields(self._MESH_FIELD_KEYS),
             source=self._solve_settings,
             attr_prefix="settings_edit_",
         )
@@ -1385,38 +1541,9 @@ class _SettingsTabMixin:
             _mesh_layout.addRow(self._settings_adaptive_check)
             _mesh_layout.addRow(self._settings_micro_scale_check)
         self._sync_solve_quality()
-        advanced_layout.addWidget(mesh_box)
-
-        # ----- Capacitor loop-inductance group -----
-        # Analysis knobs for the Capacitors tab - no FEM re-solve; the
-        # group's own button re-runs identification + Tier 1 in place.
-        caploop_box = self._make_settings_group(
-            "Capacitor loop inductance (applied by Re-run "
-            "Capacitor Check)",
-            self._SETTINGS_CAPLOOP_FIELDS,
-            source=self._caploop_settings(),
-            attr_prefix="settings_edit_cl_",
-        )
-        _cl_layout = caploop_box.layout()
-        if _cl_layout is not None:
-            cl_btn = QPushButton("Re-run Capacitor Check")
-            cl_btn.setToolTip(
-                "Apply the values above to the Capacitors tab - "
-                "re-identifies escape vias / cavities and recomputes "
-                "the Tier-1 inductances. No FEM re-solve.")
-            cl_btn.clicked.connect(self._on_rerun_cap_check)
-            cl_row = QHBoxLayout()
-            cl_row.addWidget(cl_btn)
-            cl_row.addStretch(1)
-            _cl_layout.addRow(cl_row)
-        advanced_layout.addWidget(caploop_box)
-        # AC-only: hidden in DC mode (fypa.viewer.product_mode).
-        self._settings_caploop_box = caploop_box
-        caploop_box.setVisible(self._product_mode() == "ac")
-        advanced, _adv_header = self._make_collapsible_section(
-            "Advanced - mesh accuracy and capacitor loop inductance",
-            advanced_body, expanded=False)
-        outer.addWidget(advanced)
+        mesh_section, _mesh_header = self._make_collapsible_section(
+            "Mesh settings", mesh_box, expanded=False)
+        outer.addWidget(mesh_section)
 
         # ----- Status line + buttons -----
         self._settings_status_label = QLabel("")
@@ -1964,11 +2091,17 @@ class _SettingsTabMixin:
     _parse_settings_value = staticmethod(_parse_numeric_text)
 
     def _on_settings_reset(self) -> None:
-        """Restore every Properties-tab solve input to its built-in default. The
-        user still has to press Re-run Solver to commit. (The Settings tab's
-        Display options have their own reset.)"""
+        """Restore every Properties-tab solve input to the value a newly
+        opened design starts with: the built-in defaults, and Settings >
+        Solver > Defaults for new designs for solve quality, electro-thermal
+        and adaptive SMPS gain. The user still has to press Re-run Solver
+        to commit. (The Settings tab's Display options have their own
+        reset.)"""
         from fypa.altium.loader import SolveSettings as _SolveSettings
-        defaults = _SolveSettings()
+        defaults = _SolveSettings(**prefs.new_design_solve_defaults())
+        ag = getattr(self, "_adaptive_gain_check", None)
+        if ag is not None:
+            ag.setChecked(prefs.load_adaptive_regulator_gain())
         quality = getattr(self, "_solve_quality_combo", None)
         if quality is not None:
             quality.setCurrentIndex(quality.findData(defaults.quality))
@@ -2156,10 +2289,13 @@ class _SettingsTabMixin:
         self._solve_quality_combo.setFocus(Qt.ShortcutFocusReason)
 
     def _mesh_form_values(self) -> dict:
-        """Use the selected mesh on both re-solves and new imports."""
-        quality = self._solve_quality_combo.currentData()
+        """The Properties tab's solve quality and mesh fields, for a
+        re-solve (a new import replaces the quality with the Settings >
+        Solver default). The launcher has no Properties tab: its quality is
+        that default, kept in its settings."""
         if getattr(self, "_settings_launcher_mode", False):
-            return {"quality": quality}
+            return {"quality": self._solve_settings.quality}
+        quality = self._solve_quality_combo.currentData()
         values = {"quality": quality, "adaptive_mesh": self._settings_adaptive_check.isChecked()}
         for key, label, *_ in self._SETTINGS_FIELDS:
             if key not in self._MESH_FIELD_KEYS:
@@ -2175,11 +2311,14 @@ class _SettingsTabMixin:
         return values
 
     def _gerber_initial_settings(self, metadata):
-        """Use the new Gerber board's own physics with the selected mesh."""
+        """Use the new Gerber board's own physics with the selected mesh,
+        starting from the Settings > Solver defaults for new designs."""
         from dataclasses import replace
         from fypa.altium.loader import SolveSettings
 
-        return replace(SolveSettings.from_metadata(metadata), **self._mesh_form_values())
+        return replace(SolveSettings.from_metadata(metadata),
+                       **{**self._mesh_form_values(),
+                          **prefs.new_design_solve_defaults()})
 
     def _build_quality_box(self) -> QGroupBox:
         box = QGroupBox("Solve quality")
@@ -2187,7 +2326,7 @@ class _SettingsTabMixin:
         combo = self._solve_quality_combo = QComboBox()
         combo.setAccessibleName("Solve quality")
         for key in QUALITY_NOTES:
-            combo.addItem("Draft (approximate)" if key == "draft" else key.title(), key)
+            combo.addItem(self._quality_label(key), key)
         combo.setCurrentIndex(combo.findData(self._solve_settings.quality))
         self._fit_combo_width(combo)
         layout.addWidget(combo, 0, Qt.AlignLeft)
@@ -2196,16 +2335,12 @@ class _SettingsTabMixin:
         layout.addWidget(self._solve_quality_note)
         self._solve_quality_note.setText(QUALITY_NOTES[combo.currentData()])
         combo.currentIndexChanged.connect(self._sync_solve_quality)
-        if not getattr(self, "_settings_launcher_mode", False):
-            combo.currentIndexChanged.connect(self._on_settings_field_changed)
+        combo.currentIndexChanged.connect(self._on_settings_field_changed)
         return box
 
     def _sync_solve_quality(self) -> None:
         quality = self._solve_quality_combo.currentData()
         self._solve_quality_note.setText(QUALITY_NOTES[quality])
-        if getattr(self, "_settings_launcher_mode", False):
-            self._solve_settings.quality = quality
-            return
         manual = quality == "standard"
         for key in self._MESH_FIELD_KEYS:
             edit = getattr(self, f"settings_edit_{key}", None)
@@ -2238,6 +2373,32 @@ class _SettingsTabMixin:
         self._sync_solve_quality()
         self._update_settings_field_styles()
 
+    @staticmethod
+    def _design_adaptive_gain(metadata) -> bool | None:
+        """Whether *metadata*'s solve iterated adaptive SMPS gain, or None
+        when it doesn't say (a load-only stub, or an older result)."""
+        info = metadata.get("regulator_adaptive_gain") if isinstance(
+            metadata, dict) else None
+        enabled = info.get("enabled") if isinstance(info, dict) else None
+        return enabled if isinstance(enabled, bool) else None
+
+    def _show_design_adaptive_gain(self, metadata, *, new_design: bool) -> None:
+        """Set the Adaptive SMPS gain box to the design now in this window:
+        what its result was solved with, else - for a design just opened -
+        the Settings > Solver default. The same design with nothing
+        recorded (a load-only reload) keeps the box as it is."""
+        chk = getattr(self, "_adaptive_gain_check", None)
+        if chk is None:
+            return
+        on = self._design_adaptive_gain(metadata)
+        if on is None:
+            if not new_design:
+                return
+            on = prefs.load_adaptive_regulator_gain()
+        if chk.isChecked() != on:
+            with QSignalBlocker(chk):
+                chk.setChecked(on)
+
     def _on_electrothermal_toggled(self, _checked: bool) -> None:
         """Grey the heat-transfer field when the coupled solve is off - it
         has no effect there, and a live-looking field that does nothing is
@@ -2258,7 +2419,8 @@ class _SettingsTabMixin:
             "How readily the board sheds heat to ambient, both faces "
             "combined. Lower = hotter copper = larger IR drop."
             if on else
-            "Enabled by 'Coupled electro-thermal solve (self-heating)'."
+            "Enabled by 'Coupled electro-thermal solve (self-heating)' under "
+            "Analysis > Electro-thermal."
         )
 
     def _on_settings_field_changed(self, *_args) -> None:

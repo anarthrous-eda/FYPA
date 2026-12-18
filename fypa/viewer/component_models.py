@@ -11,7 +11,7 @@ from shapely.geometry import Polygon, box
 from fypa.altium.extract import embedded_models
 from fypa.viewer.step_model import placement_matrix, prefetch, read_step
 from fypa.viewer.realistic import _tris
-from fypa.viewer.lit_surface import flat_vertices, wall_vertices, STRIDE
+from fypa.viewer.lit_surface import flat_vertices, wall_vertices, with_colours, STRIDE
 
 _VAR = re.compile(r"\$\{([^}]+)\}|\$\(([^)]+)\)")
 
@@ -124,7 +124,13 @@ def _model(mesh, rec, component, bottom):
     out = np.zeros((len(triangles), 3, STRIDE), np.float32)
     out[:, :, :3] = triangles
     out[:, :, 3:6] = normals[:, None, :]
-    return out.reshape(-1, STRIDE)
+    # The model's own colours (sRGB per triangle, NaN where it gives none).
+    rgb = mesh.colors
+    if rgb is not None and len(rgb) == len(triangles):
+        rgb = np.repeat(np.asarray(rgb, np.float32)[:, :3], 3, axis=0)
+    else:
+        rgb = None
+    return with_colours(out.reshape(-1, STRIDE), rgb)
 
 
 def _extrude(shape, low, high, bottom):
@@ -133,7 +139,7 @@ def _extrude(shape, low, high, bottom):
     top = flat_vertices(triangles, z1)
     base = flat_vertices(triangles, z0)
     base[:, 5] = -1
-    return np.concatenate([top, base, wall_vertices(shape, z1, z0)])
+    return with_colours(np.concatenate([top, base, wall_vertices(shape, z1, z0)]))
 
 
 def _sources(extract):
@@ -167,7 +173,9 @@ def _sources(extract):
 def component_meshes(md, extract, progress=None):
     """``{designator: (side, vertices, approximate)}`` for the board's
     components: their 3D models placed on the board, or extruded outlines
-    where a model is missing or unreadable.
+    where a model is missing or unreadable. The vertices are lit-surface
+    vertices with colours (:data:`fypa.viewer.lit_surface.COLOUR_STRIDE`
+    wide): a model's own colours where its STEP file gives them.
 
     ``progress(stage, done, total)``, when given, is called as the work
     goes: stage ``"convert"`` while models not yet cached are converted

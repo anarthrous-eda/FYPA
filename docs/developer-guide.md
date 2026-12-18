@@ -188,7 +188,7 @@ fypa/                    Application package:
     extract.py             Gerber/drill parser → copper geometry
     loader.py              Assembles the padne Problem from Gerber input
     import_ui.py           Layer-mapping / stackup import dialogs
-  kicad/                 KiCad (.kicad_pcb / .kicad_sch) front-end (beta):
+  kicad/                 KiCad (.kicad_pcb / .kicad_sch) front-end:
     sexpr.py               Self-contained S-expression reader (no extra deps)
     extract.py             KiCad files → the shared ExtractedProject
   design_source.py       Altium / KiCad / Gerber: wording and coordinates

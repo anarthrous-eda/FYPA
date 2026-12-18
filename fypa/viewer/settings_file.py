@@ -32,6 +32,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from fypa.solve_quality import QUALITY_NOTES
 from fypa.viewer import prefs
 from fypa.viewer.realistic import MASK_COLOURS, FINISHES, SILK_COLOURS
 
@@ -226,9 +227,19 @@ SETTINGS: tuple[Setting, ...] = (
             _choice("bar", "text"), lambda v: v.capitalize()),
     _flag("topology", "port_voltages", "Topology: port voltages",
           prefs.load_topology_port_voltages, prefs.save_topology_port_voltages),
-    _flag("solve", "adaptive_regulator_gain", "Solve: adaptive SMPS gain",
+    # Defaults for new designs: an open design keeps its own values, so they
+    # act from the next design opened. The adaptive SMPS name predates the
+    # other two and is kept so older files still import.
+    Setting("solve", "default_quality", "New designs: solve quality",
+            prefs.load_default_solve_quality, prefs.save_default_solve_quality,
+            _choice(*QUALITY_NOTES), str.capitalize, NEXT_IMPORT),
+    _flag("solve", "default_electrothermal",
+          "New designs: coupled electro-thermal solve",
+          prefs.load_default_electrothermal, prefs.save_default_electrothermal,
+          NEXT_IMPORT),
+    _flag("solve", "adaptive_regulator_gain", "New designs: adaptive SMPS gain",
           prefs.load_adaptive_regulator_gain, prefs.save_adaptive_regulator_gain,
-          NEXT_SOLVE),
+          NEXT_IMPORT),
     _flag("solve", "in_subprocess", "Solve: run in a subprocess (experimental)",
           prefs.load_solve_in_subprocess, prefs.save_solve_in_subprocess, NEXT_SOLVE),
     Setting("performance", "fuse_backend", "Performance: fusion backend",
@@ -375,8 +386,8 @@ def apply_changes(changes: list[Change]) -> list[str]:
 
 def later_note(labels: list[str]) -> str:
     """One sentence per moment for the imported settings that don't show at
-    once ("" when every one does), e.g. "From the next solve: Solve:
-    adaptive SMPS gain." """
+    once ("" when every one does), e.g. "From the next import: New
+    designs: adaptive SMPS gain." """
     by_label = {s.label: s for s in SETTINGS}
     when: dict[str, list[str]] = {}
     for label in labels:

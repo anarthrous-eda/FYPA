@@ -1341,6 +1341,13 @@ class _RenderMixin:
             if canvas:
                 canvas.prepare()
             self._render_impl()
+            # Current cuts follow what is on screen now (layers, rails,
+            # solution); a failure there must not take the render down.
+            try:
+                self._refresh_current_cuts()
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "Current cut refresh failed")
             if canvas:
                 canvas.sync()
         finally:

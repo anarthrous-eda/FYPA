@@ -1,7 +1,7 @@
 # FYPA - FEM Y-parameter Power Analyser
 
 **Free, open-source power-delivery-network (PDN) analysis for PCBs.** FYPA
-reads an Altium or KiCad (beta) design directly and shows you where the board
+reads an Altium or KiCad design directly and shows you where the board
 loses voltage (DC) and whether its decoupling meets its target impedance (AC).
 A Gerber package works too, for DC.
 
@@ -59,7 +59,7 @@ On Linux or macOS, or to work on the code, see
 ## Quick start
 
 1. **Open your design.** *File > Open Design* (an Altium `.PrjPcb` or a
-   KiCad `.kicad_pro`, beta), or *File > Import Gerber Files*. The start
+   KiCad `.kicad_pro`), or *File > Import Gerber Files*. The start
    window's **Try an example board** opens one that ships with FYPA.
 2. **Say where power comes in and goes out.** Switch to editor mode on the
    Board tab, click a part, and make it a source (a voltage) or a sink (a
@@ -133,7 +133,7 @@ compares the result with the base: a difference heatmap, the headline
 changes per rail, and a per-pin table marked better or worse. See the
 [What-If guide](docs/user-guide/09-what-if-scenarios.md).
 
-## KiCad designs (beta)
+## KiCad designs
 
 
 Every command that takes a `.PrjPcb` also takes a KiCad `.kicad_pro` or
@@ -150,7 +150,7 @@ Add the `PDN_*` parameters as **symbol fields** in the KiCad schematic and run
 *Edit > Fill All Zones* before saving so the pours are in the file. No KiCad
 installation is needed - FYPA reads the S-expression files itself. See the
 [KiCad chapter of the user guide](docs/user-guide/10-kicad-import.md) for what
-is read, the Y-axis difference and the beta's known limits, and
+is read, the Y-axis difference and the known limits, and
 [`ExampleDesigns/KiCad_Sandbox/`](ExampleDesigns/KiCad_Sandbox) for a minimal
 example.
 
@@ -210,13 +210,14 @@ Solve and open the viewer in one step:
 python FYPA.py gui path\to\YourBoard.PrjPcb
 ```
 
-Choose **Solve quality** in the launcher's **Settings** tab or in
-**Properties** after opening the board. `gui`, `solve` and `check` accept
+Choose the **Solve quality** new designs start with under **Settings →
+Solver** (in the launcher or a board viewer), or change one board's in
+**Properties** after opening it. `gui`, `solve` and `check` accept
 `--quality accurate`, `--quality standard` (default) or `--quality draft`.
 Draft is approximate. Use it to explore changes, then recheck critical
 drops, losses and hotspots in Accurate. Report exports record the mode.
 
-On 64-bit Windows, open **Settings → Performance** in the launcher or
+On 64-bit Windows, open **Settings → Solver** in the launcher or
 board viewer and tick **Use NVIDIA CUDA (experimental)** to accelerate
 large DC solves. FYPA checks the GPU, downloads the NVIDIA libraries if
 needed (812 MiB) and runs a test solve. Allow 2 GiB of free space.

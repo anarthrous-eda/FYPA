@@ -156,15 +156,15 @@ resistivity is within an order of magnitude of copper.
 |----------------------------------|------------------------------------------------------------------------------|-------------------------------------------------------------|
 | `d` - drill diameter             | Altium `RawVia.hole_diameter_mm` / `RawPad.hole_mm`                          | No (set in Altium PCB)                                      |
 | `L_hop` - hop length             | Distance between layer **centres** in the Altium stackup                     | No directly, but follows from stackup edits in the viewer   |
-| `t` - plating thickness          | Settings tab → *Via plating* per via type (see [Plating by via type](#plating-by-via-type)) | **Yes**                                      |
+| `t` - plating thickness          | Properties → Board → *Via plating* per via type (see [Plating by via type](#plating-by-via-type)) | **Yes**                                      |
 | `ρ_cu(T)` - copper resistivity   | Derived from `ρ₂₀`, `α`, `T`: `ρ(T) = ρ₂₀ * (1 + α*(T − 20))`               | **Yes** - via the three fields below                        |
-| `ρ₂₀` - resistivity at 20 °C     | Settings tab → *Copper resistivity (at 20 °C)* (default 1.68 µΩ·cm)          | **Yes**                                                     |
-| `α` - temperature coefficient    | Settings tab → *Copper temperature coefficient α* (default 0.00393 /°C)      | **Yes**                                                     |
-| `T` - board temperature          | Settings tab → *Board temperature* (default 20 °C)                           | **Yes**                                                     |
-| Fallback `R` (per hop)           | Settings tab → *Fallback via resistance* (default 1.0 mΩ)                    | **Yes**                                                     |
+| `ρ₂₀` - resistivity at 20 °C     | Properties → Board → *Copper resistivity (at 20 °C)* (default 1.68 µΩ·cm)          | **Yes**                                                     |
+| `α` - temperature coefficient    | Properties → Board → *Copper temperature coefficient α* (default 0.00393 /°C)      | **Yes**                                                     |
+| `T` - board temperature          | Properties → Board → Thermal → *Board temperature* (default 20 °C)                           | **Yes**                                                     |
+| Fallback `R` (per hop)           | Properties → Analysis → Model → *Fallback via resistance* (default 1.0 mΩ)                    | **Yes**                                                     |
 | IPC-4761 fill type               | Altium via record (`ipc4761_via_type`)                                       | No (set in Altium PCB)                                      |
 | Fill material string             | Altium via-structure FILLING row (`material`)                                | No (set in Altium PCB)                                      |
-| `ρ_fill` - conductive fill ρ    | Settings tab → *Conductive fill resistivity* (default 5×10⁻³ Ω·mm)           | **Yes**                                                     |
+| `ρ_fill` - conductive fill ρ    | Properties → Board → *Conductive fill resistivity* (default 5×10⁻³ Ω·mm)           | **Yes**                                                     |
 
 Concretely, all of these answers are "yes":
 

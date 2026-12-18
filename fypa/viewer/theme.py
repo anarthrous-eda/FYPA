@@ -266,6 +266,9 @@ def _build_app_stylesheet(mode: str) -> str:
         f"         border: 1px solid {t['border']}; }}"
         f"QMenu::item:selected {{ background-color: {t['bg_selection']};"
         f"                        color: {t['fg_strong']}; }}"
+        # QMenu's colour above overrides the palette's disabled text, so a
+        # disabled item would keep full-strength text beside a dimmed icon.
+        f"QMenu::item:disabled {{ color: {t['fg_dim']}; }}"
         f"QMenu::separator {{ height: 1px; background: {t['border']};"
         f"                    margin: 4px 6px; }}"
         f"QTabWidget::pane {{ border: 1px solid {t['border']};"

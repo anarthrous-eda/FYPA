@@ -222,6 +222,11 @@ AREA_WEIGHTED_PIN_COUPLING: bool = False
 # directive_label's ("U5", "U7#1"), upper-cased. The defaults solve every
 # load and compute a copper-sensitivity field per load, as FYPA always has.
 RUN_LOADS_OFF: frozenset[str] = frozenset()
+# Regulators (labels as above) whose output copper this run leaves out: each
+# is solved as a fixed load on its input rail instead, drawing what the loads
+# beyond it would (SolveSettings.regulators_lumped, see
+# _run_choice_exclusions). Empty solves every regulator's output.
+RUN_REGULATORS_LUMPED: frozenset[str] = frozenset()
 COPPER_SENSITIVITY: bool = True
 SENSITIVITY_LOADS_OFF: frozenset[str] = frozenset()
 SENSITIVITY_PER_RAIL: bool = False
@@ -330,6 +335,11 @@ class SolveSettings:
     # Loads (SINK labels "U5", "U7#1") left out of this run: they draw no
     # current. A rail left without a load is then left out as open-loop.
     loads_off: tuple[str, ...] = ()
+    # Regulators (REGULATOR labels) whose output copper is left out: each
+    # becomes a fixed load on its input rail drawing gain x the current of
+    # the ticked loads beyond it (plus its quiescent current), and nothing
+    # beyond it is meshed. Lets a run solve just the supply rails.
+    regulators_lumped: tuple[str, ...] = ()
     # Copper sensitivity (the Fixes tab's Copper ROI): compute it at all,
     copper_sensitivity: bool = True
     # not for these loads,
@@ -440,6 +450,8 @@ class SolveSettings:
         )
         globals()["RUN_LOADS_OFF"] = frozenset(
             str(k).upper() for k in (self.loads_off or ()))
+        globals()["RUN_REGULATORS_LUMPED"] = frozenset(
+            str(k).upper() for k in (self.regulators_lumped or ()))
         globals()["COPPER_SENSITIVITY"] = bool(self.copper_sensitivity)
         globals()["SENSITIVITY_LOADS_OFF"] = frozenset(
             str(k).upper() for k in (self.sensitivity_loads_off or ()))
@@ -3633,6 +3645,13 @@ def build_solve_metadata(
         # has no Copper ROI field or wasn't solved.
         "run_choice": {
             "loads_off": sorted(RUN_LOADS_OFF),
+            "regulators_lumped": sorted(RUN_REGULATORS_LUMPED),
+            # Each lumped regulator this run actually solved as a load, and
+            # the input current it drew (amps).
+            "lumped_currents": {
+                label: float(spec.current)
+                for label, spec in (getattr(loaded, "lumped_regulators", ())
+                                    or ())},
             "copper_sensitivity": bool(COPPER_SENSITIVITY),
             "sensitivity_loads_off": sorted(SENSITIVITY_LOADS_OFF),
             "sensitivity_per_rail": bool(SENSITIVITY_PER_RAIL),
@@ -4661,6 +4680,35 @@ def _likely_rail_drivers(
     return picks
 
 
+def _open_loop_items(directives: list) -> list:
+    """Each directive reduced to the nets :mod:`fypa.open_loop` reasons
+    about (net indices), in the same order."""
+    from fypa import open_loop as OL
+
+    def tnets(term) -> set[int]:
+        if term is None:
+            return set()
+        return {p.net_index for p in term.pins if p.net_index != NO_NET}
+
+    items: list[OL.Item] = []
+    for d in directives:
+        if isinstance(d, SourceSpec):
+            items.append(OL.Item("source", out=tnets(d.p), ret=tnets(d.n),
+                                 ideal=d.n is None))
+        elif isinstance(d, SinkSpec):
+            items.append(OL.Item("sink", inp=tnets(d.p), ret=tnets(d.n),
+                                 ideal=d.n is None))
+        elif isinstance(d, RegulatorSpec):
+            items.append(OL.Item("regulator", out=tnets(d.out_p),
+                                 inp=tnets(d.in_p),
+                                 ret=tnets(d.out_n) | tnets(d.in_n)))
+        elif hasattr(d, "p") and hasattr(d, "n"):   # SERIES and kin
+            items.append(OL.Item("series", out=tnets(d.p), inp=tnets(d.n)))
+        else:
+            items.append(OL.Item("ignore"))
+    return items
+
+
 def _analyze_open_loop_rails(
     directives: list, nets: list, extracted=None,
 ) -> tuple[set[int], list[str]]:
@@ -4684,27 +4732,7 @@ def _analyze_open_loop_rails(
     def _net_name(idx: int) -> str:
         return nets[idx].name if 0 <= idx < len(nets) else "?"
 
-    def tnets(term) -> set[int]:
-        if term is None:
-            return set()
-        return {p.net_index for p in term.pins if p.net_index != NO_NET}
-
-    items: list[OL.Item] = []
-    for d in directives:
-        if isinstance(d, SourceSpec):
-            items.append(OL.Item("source", out=tnets(d.p), ret=tnets(d.n),
-                                 ideal=d.n is None))
-        elif isinstance(d, SinkSpec):
-            items.append(OL.Item("sink", inp=tnets(d.p), ret=tnets(d.n),
-                                 ideal=d.n is None))
-        elif isinstance(d, RegulatorSpec):
-            items.append(OL.Item("regulator", out=tnets(d.out_p),
-                                 inp=tnets(d.in_p),
-                                 ret=tnets(d.out_n) | tnets(d.in_n)))
-        elif hasattr(d, "p") and hasattr(d, "n"):   # SERIES and kin
-            items.append(OL.Item("series", out=tnets(d.p), inp=tnets(d.n)))
-        else:
-            items.append(OL.Item("ignore"))
+    items = _open_loop_items(directives)
     dropped, rails = OL.analyse(items)
 
     def rail_name(nets_of: set[int]) -> str:
@@ -5372,6 +5400,87 @@ def _flag_unannotated_bridges(loaded: LoadedProject) -> list[str]:
     return messages
 
 
+def _lumped_stand_in(d: RegulatorSpec, current: float) -> SinkSpec:
+    """A lumped regulator as a plain load drawing ``current`` from its
+    input. An external-FET stage moved IN_P onto its switch node (see
+    :func:`fypa.altium.smps_stage.finalize_smps_stages`), so it draws from
+    its VIN-side pads instead."""
+    p, n = d.in_p, d.in_n
+    if d.cut_resistance is not None and d.vin_sense_p is not None:
+        p, n = d.vin_sense_p, d.vin_sense_n or d.in_n
+    return SinkSpec(designator=d.designator, schdoc_name=d.schdoc_name,
+                    current=float(current), p=p, n=n,
+                    channel_index=d.channel_index)
+
+
+def _run_choice_exclusions(
+    directives: list, nets: list, extracted, off_idx: set[int],
+    lumped_idx: set[int],
+) -> tuple[set[int], list[str], dict[int, float]]:
+    """The Run chooser's choice applied to the open-loop analysis:
+    ``(excluded directive indices, warnings, {lumped regulator index: input
+    current})``.
+
+    Unticked loads (``off_idx``) are left out. Each lumped regulator
+    (``lumped_idx``) is analysed as a load on its input, so its output rail
+    - and everything that rail feeds - has no supply and drops out, while
+    its input rail keeps the draw. That draw is ``gain x`` the current of
+    the loads it leaves out (through any regulators between, each scaled by
+    its own gain and plus its quiescent current), plus its own quiescent
+    current. It ignores the copper losses beyond it, and a rail fed by two
+    lumped regulators is counted under each. A lumped regulator whose
+    output has no ticked load, or whose input nothing supplies, is simply
+    left out."""
+    from fypa import open_loop as OL
+    kept = [i for i in range(len(directives)) if i not in off_idx]
+    sub = [directives[i] for i in kept]
+    base_sub, base_warnings = _analyze_open_loop_rails(
+        sub, nets, extracted=extracted)
+    base = {kept[j] for j in base_sub} | off_idx
+    lump = {i for i in lumped_idx if i not in base}
+    if not lump:
+        return base, base_warnings, {}
+
+    trial = [_lumped_stand_in(directives[i], 0.0) if i in lump
+             else directives[i] for i in kept]
+    trial_sub, warnings = _analyze_open_loop_rails(
+        trial, nets, extracted=extracted)
+    excluded = {kept[j] for j in trial_sub} | off_idx
+    left_out = excluded - base           # what the lumping leaves out
+
+    # Walk each lumped regulator's output with the real directives (a
+    # nested lumped regulator is still a regulator here).
+    items = _open_loop_items(sub)
+    rails = OL.Rails(items)
+    draws: dict = {}
+    for j, i in enumerate(kept):
+        if i in left_out and items[j].kind in ("sink", "regulator"):
+            for r in rails.of(items[j].inp):
+                draws.setdefault(r, []).append(j)
+
+    def input_current(j: int, seen: set) -> float:
+        d = sub[j]
+        out = 0.0
+        for r in rails.of(items[j].out):
+            if r in seen:
+                continue
+            seen.add(r)
+            for k in draws.get(r, ()):
+                if k == j:
+                    continue
+                if isinstance(sub[k], SinkSpec):
+                    out += float(sub[k].current)
+                else:
+                    out += input_current(k, seen)
+        return (float(d.gain) * out
+                + float(getattr(d, "quiescent_current", 0.0) or 0.0))
+
+    pos = {i: j for j, i in enumerate(kept)}
+    lumped = {i: input_current(pos[i], set()) for i in sorted(lump)
+              if i not in excluded}
+    return excluded | lump, warnings, lumped
+
+
 def _flag_open_loop_rails(loaded: LoadedProject) -> list[str]:
     """Find rails that can't carry current - an analysis group holding only
     sources (``SourceSpec`` / ``RegulatorSpec``) or only sinks (``SinkSpec``)
@@ -5402,12 +5511,15 @@ def _flag_open_loop_rails(loaded: LoadedProject) -> list[str]:
     off_idx = {i for i, d in enumerate(directives)
                if isinstance(d, SinkSpec)
                and directive_label(d).upper() in RUN_LOADS_OFF}
-    if off_idx:
-        kept = [i for i in range(len(directives)) if i not in off_idx]
-        sub_excluded, sub_warnings = _analyze_open_loop_rails(
-            [directives[i] for i in kept], nets, extracted=loaded.extracted,
-        )
-        excluded_idx = {kept[j] for j in sub_excluded} | off_idx
+    # Regulators whose output copper is left out (the Run chooser's Output
+    # copper column): each is solved as a load on its input rail.
+    lumped_idx = {i for i, d in enumerate(directives)
+                  if isinstance(d, RegulatorSpec)
+                  and directive_label(d).upper() in RUN_REGULATORS_LUMPED}
+    loaded.lumped_regulators = []
+    if off_idx or lumped_idx:
+        excluded_idx, sub_warnings, lumped = _run_choice_exclusions(
+            directives, nets, loaded.extracted, off_idx, lumped_idx)
         # A rail emptied by the choice is no design fault: keep only the
         # warnings a full run would give too.
         _full_excluded, full_warnings = _analyze_open_loop_rails(
@@ -5415,10 +5527,21 @@ def _flag_open_loop_rails(loaded: LoadedProject) -> list[str]:
         )
         warnings = [w for w in sub_warnings if w in set(full_warnings)]
         emptied = sorted({directive_label(directives[i])
-                          for i in excluded_idx - off_idx - _full_excluded})
-        off_labels = sorted(directive_label(directives[i]) for i in off_idx)
-        log.info("This run leaves out %d load(s) unticked in the Run "
-                 "chooser: %s", len(off_labels), ", ".join(off_labels))
+                          for i in excluded_idx - off_idx - _full_excluded
+                          - lumped.keys()})
+        if off_idx:
+            off_labels = sorted(directive_label(directives[i])
+                                for i in off_idx)
+            log.info("This run leaves out %d load(s) unticked in the Run "
+                     "chooser: %s", len(off_labels), ", ".join(off_labels))
+        for i, current in sorted(lumped.items()):
+            d = directives[i]
+            loaded.lumped_regulators.append(
+                (directive_label(d), _lumped_stand_in(d, current)))
+            log.info("Regulator %s: output copper left out in the Run "
+                     "chooser, so it is solved as a %.4g A load on its "
+                     "input (gain %.4g x the loads beyond it, plus "
+                     "quiescent)", directive_label(d), current, d.gain)
         if emptied:
             log.info("…and with them, nothing left to supply: %s",
                      ", ".join(emptied))
@@ -6096,6 +6219,18 @@ def build_problem(
         if _diode_curve.is_diode(d):
             diode_networks[_channel_label(d.designator, d.channel_index)] = net
     loaded.diode_networks = diode_networks
+    # Regulators whose output copper this run leaves out: their regulator
+    # directive is solve_excluded above, and a load on their input stands
+    # in for them (see _run_choice_exclusions). Not a Copper ROI target.
+    for label, stand_in in getattr(loaded, "lumped_regulators", ()) or ():
+        net = _directive_to_network(stand_in, layer_by_layer_and_net,
+                                    return_ref_nodes)
+        if net is None:
+            log.warning("Regulator %s: its input pads landed on no copper, "
+                        "so its lumped %.4g A load is left out of this run.",
+                        label, stand_in.current)
+            continue
+        networks.append(net)
 
     # Warn when a REGULATOR draws input current from a net that is also
     # downstream of a SERIES element (ferrite bead, inductor DCR, etc.).

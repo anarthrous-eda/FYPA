@@ -26,6 +26,7 @@ import logging
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
+    QApplication,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -274,11 +275,24 @@ class _SourcesSinksTabMixin:
             self._ss_placeholder_btn.setVisible(bool(state[1]))
             stack.setCurrentIndex(1)
             return
+        # Building the tables takes a fraction of a second even for ~600 rows,
+        # but that is still a beat of blocked GUI on a big board: show the
+        # busy cursor, as the Nodes and Vias tabs do. (Loading a design that
+        # isn't in memory has its own busy dialog, in _ss_view.)
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            self._ss_show_rows(view, select_id)
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def _ss_show_rows(self, view, select_id: str | None) -> None:
+        """The table half of :meth:`_sync_sources_sinks`, for ``view``."""
         from fypa.viewer.sources_sinks_page import (
             SourcesSinksPage,
             entries_from_directives,
         )
 
+        stack = self._ss_stack
         project = self._ensure_project()
         rows = _dicts(project.editor_directives)
         if self._ss_synced is not None and rows != self._ss_synced:
