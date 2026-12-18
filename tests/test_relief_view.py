@@ -42,6 +42,27 @@ class _FakeGL:
         return self.x0 + self.k * z, 0.0
 
 
+def _stub_sampler(viewer, fn):
+    """Stub the layer sampler with a scalar ``fn(lp, x, y) -> float | None``.
+
+    The relief ray-march samples in batches through
+    ``_sample_layer_probe_many`` (NaN off copper), the flat pick point by
+    point through ``_sample_layer_probe``; both are routed to ``fn``."""
+    viewer._sample_layer_probe = fn
+
+    def many(lp, xs, ys):
+        xs = np.asarray(xs, dtype=np.float64).ravel()
+        ys = np.asarray(ys, dtype=np.float64).ravel()
+        out = np.full(xs.shape, np.nan)
+        for i, (x, y) in enumerate(zip(xs, ys)):
+            v = fn(lp, float(x), float(y))
+            if v is not None:
+                out[i] = v
+        return out
+
+    viewer._sample_layer_probe_many = many
+
+
 @pytest.fixture
 def viewer(qapp):
     from PySide6.QtWidgets import QMainWindow
@@ -106,7 +127,7 @@ def test_ray_pick_hits_lifted_surface_not_layer_plane(viewer):
     def sample(_lp, x, _y):
         return float(x) if 0.0 <= x <= 10.0 else None
 
-    viewer._sample_layer_probe = sample
+    _stub_sampler(viewer, sample)
     hit = viewer._relief_ray_hit({}, 0, 0, z_base=0.0, span=2.0)
     assert hit is not None
     v, x, _y, z = hit
@@ -118,8 +139,8 @@ def test_ray_pick_hits_lifted_surface_not_layer_plane(viewer):
 def test_ray_pick_respects_layer_base_z(viewer):
     # Same geometry on a layer whose plane sits at z = -1.
     viewer._gl_viewer = _FakeGL(span=2.0, x0=4.0, k=1.0)
-    viewer._sample_layer_probe = (
-        lambda _lp, x, _y: float(x) if 0.0 <= x <= 10.0 else None)
+    _stub_sampler(
+        viewer, lambda _lp, x, _y: float(x) if 0.0 <= x <= 10.0 else None)
     hit = viewer._relief_ray_hit({}, 0, 0, z_base=-1.0, span=2.0)
     assert hit is not None
     # z = -1 + 0.2 (4 + z) → z = -0.25, x = 3.75.
@@ -128,8 +149,8 @@ def test_ray_pick_respects_layer_base_z(viewer):
 
 def test_ray_pick_misses_off_copper(viewer):
     viewer._gl_viewer = _FakeGL(span=2.0, x0=50.0, k=1.0)
-    viewer._sample_layer_probe = (
-        lambda _lp, x, _y: float(x) if 0.0 <= x <= 10.0 else None)
+    _stub_sampler(
+        viewer, lambda _lp, x, _y: float(x) if 0.0 <= x <= 10.0 else None)
     assert viewer._relief_ray_hit({}, 0, 0, z_base=0.0, span=2.0) is None
 
 
@@ -144,7 +165,7 @@ def test_ray_pick_takes_nearest_crossing(viewer):
             return None
         return 10.0 if 2.0 <= x <= 3.0 else 0.0
 
-    viewer._sample_layer_probe = sample
+    _stub_sampler(viewer, sample)
     hit = viewer._relief_ray_hit({}, 0, 0, z_base=0.0, span=2.0)
     assert hit is not None
     assert hit[0] == pytest.approx(10.0)
@@ -367,8 +388,8 @@ def test_hover_picks_nearest_surface_not_top_layer(viewer):
     bot = {"physical": "Bot", "prepared_shape": object(), "v": 8.0}
     viewer._layer_probes = [top, bot]
     viewer._layer_z_for = lambda phys: {"Top": 0.0, "Bot": -1.0}[phys]
-    viewer._sample_layer_probe = (
-        lambda lp, x, _y: lp["v"] if 0.0 <= x <= 10.0 else None)
+    _stub_sampler(
+        viewer, lambda lp, x, _y: lp["v"] if 0.0 <= x <= 10.0 else None)
     hit = viewer._probe_at_point_3d(0, 0)
     assert hit is not None
     v, lp = hit
