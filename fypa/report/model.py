@@ -101,7 +101,8 @@ class LoadResult:
     net: str
     pin_count: int
     current_a: float | None
-    v_load: float | None          # worst P pin minus worst N pin
+    v_load: float | None          # worst P pin minus worst N pin (a size
+                                  # on a negative rail: RailReport.polarity)
     drop_v: float | None          # setpoint - v_load
     return_drop_v: float | None   # share of drop_v lost in the return path
     min_v: float | None
@@ -262,6 +263,30 @@ class RailReport:
     # Full appendix listing: every load pin.
     pin_rows: list[dict] = field(default_factory=list)
     peak_j_note: str = ""
+    # -1 on a negative rail (an inverting converter's -15 V). Its voltage
+    # fields - ``nominal_v``, ``lowest_v``, the source range and every load's
+    # ``v_load`` / ``v_low`` / ``v_high`` - then hold *sizes* (distance from
+    # 0 V), like its loads' limits, so every check reads the same on either
+    # sign. Show one with :meth:`signed`. Drops and margins are distances on
+    # both, and ``load_a`` / ``current_a`` are sizes too.
+    polarity: int = 1
+
+    def signed(self, v: float | None) -> float | None:
+        """A voltage field as the real (signed) voltage, for display."""
+        return None if v is None else self.polarity * v
+
+    def signed_range(self, lo: float | None, hi: float | None
+                     ) -> tuple[float | None, float | None]:
+        """A size range (``lo`` <= ``hi``) as real voltages, low end first:
+        14.5-15.5 on a negative rail is -15.5 to -14.5."""
+        a, b = self.signed(lo), self.signed(hi)
+        return (b, a) if self.polarity < 0 else (a, b)
+
+    @property
+    def worst_word(self) -> str:
+        """What the worst load or pin is: the lowest, or on a negative rail
+        the one nearest 0 V."""
+        return "lowest" if self.polarity > 0 else "nearest 0 V"
 
     @property
     def anchor(self) -> str:

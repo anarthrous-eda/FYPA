@@ -789,6 +789,9 @@ def directive_value_text(d: dict) -> str:
             value = f"{value} {tol}"
     if d.get("role") == "REGULATOR":
         kind = str(d.get("smps_topology") or d.get("regulator_type") or "").strip()
+        phases = int(d.get("phases") or 0)
+        if kind and phases > 1:
+            kind = f"{kind} ×{phases}"
         if kind and d.get("value") is not None:
             return f"{kind} · {value}"
         if d.get("value") is None:

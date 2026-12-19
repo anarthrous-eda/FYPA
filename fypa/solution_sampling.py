@@ -213,7 +213,9 @@ def compute_node_rows(sampler: SolutionSampler,
     input limits (on its IN_P pins), so the check never fires on a return
     terminal or on an output. ``voltage_low`` / ``voltage_high`` are the
     pin's worst case over its supply's range (:mod:`fypa.worst_case`) and
-    ``margin`` already includes them.
+    ``margin`` already includes them. On a negative rail the limits are sizes
+    and the checks run in size space; ``voltage`` / ``voltage_low`` /
+    ``voltage_high`` stay real (signed) voltages and ``drop`` is towards 0 V.
     """
     metadata = sampler.metadata
     preps: list[dict] = []
@@ -299,25 +301,33 @@ def compute_node_rows(sampler: SolutionSampler,
         # range (fypa.worst_case). Shown on the limited pins of a rail whose
         # supply gave a range, and wherever there is a maximum to check.
         rng = ranges.get(net_to_rail.get(prep["net"]))
+        # Size space (fypa.worst_case): times -1 on a negative rail.
+        s = rng.polarity if rng is not None else 1
+        size = None if voltage is None else s * voltage
         v_low = v_high = None
-        if voltage is not None and limited:
+        if size is not None and limited:
             if rng is not None and rng.low > 0:
-                v_low = lowest_voltage(voltage, rng)
+                v_low = lowest_voltage(size, rng)
             if rng is not None and (max_v is not None or rng.high > 0):
-                v_high = highest_voltage(voltage, rng)
+                v_high = highest_voltage(size, rng)
             elif max_v is not None:
-                v_high = voltage
+                v_high = size
         # Margin = the smallest margin to a declared limit, at nominal and
         # in the worst case; ``None`` when no limit applies or the mesh
         # sample failed. ``margin_typical`` is the solved voltage alone
         # against the minimum.
         margins = []
         margin_typical = None
-        if voltage is not None and min_v is not None:
-            margin_typical = voltage - min_v
-            margins.append((v_low if v_low is not None else voltage) - min_v)
+        if size is not None and min_v is not None:
+            margin_typical = size - min_v
+            margins.append((v_low if v_low is not None else size) - min_v)
         if v_high is not None and max_v is not None:
             margins.append(max_v - v_high)
+        if s < 0:
+            # Back to real voltages for the table: the end nearer 0 V of a
+            # negative rail is its higher one.
+            v_low, v_high = (None if v_high is None else -v_high,
+                             None if v_low is None else -v_low)
         margin = min(margins) if margins else None
         status = (None if margin is None
                   else "PASS" if margin >= 0 else "FAIL")
@@ -334,20 +344,25 @@ def compute_node_rows(sampler: SolutionSampler,
         })
         rows.append(row)
 
-    # Drop per row: V - max(V on the same rail group).
+    # Drop per row: V - max(V on the same rail group), in size space - on a
+    # negative rail from its most negative pin, towards 0 V.
+    def _size(r) -> float:
+        rng = ranges.get(net_to_rail.get(r["net"]))
+        return (rng.polarity if rng is not None else 1) * r["voltage"]
+
     rail_max_v: dict[str, float] = {}
     for r in rows:
         rail = net_to_rail.get(r["net"])
         if rail is None or r["voltage"] is None:
             continue
-        if rail not in rail_max_v or r["voltage"] > rail_max_v[rail]:
-            rail_max_v[rail] = r["voltage"]
+        if rail not in rail_max_v or _size(r) > rail_max_v[rail]:
+            rail_max_v[rail] = _size(r)
     for r in rows:
         rail = net_to_rail.get(r["net"])
         if rail is None or r["voltage"] is None or rail not in rail_max_v:
             r["drop"] = None
         else:
-            r["drop"] = r["voltage"] - rail_max_v[rail]
+            r["drop"] = _size(r) - rail_max_v[rail]
     return rows
 
 

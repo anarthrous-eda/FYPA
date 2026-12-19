@@ -1364,6 +1364,7 @@ def _directive_to_network(
             voltage=d.voltage, gain=d.gain,
             input_gain=regulator_input_gain(d),
             switch_legs=tuple(switch_leg_nodes),
+            share=float(getattr(d, "phase_share", 1.0) or 1.0),
             sense_p=sense_p, sense_n=sense_n,
         )
         # The cut part's own series resistance (inductor DCR, or RDSon for a
@@ -2729,7 +2730,10 @@ def _replace_regulator_gains(
                 gain = new_gains[key]
                 legs = d.switch_path_legs
                 if legs and d.smps_topology:
-                    ls_in, ls_out = _compute_ls_coeffs(d.smps_topology, gain)
+                    # Each phase of a multi-phase stage carries its share.
+                    ls_in, ls_out = (
+                        c * d.phase_share
+                        for c in _compute_ls_coeffs(d.smps_topology, gain))
                     # A freewheel leg's coefficient is set by the duty cycle
                     # the file states, not by the gain.
                     legs = tuple(
@@ -2739,6 +2743,13 @@ def _replace_regulator_gains(
                         ) if leg.kind in ("ls_in", "ls_out") else leg
                         for leg in legs
                     )
+                # A multi-phase editor regulator's other phases draw their
+                # input as legs: gain x share each, so they move with it.
+                legs = tuple(
+                    dataclasses.replace(leg, coeff=gain * d.phase_share)
+                    if leg.kind == "phase_in" else leg
+                    for leg in legs
+                )
                 d = dataclasses.replace(d, gain=gain, switch_path_legs=legs)
         updated.append(d)
     loaded.annotations.directives = updated
@@ -3099,7 +3110,9 @@ def _solve_problem_adaptive_impl(
                 continue
             vin = _measured_regulator_vin(solution, loaded, d)
             label = _channel_label(d.designator, d.channel_index)
-            if vin is None or vin < _ADAPTIVE_GAIN_VIN_FLOOR_V:
+            # A size: a regulator fed from a negative rail has a negative
+            # Vin, and its target gain V / (Vin x eff) keeps the sign.
+            if vin is None or abs(vin) < _ADAPTIVE_GAIN_VIN_FLOOR_V:
                 log.warning(
                     "Adaptive gain: %s Vin=%s - keeping gain=%.4g",
                     label, vin, d.gain,
@@ -3405,6 +3418,13 @@ def build_solve_metadata(
                 common["efficiency"] = d.efficiency
             if getattr(d, "smps_topology", None):
                 common["smps_topology"] = d.smps_topology
+            if getattr(d, "phase_nets", None):
+                common["phase_nets"] = list(d.phase_nets)
+            phases = (len(d.phase_nets) if getattr(d, "phase_nets", None)
+                      else 1 + sum(1 for leg in d.switch_path_legs or ()
+                                   if leg.kind == "phase"))
+            if phases > 1:
+                common["phases"] = phases
             if getattr(d, "freewheel_duty", None):
                 common["freewheel_duty"] = d.freewheel_duty
             if getattr(d, "switch_path_legs", None):
@@ -5569,6 +5589,99 @@ def _run_choice_exclusions(
     return excluded | lump, warnings, lumped
 
 
+def _reverse_sinks_on_negative_rails(loaded: LoadedProject) -> None:
+    """Turn round the current of every load on a negative rail.
+
+    A load is written with P on its rail and N on its return and a positive
+    current, and the solve draws that current out of P and returns it at N.
+    On a -15 V rail the real current runs the other way - out of GND,
+    through the load, into the -15 V copper - so the load's current is
+    negated there; P / N keep their places, so the rail stays the rail the
+    open-loop check groups by. A rail is negative when every SOURCE /
+    REGULATOR output on it is below 0 V; a rail with no supply, or supplies
+    of both signs, is left alone.
+
+    Idempotent - only a positive current is turned round - so a rebuild
+    (adaptive gain) is safe, and a load written with a negative ``PDN_I``
+    on a negative rail (the old workaround) is already right and stays.
+    The legacy negative-output form, ``OUT_P = GND`` with a positive
+    ``PDN_V``, puts no negative supply on any rail and is unaffected.
+    """
+    from fypa import open_loop as OL
+
+    directives = loaded.annotations.directives
+    items = _open_loop_items(directives)
+    rails = OL.Rails(items)
+    signs: dict = {}
+    for d, it in zip(directives, items):
+        if isinstance(d, (SourceSpec, RegulatorSpec)) and d.voltage:
+            for root in rails.of(it.out):
+                signs.setdefault(root, set()).add(d.voltage < 0)
+    negative = {root for root, s in signs.items() if s == {True}}
+    if not negative:
+        return
+    turned = 0
+    for i, (d, it) in enumerate(zip(directives, items)):
+        if (isinstance(d, SinkSpec) and d.current > 0
+                and rails.of(it.inp) & negative):
+            directives[i] = dataclasses.replace(d, current=-d.current)
+            turned += 1
+    if turned:
+        log.info("%d load(s) on a negative rail: their current flows from "
+                 "the return into the rail.", turned)
+
+
+def _voltage_points(d) -> tuple | None:
+    """Where a SOURCE / REGULATOR holds its voltage, as a hashable key: the
+    pads its constraint reads (the sense pads, else the output pads) on each
+    side; an ideal return is keyed by its return group. ``None`` for any
+    other directive."""
+    if isinstance(d, SourceSpec):
+        p, n = d.sense_p or d.p, d.sense_n or d.n
+    elif isinstance(d, RegulatorSpec):
+        p = d.out_sense_p or d.out_p
+        n = d.out_sense_n or d.out_n
+    else:
+        return None
+
+    def side(term):
+        if term is None:
+            return ("ideal", getattr(d, "return_group", None))
+        return frozenset((pin.layer_id, pin.net_index,
+                          round(float(pin.point.x), 4),
+                          round(float(pin.point.y), 4)) for pin in term.pins)
+
+    return side(p), side(n)
+
+
+def _refuse_shared_voltage_points(loaded: LoadedProject) -> None:
+    """Stop the solve when two supplies hold a voltage between exactly the
+    same points - the same sense (or output) pads on both sides.
+
+    Each SOURCE / REGULATOR adds one "V(p) - V(n) = V" row to the system;
+    two identical rows leave it with no unique answer, and the solve comes
+    back with voltages in the megavolts behind a warning that blames
+    floating copper. The usual cause is a multi-phase converter set up as
+    one REGULATOR per phase, all sensing the same point."""
+    seen: dict[tuple, object] = {}
+    for d in loaded.annotations.directives:
+        if getattr(d, "solve_excluded", False):
+            continue
+        key = _voltage_points(d)
+        if key is None:
+            continue
+        other = seen.get(key)
+        if other is None:
+            seen[key] = d
+            continue
+        raise ValueError(
+            f"{directive_label(other)} and {directive_label(d)} both hold "
+            "their voltage between the same pads, so the solve has no "
+            "single answer. Two supplies can't both set one voltage: for a "
+            "multi-phase converter use one REGULATOR with PDN_PHASE_NETS "
+            "(user guide 4.7), otherwise remove or move one of them.")
+
+
 def _flag_open_loop_rails(loaded: LoadedProject) -> list[str]:
     """Find rails that can't carry current - an analysis group holding only
     sources (``SourceSpec`` / ``RegulatorSpec``) or only sinks (``SinkSpec``)
@@ -5847,7 +5960,9 @@ def build_problem(
     # and left out of the networks below, but kept in
     # ``loaded.annotations.directives`` so the viewer still draws the markers.
     # Their copper stays an "active" net so it's still visible in the result.
+    _reverse_sinks_on_negative_rails(loaded)
     _flag_open_loop_rails(loaded)
+    _refuse_shared_voltage_points(loaded)
 
     # Build padne Layers per (physical_layer, net) - so each net is its own
     # conductor in the FEM and cross-net unioning artefacts cannot bleed

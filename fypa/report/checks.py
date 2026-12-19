@@ -33,6 +33,13 @@ def rail_findings(rail: RailReport, s: ReportSettings) -> None:
     """Set each load's status and the rail's findings and status."""
     out: list[Finding] = []
     nominal = rail.nominal_v or 0.0
+    # The rail's voltages are sizes on a negative rail (RailReport.polarity):
+    # the checks compare them as they are, the text shows real voltages and
+    # says "nearer 0 V" for "below".
+    sv = rail.signed
+    below = "below" if rail.polarity > 0 else "nearer 0 V than"
+    above = "above" if rail.polarity > 0 else "further from 0 V than"
+    worst_pin = "Lowest pin" if rail.polarity > 0 else "Pin nearest 0 V"
 
     if rail.kind == "supply":
         no_limit = []
@@ -50,15 +57,22 @@ def rail_findings(rail: RailReport, s: ReportSettings) -> None:
             is_sink = ld.kind == "sink"
             if ld.min_v is not None and ld.margin_v is not None:
                 where = (f"Drop {fmt_mv(ld.drop_v or 0.0)} from the "
-                         f"{nominal:.4g} V setpoint"
+                         f"{sv(nominal):.4g} V setpoint"
                          + (f" ({fmt_mv(ld.return_drop_v)} of it in the "
                             "return path)" if ld.return_drop_v else "")
-                         + f". Lowest pin {ld.worst_pin} on {ld.worst_layer}.")
+                         + f". {worst_pin} {ld.worst_pin} on "
+                         f"{ld.worst_layer}.")
                 if ld.min_basis:
                     where = (f"The {ld.min_name} is {ld.min_basis}. " + where)
-                at_min = (f"the supply at its {rail.source_min_v:.4g} V minimum"
-                          if rail.source_min_v is not None
-                          else "the supply at its minimum")
+                if rail.polarity > 0:
+                    at_min = (f"the supply at its {rail.source_min_v:.4g} V "
+                              "minimum" if rail.source_min_v is not None
+                              else "the supply at its minimum")
+                else:
+                    at_min = ("the supply at "
+                              + (f"{sv(rail.source_min_v):.4g} V, "
+                                 if rail.source_min_v is not None else "")
+                              + "the end of its range nearest 0 V")
                 # The margin that counts: worst case when the supply has a
                 # range, else the solved one.
                 worst = (ld.margin_low_v if ld.margin_low_v is not None
@@ -67,9 +81,9 @@ def rail_findings(rail: RailReport, s: ReportSettings) -> None:
                     status = FAIL
                     out.append(Finding(
                         FAIL,
-                        f"{ld.label} at {ld.v_load:.3f} V, "
-                        f"{fmt_mv(-ld.margin_v)} below {ld.min_name} "
-                        f"{ld.min_v:.3f} V", where, rail.name,
+                        f"{ld.label} at {sv(ld.v_load):.3f} V, "
+                        f"{fmt_mv(-ld.margin_v)} {below} {ld.min_name} "
+                        f"{sv(ld.min_v):.3f} V", where, rail.name,
                         "load below minimum voltage" if is_sink
                         else "regulator input below its minimum",
                         "below-min-v"))
@@ -77,11 +91,12 @@ def rail_findings(rail: RailReport, s: ReportSettings) -> None:
                     status = FAIL
                     out.append(Finding(
                         FAIL,
-                        f"{ld.label} at {ld.v_low:.3f} V with {at_min}, "
-                        f"{fmt_mv(-worst)} below {ld.min_name} "
-                        f"{ld.min_v:.3f} V",
-                        f"Passes at the {nominal:.4g} V nominal "
-                        f"({ld.v_load:.3f} V) and fails in the worst case. "
+                        f"{ld.label} at {sv(ld.v_low):.3f} V with {at_min}, "
+                        f"{fmt_mv(-worst)} {below} {ld.min_name} "
+                        f"{sv(ld.min_v):.3f} V",
+                        f"Passes at the {sv(nominal):.4g} V nominal "
+                        f"({sv(ld.v_load):.3f} V) and fails in the worst "
+                        "case. "
                         + where, rail.name,
                         ("load" if is_sink else "regulator input")
                         + " below minimum voltage at the supply's minimum",
@@ -90,12 +105,12 @@ def rail_findings(rail: RailReport, s: ReportSettings) -> None:
                     status = WARN
                     out.append(Finding(
                         WARN,
-                        f"{ld.label}: only {fmt_mv(worst)} above "
-                        f"{ld.min_name} {ld.min_v:.3f} V"
+                        f"{ld.label}: only {fmt_mv(worst)} {above} "
+                        f"{ld.min_name} {sv(ld.min_v):.3f} V"
                         + (f" with {at_min}"
                            if ld.margin_low_v is not None else ""),
                         f"Margin is under {s.margin_warn_pct:g} % of the "
-                        f"{nominal:.4g} V nominal. " + where, rail.name,
+                        f"{sv(nominal):.4g} V nominal. " + where, rail.name,
                         "low voltage margin", "low-margin"))
             elif is_sink:
                 no_limit.append(ld.label)
@@ -106,21 +121,23 @@ def rail_findings(rail: RailReport, s: ReportSettings) -> None:
                 status = FAIL
                 over = ld.v_load - ld.max_v
                 if over > 0:
-                    title = (f"{ld.label} at {ld.v_load:.3f} V, "
-                             f"{fmt_mv(over)} above {ld.max_name} "
-                             f"{ld.max_v:.3f} V")
+                    title = (f"{ld.label} at {sv(ld.v_load):.3f} V, "
+                             f"{fmt_mv(over)} {above} {ld.max_name} "
+                             f"{sv(ld.max_v):.3f} V")
                     detail = "Exceeded at the solved load."
                 else:
-                    at_max = (f"the supply at its {rail.source_max_v:.4g} V "
-                              "maximum" if rail.source_max_v is not None
+                    end = ("maximum" if rail.polarity > 0
+                           else "end furthest from 0 V")
+                    at_max = (f"the supply at its {sv(rail.source_max_v):.4g} V "
+                              f"{end}" if rail.source_max_v is not None
                               and rail.source_max_v > nominal
-                              else f"the {nominal:.4g} V setpoint")
-                    title = (f"{ld.label} can reach {ld.v_high:.3f} V, "
-                             f"{fmt_mv(-ld.margin_high_v)} above "
-                             f"{ld.max_name} {ld.max_v:.3f} V")
+                              else f"the {sv(nominal):.4g} V setpoint")
+                    title = (f"{ld.label} can reach {sv(ld.v_high):.3f} V, "
+                             f"{fmt_mv(-ld.margin_high_v)} {above} "
+                             f"{ld.max_name} {sv(ld.max_v):.3f} V")
                     detail = (f"With the rail lightly loaded and {at_max}. "
                               f"At the solved load it sits at "
-                              f"{ld.v_load:.3f} V.")
+                              f"{sv(ld.v_load):.3f} V.")
                 out.append(Finding(
                     FAIL, title, detail, rail.name,
                     ("load" if is_sink else "regulator input")
@@ -134,7 +151,7 @@ def rail_findings(rail: RailReport, s: ReportSettings) -> None:
                     f"{ld.label}: drop {fmt_mv(ld.drop_v)} "
                     f"({100 * ld.drop_v / nominal:.2g} %) exceeds the "
                     f"{s.drop_budget_pct:g} % budget",
-                    f"Lowest pin {ld.worst_pin} on {ld.worst_layer}.",
+                    f"{worst_pin} {ld.worst_pin} on {ld.worst_layer}.",
                     rail.name, "drop over budget", "drop-budget"))
             elif (status == PASS and ld.min_v is None and ld.max_v is None
                   and s.drop_budget_pct is None):

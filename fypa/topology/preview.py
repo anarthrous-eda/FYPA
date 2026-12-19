@@ -160,6 +160,8 @@ def editor_directives_for_rail_currents(
     solved copies of editor directives and the schematic ones they override.
     """
     from fypa.editor_directives import editor_regulator_gain
+    from fypa.rail_currents import to_float
+    from fypa.worst_case import rail_polarity
 
     pairs = [(ed, d) for ed in editor_directives
              if (d := _editor_directive_to_metadata_dict(ed)) is not None]
@@ -168,6 +170,18 @@ def editor_directives_for_rail_currents(
                    for n in members}
     out: list[dict] = []
     for ed, d in pairs:
+        if d["role"] == "SINK" and ed.p_net:
+            # As the solve does (fypa.altium.loader.
+            # _reverse_sinks_on_negative_rails): a load on a negative
+            # rail carries a negative current, so a negative regulator's
+            # negative gain turns it into a positive draw on its input.
+            rail = net_to_rail.get(ed.p_net, ed.p_net)
+            current = to_float(d.get("value"))
+            if current and current > 0 and rail_polarity(
+                    everything,
+                    set(rail_to_members.get(rail, [ed.p_net]))) < 0:
+                d["value"] = -current
+                d["value_str"] = f"{-current * 1000:.4g} mA"
         if d["role"] == "REGULATOR":
             in_net = getattr(ed, "in_p_net", None)
             if not in_net or not ed.p_net:

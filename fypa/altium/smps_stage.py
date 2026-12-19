@@ -104,7 +104,7 @@ def _regulator_stage_nets(
     nets: set[int] = set()
     for term in (reg.out_p, reg.out_n, reg.in_p, reg.in_n):
         nets |= _terminal_net_indices(term, net_remap)
-    for sw_name in (reg.sw1_net, reg.sw2_net):
+    for sw_name in _switch_net_names(reg):
         nets |= _net_index_set(proj, sw_name, net_remap)
     # Filter ground nets by name.
     filtered: set[int] = set()
@@ -125,9 +125,14 @@ def _regulator_sw_nets(
 ) -> frozenset[int]:
     """Net indices of a regulator's declared switch nodes."""
     nets: set[int] = set()
-    for sw_name in (reg.sw1_net, reg.sw2_net):
+    for sw_name in _switch_net_names(reg):
         nets |= _net_index_set(proj, sw_name, net_remap)
     return frozenset(nets)
+
+
+def _switch_net_names(reg: RegulatorSpec) -> tuple[str | None, ...]:
+    """SW1 / SW2, plus every phase's switch node of a multi-phase stage."""
+    return (reg.sw1_net, reg.sw2_net, *reg.phase_nets)
 
 
 def _find_host_regulator(
@@ -165,7 +170,7 @@ def _find_host_regulator(
     # high-side part "ambiguous", which is most boards.
     hosts = [
         r for r in regulators
-        if r.sw1_net or r.sw2_net or r.smps_topology
+        if r.sw1_net or r.sw2_net or r.phase_nets or r.smps_topology
     ]
     if not hosts:
         _append_error_once(
@@ -248,10 +253,9 @@ def _classify_path(
     in_n_nets = _terminal_net_indices(reg.in_n, net_remap)
     out_p_nets = _terminal_net_indices(reg.out_p, net_remap)
     out_n_nets = _terminal_net_indices(reg.out_n, net_remap)
-    sw1_nets = _net_index_set(proj, reg.sw1_net, net_remap)
     sw2_nets = _net_index_set(proj, reg.sw2_net, net_remap)
     gnd_nets = in_n_nets | out_n_nets
-    sw_nets = sw1_nets | sw2_nets
+    sw_nets = _regulator_sw_nets(reg, proj, net_remap)
 
     # The cut. Checked first: when a buck aliases SW2_NET to OUT_P its
     # inductor matches the switch-node tests below as well.
@@ -445,7 +449,14 @@ def finalize_smps_stages(
                 f"currents can be derived",
             )
             continue
-        ls_in_coeff, ls_out_coeff = _compute_ls_coeffs(topo, host.gain)
+        # A multi-phase stage: each phase carries 1/N of the output current,
+        # so its low-side legs carry 1/N of a single stage's.
+        share = 1.0 / len(host.phase_nets) if host.phase_nets else 1.0
+        ls_in_coeff, ls_out_coeff = (
+            c * share for c in _compute_ls_coeffs(topo, host.gain))
+        phase_index = [
+            _net_index_set(proj, name, net_remap) for name in host.phase_nets
+        ]
         gnd_nets = (
             _terminal_net_indices(host.in_n, net_remap)
             | _terminal_net_indices(host.out_n, net_remap)
@@ -457,9 +468,34 @@ def finalize_smps_stages(
         ls_legs: list[SwitchPathLeg] = []
         cut_path: PathSpec | None = None
         hs_in_spec: PathSpec | None = None
+        # Multi-phase: each phase's cut, by its place in PDN_PHASE_NETS.
+        phase_cuts: dict[int, PathSpec] = {}
 
         for path, role in grouped:
-            if role == "cut":
+            if role == "cut" and host.phase_nets:
+                nets = _spec_pad_net_indices(path, net_remap)
+                phases = [k for k, idx in enumerate(phase_index) if nets & idx]
+                if len(phases) != 1:
+                    _append_error_once(
+                        result,
+                        f"PATH on {path.designator}: it joins OUT_P to "
+                        + ("none" if not phases else "several")
+                        + f" of {host.designator}'s PDN_PHASE_NETS - each "
+                        "phase's inductor sits on its own switch node",
+                    )
+                    continue
+                k = phases[0]
+                if k in phase_cuts:
+                    _append_error_once(
+                        result,
+                        f"PATH on {path.designator}: phase "
+                        f"{host.phase_nets[k]} of {host.designator} already "
+                        f"has {phase_cuts[k].designator} between its switch "
+                        "node and OUT_P - one output-side part per phase",
+                    )
+                    continue
+                phase_cuts[k] = path
+            elif role == "cut":
                 if cut_path is not None:
                     _append_error_once(
                         result,
@@ -514,6 +550,34 @@ def finalize_smps_stages(
                 ):
                     hs_in_spec = path
 
+        phase_legs: list[SwitchPathLeg] = []
+        if host.phase_nets:
+            missing = [host.phase_nets[k] for k in range(len(phase_index))
+                       if k not in phase_cuts]
+            if missing:
+                _append_error_once(
+                    result,
+                    f"REGULATOR on {host.designator}: no PATH part joins "
+                    f"phase {', '.join(missing)} to OUT_P - annotate each "
+                    "phase's inductor (buck) or output-side high-side FET "
+                    "(boost) with PDN_ROLE=PATH",
+                )
+                continue
+            # The element goes on the first phase; every other phase's cut
+            # carries the same share of i_v from its switch node to OUT_P.
+            cut_path = phase_cuts[0]
+            for k in range(1, len(phase_index)):
+                cut = phase_cuts[k]
+                if _terminal_net_indices(cut.p, net_remap) & out_p_nets:
+                    sw_side, out_side = cut.n, cut.p
+                else:
+                    sw_side, out_side = cut.p, cut.n
+                phase_legs.append(SwitchPathLeg(
+                    designator=cut.designator, kind="phase",
+                    resistance=cut.resistance, p=sw_side, n=out_side,
+                    coeff=share,
+                ))
+
         if cut_path is None:
             _append_error_once(
                 result,
@@ -547,7 +611,8 @@ def finalize_smps_stages(
             host,
             in_p=updated_in_p,
             out_p=updated_out_p,
-            switch_path_legs=tuple(ls_legs),
+            switch_path_legs=tuple(phase_legs + ls_legs),
+            phase_share=share,
             vin_sense_p=vin_sense_p,
             vin_sense_n=vin_sense_n,
             cut_resistance=cut_path.resistance,

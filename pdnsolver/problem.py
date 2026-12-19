@@ -229,6 +229,12 @@ class VoltageRegulator(BaseLumped):
     # *f* loses that current and *t* receives it, so each leg is balanced on
     # its own and injects nothing into the rest of the network.
     switch_legs: tuple[tuple[NodeID, NodeID, float], ...] = ()
+    # The element's own share of ``i_v``. A multi-phase stage puts the
+    # element on one phase's inductor with ``1/N`` and every other phase's
+    # inductor in :attr:`switch_legs` at ``1/N`` too, so the phases split the
+    # output current equally - which is what the controller enforces - under
+    # one voltage equation. ``i_v`` stays the whole output current.
+    share: float = 1.0
     # Remote sense of the output (see VoltageSource): the regulator holds
     # V(sense_p) - V(sense_n) = voltage while delivering i_v at v_p / v_n.
     sense_p: NodeID | None = None

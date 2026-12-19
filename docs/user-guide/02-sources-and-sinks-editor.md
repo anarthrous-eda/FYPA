@@ -102,6 +102,38 @@ optionally, the topology. Its gain is worked out from the voltage of
 whatever drives the IN net when you re-solve, as for a schematic
 `PDN_REGULATOR_TYPE=SMPS` regulator, including adaptive gain.
 
+A converter with several outputs (+5 V in, +15 V and -15 V out) is one
+REGULATOR row per output on the same part: add a row, pick the output
+net, then the part. The rows become the part's channels (`U1#1`,
+`U1#2`). A **negative output** is entered as it is: the -15 V net as the
+OUT net, GND as the GND net and `-15` as the output voltage. Loads on
+that rail take their current as a positive value, as on any rail; the
+solve turns it round, because on a negative rail the current flows out
+of GND, through the load, into the -15 V copper. Leave the topology
+empty for an inverting converter - `INVERTER` is the motor / bridge
+driver model, whose input current ignores the input voltage. Voltage
+limits are **sizes** (distance from 0 V) on every rail: a -15 V load that
+needs at least 14.5 V gets a min of `14.5`, and a regulator fed from
+-18 V gets its input min / max the same way. The report, the Nodes table
+and the Topology gauges check a negative rail in sizes and show its real,
+negative voltages.
+
+A **multi-phase** switcher is one REGULATOR row with its phases listed in
+**Phase stages** and **Phase inductors** (shown for a Switcher, in the
+Sources & Sinks table and the Board form): each phase's power stage - a
+DrMOS, or the controller itself when its FETs are integrated - and its
+inductor, in the same order, e.g. `U10, U11, U12` and `L10, L11, L12`.
+Each stage's pins on the IN net draw that phase's input current and its
+pins on the GND net carry the returns; each inductor's pins on the OUT net
+deliver that phase's output. The phases share the output current equally -
+what the controller's current balancing does - under the one output
+voltage, held at the first inductor (or at the remote-sense point). The
+row's own part is the controller; if it has no pin on the output net, pick
+the first phase's inductor as the row's part instead. Leave both fields
+empty for a single-phase regulator. Do not add one REGULATOR row per phase:
+several supplies holding one voltage at one point have no solution, and
+the solve refuses them.
+
 **Step 3 - Enter the value.**
 
 The value field's label changes with the role:
@@ -621,10 +653,9 @@ keep their setup.
 
 ## Next steps
 
-The editor covers SOURCE, SINK and SERIES directives. REGULATOR
-directives, with their four terminals and gain factor, are still
-schematic-only - see the [parameter reference](../parameter-reference.md#source-vs-regulator---when-to-use-which)
-for that flow.
+The editor covers SOURCE, SINK, SERIES and REGULATOR directives. For
+the schematic form of a regulator, and when to use a SOURCE instead,
+see the [parameter reference](../parameter-reference.md#source-vs-regulator---when-to-use-which).
 
 Once you have the PDN set up - schematic, editor, or a mix - the rest
 of the workflow is reading and acting on the results in the viewer.

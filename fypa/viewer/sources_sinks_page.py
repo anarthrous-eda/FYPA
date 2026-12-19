@@ -298,6 +298,28 @@ class _Editor(QWidget):
         self.topo.activated.connect(self._on_topo)
         self.topo_label = QLabel("Topology")
         form.addRow(self.topo_label, self.topo)
+        # A multi-phase switcher: per phase a power stage and an inductor,
+        # as two comma-separated lists in phase order.
+        self.phase_in = QLineEdit()
+        self.phase_in.setPlaceholderText("optional - e.g. U10, U11, U12")
+        self.phase_in.setToolTip(
+            "Multi-phase only: each phase's power stage (DrMOS, or the "
+            "controller itself for integrated FETs), in phase order. Its pins "
+            "on the input net draw that phase's input current, its pins on "
+            "GND carry the returns. Leave empty for a single-phase regulator.")
+        self.phase_in.editingFinished.connect(self._on_phases)
+        self.phase_in_label = QLabel("Phase stages")
+        form.addRow(self.phase_in_label, self.phase_in)
+        self.phase_out = QLineEdit()
+        self.phase_out.setPlaceholderText("optional - e.g. L10, L11, L12")
+        self.phase_out.setToolTip(
+            "Multi-phase only: each phase's inductor, in the same order. Its "
+            "pins on the output net deliver that phase's share. The phases "
+            "share the output current equally, as the controller's current "
+            "balancing does, under the one output voltage.")
+        self.phase_out.editingFinished.connect(self._on_phases)
+        self.phase_out_label = QLabel("Phase inductors")
+        form.addRow(self.phase_out_label, self.phase_out)
         self.min_v = QLineEdit()
         self.min_v.setPlaceholderText("optional - flags the sink if its pins sag below")
         self.min_v.editingFinished.connect(self._on_min_v)
@@ -402,6 +424,8 @@ class _Editor(QWidget):
         self.eff.setText(f"{d.efficiency * 100:g}" if d.efficiency else "")
         with QSignalBlocker(self.topo):
             self.topo.setCurrentText(d.smps_topology or "-")
+        self.phase_in.setText(", ".join(d.phase_in_des or []))
+        self.phase_out.setText(", ".join(d.phase_out_des or []))
         self.min_v.setText(format_value(d.min_voltage, "voltage")
                            if d.min_voltage is not None else "")
         self.max_v.setText(format_value(d.max_voltage, "voltage")
@@ -568,7 +592,9 @@ class _Editor(QWidget):
         smps = reg and (d.regulator_type or "") == "SMPS"
         for w in (self.in_net, self.in_net_label, self.in_pins, self.in_pins_label):
             w.setVisible(reg)
-        for w in (self.eff, self.eff_label, self.topo, self.topo_label):
+        for w in (self.eff, self.eff_label, self.topo, self.topo_label,
+                  self.phase_in, self.phase_in_label, self.phase_out,
+                  self.phase_out_label):
             w.setVisible(smps)
         for w in (*self._limit_edits.values(), *self._limit_labels):
             w.setVisible(reg)
@@ -701,6 +727,16 @@ class _Editor(QWidget):
             d.smps_topology = None if t == "-" else t
             self._edited()
 
+    def _on_phases(self) -> None:
+        if (d := self._d()) is None:
+            return
+        stages = _designator_list(self.phase_in.text())
+        inductors = _designator_list(self.phase_out.text())
+        if (stages, inductors) == (d.phase_in_des, d.phase_out_des):
+            return
+        d.phase_in_des, d.phase_out_des = stages, inductors
+        self._edited()
+
     def _on_min_v(self) -> None:
         if (d := self._d()) is not None:
             d.min_voltage = parse_value(self.min_v.text())
@@ -720,6 +756,12 @@ class _Editor(QWidget):
         if (d := self._d()) is not None:
             setattr(d, attr, parse_value(self._limit_edits[attr].text()))
             self._edited()
+
+def _designator_list(text: str) -> list[str] | None:
+    """``"U10, U11 U12"`` -> ``["U10", "U11", "U12"]``; ``None`` when empty."""
+    out = [x for x in text.replace(",", " ").split() if x]
+    return out or None
+
 
 # --- the table of entries --------------------------------------------------------
 

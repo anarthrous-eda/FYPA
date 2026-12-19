@@ -141,7 +141,11 @@ def _fv(v: float) -> str:
 
 def reading_for(load, rail, *, warn_pct: float = 1.0) -> GaugeReading | None:
     """A :class:`GaugeReading` from a report ``LoadResult`` and its
-    ``RailReport``; ``None`` when the load's pins were not solved."""
+    ``RailReport``; ``None`` when the load's pins were not solved.
+
+    On a negative rail the report's voltages are sizes (its ``polarity``):
+    the gauge is drawn in sizes, against limits written as sizes, and the
+    tooltip shows the real voltages."""
     if load.v_load is None:
         return None
     low = load.v_low if load.v_low is not None else load.v_load
@@ -162,11 +166,20 @@ def reading_for(load, rail, *, warn_pct: float = 1.0) -> GaugeReading | None:
     src_low = rail.source_min_v if rail.source_min_v is not None else setpoint
     src_high = rail.source_max_v if rail.source_max_v is not None else setpoint
 
-    lines = [f"{load.label}: {_fmt_range(low, high)} at its pins"
+    pol = getattr(rail, "polarity", 1)
+
+    def _real_range(lo: float, hi: float) -> str:
+        return _fmt_range(lo, hi) if pol > 0 else _fmt_range(-hi, -lo)
+
+    lines = [f"{load.label}: {_real_range(low, high)} at its pins"
              + (" over the supply's range" if high - low >= 5e-4 else "")]
     lines.append("(supply pins minus return pins, so ground rise counts)")
+    if pol < 0:
+        lines.append("A negative rail: the gauge and the limits are sizes "
+                     "(distance from 0 V)")
     if high - low >= 5e-4:
-        lines.append(f"{fmt_volts(load.v_load)} V with the supply at nominal")
+        lines.append(f"{fmt_volts(pol * load.v_load)} V with the supply at "
+                     "nominal")
     allowed = f"Allowed: min {load.min_v:.4g} V" if load.min_v is not None \
         else "Allowed:"
     if load.min_basis:
@@ -179,17 +192,20 @@ def reading_for(load, rail, *, warn_pct: float = 1.0) -> GaugeReading | None:
         lines.append(f"Worst margin: {_fmt_mv(margin, signed=True)} to the "
                      f"{limit}imum ({word})")
     if setpoint is not None:
-        supply = f"Supply {setpoint:.4g} V"
+        supply = f"Supply {pol * setpoint:.4g} V"
         if (src_low is not None and src_high is not None
                 and src_high - src_low >= 5e-4):
-            supply += f" (range {src_low:.4g}–{src_high:.4g} V)"
+            a, b = ((src_low, src_high) if pol > 0
+                    else (-src_high, -src_low))
+            supply += f" (range {a:.4g}–{b:.4g} V)"
         if load.drop_v is not None:
             supply += f"; drop {_fmt_mv(load.drop_v)}"
             if load.return_drop_v:
                 supply += f", {_fmt_mv(load.return_drop_v)} of it in the return"
         lines.append(supply)
     if load.worst_pin:
-        lines.append(f"Lowest pin {load.worst_pin}"
+        lines.append(("Lowest pin " if pol > 0 else "Pin nearest 0 V ")
+                     + f"{load.worst_pin}"
                      + (f" on {load.worst_layer}" if load.worst_layer else ""))
     return GaugeReading(
         low=low, high=high, nominal=load.v_load, margin=margin, status=status,

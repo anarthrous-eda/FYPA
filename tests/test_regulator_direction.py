@@ -47,7 +47,8 @@ def _strip(y0: float, name: str) -> P.Layer:
                    name=name, conductance=_CU)
 
 
-def _build_and_solve():
+def _build_and_solve(v_reg: float = _V_REG, gain: float = _GAIN,
+                     i_load: float = _I_OUT):
     vin = _strip(0.0, "VIN")
     gnd = _strip(10.0, "GND")
     out = _strip(20.0, "OUT")
@@ -72,7 +73,7 @@ def _build_and_solve():
             P.Connection(layer=gnd, point=Point(15.0, 12.5), node_id=vn),
         ],
         elements=[P.VoltageRegulator(v_p=vp, v_n=vn, s_f=sf, s_t=st,
-                                     voltage=_V_REG, gain=_GAIN)],
+                                     voltage=v_reg, gain=gain)],
     )
 
     # Quiescent draw across the regulator's input pins (separate network,
@@ -93,7 +94,7 @@ def _build_and_solve():
             P.Connection(layer=out, point=Point(29.5, 22.5), node_id=lf),
             P.Connection(layer=gnd, point=Point(20.0, 12.5), node_id=lt),
         ],
-        elements=[P.CurrentSource(f=lf, t=lt, current=_I_OUT)],
+        elements=[P.CurrentSource(f=lf, t=lt, current=i_load)],
     )
 
     prob = P.Problem(
@@ -186,3 +187,42 @@ def test_output_rail_regulated(reg_solution):
     v_out = (_sample(out_xys, out_v, 0.5, 22.5)
              - _sample(gnd_xys, gnd_v, 15.0, 12.5))
     assert v_out == pytest.approx(_V_REG, abs=1e-9)
+
+
+# --- a negative output (an inverting converter, +5 V in, -3.3 V out) ------------
+#
+# The editor keeps OUT on the rail and the return on GND, so the element holds
+# V(OUT) - V(GND) = -3.3 V; the load on that rail is stamped with a negative
+# current (GND -> load -> rail) and the gain is negative, so gain x i_out is
+# still a positive draw from VIN. Get either sign wrong and the regulator
+# injects into its input rail, or the output rail sags away from zero.
+_NEG_GAIN = -_GAIN
+
+
+@pytest.fixture(scope="module")
+def neg_solution():
+    return _build_and_solve(v_reg=-_V_REG, gain=_NEG_GAIN, i_load=-_I_OUT)
+
+
+def test_negative_output_rail_is_regulated_and_sags_toward_zero(neg_solution):
+    out_xys, out_v = _layer_arrays(neg_solution, 2)
+    gnd_xys, gnd_v = _layer_arrays(neg_solution, 1)
+    v_reg = (_sample(out_xys, out_v, 0.5, 22.5)
+             - _sample(gnd_xys, gnd_v, 15.0, 12.5))
+    assert v_reg == pytest.approx(-_V_REG, abs=1e-9)
+    # At the load the rail is less negative than at the regulator: the
+    # current runs from the load back to the regulator along OUT.
+    v_load = (_sample(out_xys, out_v, 29.5, 22.5)
+              - _sample(gnd_xys, gnd_v, 20.0, 12.5))
+    assert -_V_REG < v_load < 0.0
+
+
+def test_negative_output_regulator_draws_from_its_input(neg_solution):
+    """Same draw as the positive case: |gain| x I_out + I_q out of VIN."""
+    xys, vals = _layer_arrays(neg_solution, 0)  # VIN
+    drop = _sample(xys, vals, 0.5, 2.5) - _sample(xys, vals, 29.5, 2.5)
+    assert drop > 0, "a negative-output regulator INJECTS into its input rail"
+    x = xys[:, 0]
+    band = (x >= 0.3 * _LEN) & (x <= 0.7 * _LEN)
+    slope, _ = np.polyfit(x[band], vals[band], 1)
+    assert abs(slope) * _CU * _W == pytest.approx(_I_IN, rel=0.03)

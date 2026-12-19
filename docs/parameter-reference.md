@@ -16,7 +16,7 @@ define the power-delivery topology:
 | `SINK`       | `PDN_I`, `PDN_P_NET`, `PDN_N_NET` - *or* `PDN_I`, `PDN_NET`                                              | Current sink  (e.g. an IC load)                   |
 | `SERIES`     | `PDN_R`, `PDN_P_NET`\*, `PDN_N_NET`\*                                                                   | Series resistance / fuse / ferrite / inductor DCR (rail bridge)       |
 | `PATH`       | `PDN_R`; optional pin filters; optional `PDN_SMPS_HOST`                                               | External-FET SMPS path (HS/LS/shunt/L) - bound to a REGULATOR stage   |
-| `REGULATOR`  | `PDN_V`, `PDN_REGULATOR_TYPE`, `PDN_REGULATOR_EFFICIENCY`, optional `PDN_QUIESCENT` - *or* `PDN_GAIN`, plus `PDN_OUT_*` / `PDN_IN_*` nets; for external FETs also `PDN_SMPS_TOPOLOGY` and `PDN_SW1_NET` / `PDN_SW2_NET` | On-board regulator (LDO / buck / boost / inverter) - models BOTH input and output rails  |
+| `REGULATOR`  | `PDN_V`, `PDN_REGULATOR_TYPE`, `PDN_REGULATOR_EFFICIENCY`, optional `PDN_QUIESCENT` - *or* `PDN_GAIN`, plus `PDN_OUT_*` / `PDN_IN_*` nets; for external FETs also `PDN_SMPS_TOPOLOGY` and `PDN_SW1_NET` / `PDN_SW2_NET`, or `PDN_PHASE_NETS` for a multi-phase stage | On-board regulator (LDO / buck / boost / inverter) - models BOTH input and output rails  |
 | `DRIVER`     | `PDN_I` (the load current), `PDN_OUT_*` / `PDN_IN_*` nets or pins, `PDN_LOAD_DES`; optional `PDN_V`, `PDN_QUIESCENT`, `PDN_LOAD_P_PINS`, `PDN_LOAD_N_NET` / `PDN_LOAD_N_PINS` | DAC / driver output: the load's current crosses the output copper to the `LOAD_DES` part **and** is drawn from the supply pin. See [DAC and driver outputs](user-guide/04-regulators.md#dac-and-driver-outputs-driver). |
 
 Optional two-terminal helpers (SOURCE / SINK):
@@ -65,6 +65,12 @@ U5 (3V3 load):
 
 Indexed multi-channel sinks support `PDN<n>_MIN_V` per channel, the same way
 `PDN<n>_I` works.
+
+Every voltage limit (`PDN_MIN_V`, `PDN_MAX_V`, `PDN_DROPOUT`,
+`PDN_VIN_MIN`, `PDN_VIN_MAX`) is a **size** - a distance from 0 V - so it
+is never negative. On a negative rail a -15 V load that needs at least
+14.5 V says `PDN_MIN_V = 14.5`; the checks then run on the rail's sizes and
+the report shows its real, negative voltages. A negative limit is an error.
 
 ### Supply tolerance and worst-case checks
 
@@ -388,8 +394,17 @@ External FETs: put `PDN_SMPS_TOPOLOGY` (`BUCK` / `BOOST` / `BUCKBOOST` -
 not `INVERTER`, which is internal-FET only) and switch-node nets on the
 controller; mark FETs / shunt / L as `PDN_ROLE=PATH` with `PDN_R`. Host
 binding is automatic among controllers that declare a switch stage;
-`PDN_SMPS_HOST` is only a disambiguation fallback. See
+`PDN_SMPS_HOST` is only a disambiguation fallback. A multi-phase `BUCK` or
+`BOOST` lists every phase's switch node in `PDN_PHASE_NETS` instead of
+`PDN_SW1_NET`. See
 [External-FET SMPS](user-guide/04-regulators.md#47-external-fet-smps-path--topology).
+
+A negative output (an inverting converter's -15 V) is `PDN_V = -15` with
+`PDN_OUT_P_NET` on the -15 V net and `PDN_OUT_N_NET` on GND; leave
+`PDN_SMPS_TOPOLOGY` unset. Its loads keep a positive `PDN_I` with `P` on
+the -15 V net: the solve turns their current round (it flows out of GND,
+through the load, into the rail). See
+[Negative outputs](user-guide/04-regulators.md#negative-outputs).
 
 | Regulator type            | Gain                                              |
 |---------------------------|---------------------------------------------------|

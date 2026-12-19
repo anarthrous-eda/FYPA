@@ -156,6 +156,29 @@ def test_an_edit_goes_straight_into_the_project_and_can_be_undone(qapp):
     assert v._project.editor_directives[0].voltage == 1.2
 
 
+def test_the_phase_fields_show_for_a_switcher_and_reach_the_project(qapp):
+    reg = _ldo_u2()
+    v = _Viewer([reg])
+    page = v.open()
+    ed = page.supplies.editor
+    assert ed.phase_in.isHidden()           # an LDO has no phases
+    M.set_supply_type(ed.entry.directive, "Switcher")
+    ed._edited(reload=True)
+    assert not ed.phase_in.isHidden() and not ed.phase_out.isHidden()
+    ed.phase_in.setText("U10, U11")
+    ed._on_phases()
+    ed.phase_out.setText("L10 L11")
+    ed._on_phases()
+    saved = v._project.editor_directives[0]
+    assert saved.phase_in_des == ["U10", "U11"]
+    assert saved.phase_out_des == ["L10", "L11"]
+    # Cleared again: a single-phase regulator.
+    ed.phase_in.setText("")
+    ed.phase_out.setText("")
+    ed._on_phases()
+    assert v._project.editor_directives[0].phase_in_des is None
+
+
 def test_ctrl_z_on_the_tab_undoes_the_tab(qapp):
     reg = _ldo_u2()
     v = _Viewer([reg])

@@ -119,6 +119,45 @@ def test_fresh_regulator_lists_the_pads_of_each_net_all_ticked(viewer):
     assert "VOUT (2)" in v._ef_pins.all.text()
 
 
+def test_a_negative_regulator_output_applies(viewer):
+    """An inverting converter's -15 V: the value field takes the minus sign
+    and Apply keeps it, with OUT on the rail and GND as the return."""
+    v = _open(viewer)
+    _make_regulator(v)
+    v._ef_value.setText("-15")
+    assert v._ef_value.hasAcceptableInput()
+    v._on_editor_apply()
+    (d,) = v._project.editor_directives
+    assert d.voltage == -15.0
+    assert (d.p_net, d.n_net, d.in_n_net) == ("VOUT", "GND", "GND")
+
+
+def test_a_negative_load_current_is_refused(viewer):
+    v = _open(viewer)
+    v._ef_role.setCurrentText("SINK")
+    v._ef_value.setText("-0.1")
+    v._on_editor_apply()
+    assert v._project.editor_directives == []
+    assert "positive" in v._ef_status.text()
+
+
+def test_multi_phase_fields_apply_and_reload(viewer):
+    v = _open(viewer)
+    _make_regulator(v)
+    v._ef_reg_type.setCurrentText("SMPS")
+    v._ef_phase_in.setText("J1, J2")
+    v._ef_phase_out.setText("U1")
+    v._on_editor_apply()
+    assert v._project.editor_directives == []
+    assert "one inductor per phase stage" in v._ef_status.text()
+    v._ef_phase_out.setText("U1, U1")
+    v._on_editor_apply()
+    (d,) = v._project.editor_directives
+    assert (d.phase_in_des, d.phase_out_des) == (["J1", "J2"], ["U1", "U1"])
+    v = _open(viewer)
+    assert v._ef_phase_in.text() == "J1, J2"
+
+
 def test_apply_with_all_ticked_stores_none(viewer):
     v = _open(viewer)
     _make_regulator(v)

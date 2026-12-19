@@ -144,6 +144,14 @@ class EditorDirective:
     regulator_type: str | None = None     # "LDO" | "SMPS"
     efficiency: float | None = None       # SMPS only, 0 < η ≤ 1
     smps_topology: str | None = None      # BUCK | BOOST | BUCKBOOST | INVERTER
+    # A multi-phase SMPS (2+ phases), as parallel designator lists: phase k's
+    # power stage (its pads on the IN net draw that phase's input current,
+    # its pads on the GND net carry the returns) and its inductor (its pads
+    # on the OUT net deliver that phase's output current). The phases share
+    # the output current equally under the one output voltage; the row's
+    # own part is the controller. ``None`` for a single-phase regulator.
+    phase_in_des: list[str] | None = None
+    phase_out_des: list[str] | None = None
     # Where the directive came from when a tool proposed it (e.g.
     # ``"autosetup"``), so the UI can say so. ``None`` = placed by hand.
     origin: str | None = None
@@ -152,6 +160,16 @@ class EditorDirective:
     # ``SNK2`` ...; see :func:`ensure_marker_names`) or typed by the user.
     # Display only: the solve still keys the marker as ``EDIT_<id>``.
     name: str | None = None
+
+    @property
+    def phases(self) -> list[tuple[str, str]]:
+        """``[(power stage, inductor), ...]`` per phase of a multi-phase
+        REGULATOR; empty when it has fewer than two, or the lists differ in
+        length (the Sources & Sinks checks say so)."""
+        a, b = self.phase_in_des or [], self.phase_out_des or []
+        if len(a) < 2 or len(a) != len(b):
+            return []
+        return list(zip(a, b))
 
     @property
     def display_name(self) -> str:
@@ -174,6 +192,9 @@ class EditorDirective:
                           if self.in_p_pins is not None else None)
         d["in_n_pins"] = (list(self.in_n_pins)
                           if self.in_n_pins is not None else None)
+        for name in ("phase_in_des", "phase_out_des"):
+            lst = getattr(self, name)
+            d[name] = list(lst) if lst is not None else None
         return d
 
     @staticmethod
@@ -232,6 +253,8 @@ class EditorDirective:
                         else float(d["efficiency"])),
             smps_topology=(str(d["smps_topology"]).upper()
                            if d.get("smps_topology") else None),
+            phase_in_des=cls._coerce_pins(d.get("phase_in_des")),
+            phase_out_des=cls._coerce_pins(d.get("phase_out_des")),
             origin=d.get("origin"),
             name=clean_marker_name(d.get("name")),
         )

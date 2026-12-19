@@ -110,6 +110,7 @@ def set_supply_type(d: EditorDirective, kind: str) -> None:
         d.in_p_pins = d.in_n_pins = None
         d.regulator_type = d.efficiency = d.smps_topology = None
         d.dropout = d.vin_min = d.vin_max = None
+        d.phase_in_des = d.phase_out_des = None
     else:
         d.role = "REGULATOR"
         d.single_net = False
@@ -117,6 +118,7 @@ def set_supply_type(d: EditorDirective, kind: str) -> None:
         if kind == "LDO":
             d.efficiency = None
             d.smps_topology = None
+            d.phase_in_des = d.phase_out_des = None
 
 
 # What separates the two ends of an output range typed as "3.1 to 3.5 V".
@@ -846,7 +848,13 @@ def validate(entries: list[Entry], view: DesignView,
         if part is None:
             err(f"{d.designator} isn't on the board")
             continue
-        if not part.pins_on(d.p_net):
+        # A multi-phase regulator's power flows through its phases' stages
+        # and inductors; the row's own part is the controller.
+        multi = bool(d.role == "REGULATOR"
+                     and (d.phase_in_des or d.phase_out_des))
+        if multi:
+            _check_phases(err, view, d, bridges)
+        elif not part.pins_on(d.p_net):
             via = reach_through_series(view, part, d.p_net, bridges)
             if via is None:
                 err(f"has no pin on {d.p_net}")
@@ -870,8 +878,21 @@ def validate(entries: list[Entry], view: DesignView,
                     resolve_voltage_range(d.voltage, d.v_tol, d.v_min, d.v_max)
                 except ValueError as e:
                     err(f"output range: {e}")
+            # A negative output is a negative rail; a sign that disagrees
+            # with the rail's name is almost always a slip, and it turns the
+            # current round on every load on that rail.
+            named = rail_voltage(d.p_net)
+            if d.voltage and named and (named < 0) != (d.voltage < 0):
+                issues.append(Issue(
+                    "warning", d.id,
+                    f"{name}: {d.p_net} reads as a {named:g} V rail, but the "
+                    f"output is set to {d.voltage:g} V - check the sign"))
         elif d.current is None or d.current <= 0:
             err("enter the current")
+        elif any(v is not None and v < 0
+                 for v in (d.min_voltage, d.max_voltage)):
+            err("voltage limits are sizes (distance from 0 V) - on a "
+                "negative rail leave out the minus sign")
         elif (d.min_voltage is not None and d.max_voltage is not None
               and d.max_voltage < d.min_voltage):
             err("max voltage is below min voltage")
@@ -881,7 +902,7 @@ def validate(entries: list[Entry], view: DesignView,
                 err("pick the ground / return net")
             elif gnd == d.p_net:
                 err("ground and supply are the same net")
-            elif not part.pins_on(gnd):
+            elif not part.pins_on(gnd) and not multi:
                 issues.append(Issue("warning", d.id,
                                     f"{name}: has no pin on {gnd} - the return "
                                     "couples at the part's centre"))
@@ -890,7 +911,7 @@ def validate(entries: list[Entry], view: DesignView,
                 err("pick the input net")
             elif d.in_p_net == d.p_net:
                 err("input and output are the same net")
-            else:
+            elif not multi:
                 if part.pins_on(d.in_p_net):
                     _check_pins(err, part, d.in_p_net, d.in_p_pins, "input pins")
                 elif reach_through_series(view, part, d.in_p_net, bridges) is None:
@@ -898,9 +919,20 @@ def validate(entries: list[Entry], view: DesignView,
             if (d.regulator_type or "") == "SMPS" and d.efficiency is not None \
                     and not (0 < d.efficiency <= 1):
                 err("efficiency must be between 0 and 100 %")
+            if (d.voltage is not None and d.voltage < 0
+                    and (d.smps_topology or "") == "INVERTER"):
+                # INVERTER is the motor / bridge-driver model: its input
+                # current ignores the input voltage, so a +5 V to -15 V
+                # converter would draw a third of what it should.
+                issues.append(Issue(
+                    "warning", d.id,
+                    f"{name}: INVERTER is for motor and bridge drivers, and "
+                    "its input current ignores the input voltage - clear "
+                    "the topology for an inverting converter"))
             if any(v is not None and v < 0
                    for v in (d.dropout, d.vin_min, d.vin_max)):
-                err("dropout and input limits can't be negative")
+                err("dropout and input limits are sizes (distance from "
+                    "0 V) - on a negative rail leave out the minus sign")
             elif (d.vin_min is not None and d.vin_max is not None
                   and d.vin_max < d.vin_min):
                 err("input max is below input min")
@@ -950,6 +982,38 @@ def validate(entries: list[Entry], view: DesignView,
                 f"{who}: has an ideal return, but {d.p_net} is supplied "
                 f"through copper, so its current has no way back - {hint}"))
     return issues
+
+
+def _check_phases(err, view: DesignView, d: EditorDirective,
+                  bridges: Sequence[tuple[str, str]] = ()) -> None:
+    """A multi-phase REGULATOR's phases: two or more, each a power stage on
+    the IN and GND nets and an inductor on the OUT net."""
+    stages, inductors = d.phase_in_des or [], d.phase_out_des or []
+    if (d.regulator_type or "") != "SMPS":
+        err("a multi-phase regulator is a switcher - set the type to Switcher")
+        return
+    if len(stages) != len(inductors):
+        err(f"give one inductor per power stage ({len(stages)} stages, "
+            f"{len(inductors)} inductors)")
+        return
+    if len(stages) < 2:
+        err("a multi-phase regulator needs two or more phases")
+        return
+    gnd = d.n_net
+    for k, (stage, inductor) in enumerate(zip(stages, inductors), start=1):
+        sp, lp = view.part(stage), view.part(inductor)
+        if sp is None:
+            err(f"phase {k}: power stage {stage} isn't on the board")
+        else:
+            if d.in_p_net and not sp.pins_on(d.in_p_net) and \
+                    reach_through_series(view, sp, d.in_p_net, bridges) is None:
+                err(f"phase {k}: {stage} has no pin on the input {d.in_p_net}")
+            if gnd and not sp.pins_on(gnd):
+                err(f"phase {k}: {stage} has no pin on {gnd}")
+        if lp is None:
+            err(f"phase {k}: inductor {inductor} isn't on the board")
+        elif d.p_net and not lp.pins_on(d.p_net):
+            err(f"phase {k}: {inductor} has no pin on the output {d.p_net}")
 
 
 def _validate_free(err, d: EditorDirective) -> None:

@@ -293,9 +293,10 @@ def _rail_table(r: Report) -> str:
             if rail.worst_drop_pct is not None:
                 drop_txt += f" · {rail.worst_drop_pct:.2g} %"
             drop_cls = "bad" if "drop-budget" in codes else ""
-            cells = [link, f'<td class="num">{fmt_v(rail.nominal_v)}</td>',
+            cells = [link,
+                     f'<td class="num">{fmt_v(rail.signed(rail.nominal_v))}</td>',
                      f'<td class="num">{fmt_a(rail.load_a)}</td>',
-                     f'<td class="num">{fmt_v(rail.lowest_v)}</td>',
+                     f'<td class="num">{fmt_v(rail.signed(rail.lowest_v))}</td>',
                      f'<td class="num {drop_cls}">{drop_txt}</td>',
                      f'<td class="num {margin_cls}">{margin_txt}</td>']
         via_cls = "bad" if rail.vias_over else ""
@@ -406,8 +407,9 @@ def _condensed(rail: RailReport) -> str:
     if rail.kind == "supply":
         lowest = lowest_load(rail)
         if lowest is not None:
-            txt = (f"Lowest load {esc(lowest.label)} at "
-                   f"{fmt_v(lowest.v_load)}")
+            txt = (f"{rail.worst_word.capitalize()} load "
+                   f"{esc(lowest.label)} at "
+                   f"{fmt_v(rail.signed(lowest.v_load))}")
             if lowest.limiting_margin_v is not None:
                 txt += (f" ({fmt_mv(lowest.limiting_margin_v, signed=True)}"
                         " margin)")
@@ -442,7 +444,8 @@ LIMIT_FAIL_CODES: frozenset[str] = frozenset({
 
 
 def lowest_load(rail: RailReport) -> LoadResult | None:
-    """The load with the lowest solved voltage, if any was solved."""
+    """The load with the lowest solved voltage, if any was solved (on a
+    negative rail the one nearest 0 V: its ``v_load`` are sizes)."""
     best: LoadResult | None = None
     for ld in rail.loads:
         if ld.v_load is not None and (best is None or best.v_load is None
@@ -460,16 +463,21 @@ def kpi_tiles(rail: RailReport) -> list[tuple[str, str, str, str]]:
     if rail.kind == "supply":
         lowest = lowest_load(rail)
         if lowest is not None:
-            sub = lowest.label + (f" · min {fmt_v(lowest.min_v)}"
-                                  if lowest.min_v is not None else "")
+            sub = lowest.label + (
+                f" · min {fmt_v(rail.signed(lowest.min_v))}"
+                if lowest.min_v is not None else "")
             if lowest.v_low is not None:
-                sub += f" · {fmt_v(lowest.v_low)} at supply minimum"
+                sub += (f" · {fmt_v(rail.signed(lowest.v_low))} at supply "
+                        + ("minimum" if rail.polarity > 0
+                           else "end nearest 0 V"))
             tiles.append((FAIL if codes & LIMIT_FAIL_CODES else
                           WARN if "low-margin" in codes else "",
-                          "Lowest load", fmt_v(lowest.v_load), sub))
+                          f"{rail.worst_word.capitalize()} load",
+                          fmt_v(rail.signed(lowest.v_load)), sub))
         tiles.append((FAIL if "drop-budget" in codes else "", "Worst drop",
                       fmt_mv(rail.worst_drop_v),
-                      f"{rail.worst_drop_pct:.2g} % of {fmt_v(rail.nominal_v)}"
+                      f"{rail.worst_drop_pct:.2g} % of "
+                      f"{fmt_v(rail.signed(rail.nominal_v))}"
                       if rail.worst_drop_pct is not None else ""))
         n_loads = len(rail.loads)
         tiles.append(("", "Load", fmt_a(rail.load_a),
@@ -536,26 +544,51 @@ def dc_has_worst_case(rail: RailReport) -> bool:
                for ld in rail.loads)
 
 
-def dc_worst_text(ld: LoadResult) -> str:
-    """A load's worst-case voltage(s): ``"3.105 – 3.480 V"``, or one end."""
-    if ld.v_low is not None and ld.v_high is not None:
-        return f"{ld.v_low:.3f} – {ld.v_high:.3f} V"
-    if ld.v_low is not None:
-        return fmt_v(ld.v_low)
-    if ld.v_high is not None:
-        return "≤ " + fmt_v(ld.v_high)
+def _size_range_text(rail: RailReport | None, lo: float | None,
+                     hi: float | None, *, lo_word: str, hi_word: str) -> str:
+    """A size range (``lo`` the end nearer 0 V) as real voltages: both ends,
+    low first, or one end with the sign that bounds it - ``"≥ 3.000 V"``;
+    on a negative rail ``"≤ -14.500 V"``."""
+    if rail is None or rail.polarity > 0:
+        if lo is not None and hi is not None:
+            return f"{lo:.3f} – {hi:.3f} V"
+        if lo is not None:
+            return lo_word + fmt_v(lo)
+        if hi is not None:
+            return hi_word + fmt_v(hi)
+        return "-"
+    flip = {"≥ ": "≤ ", "≤ ": "≥ ", "": ""}
+    a, b = rail.signed_range(lo, hi)
+    if a is not None and b is not None:
+        return f"{a:.3f} – {b:.3f} V"
+    if lo is not None:
+        return flip[lo_word] + fmt_v(rail.signed(lo))
+    if hi is not None:
+        return flip[hi_word] + fmt_v(rail.signed(hi))
     return "-"
 
 
-def dc_limit_text(ld: LoadResult) -> str:
-    """A load's limits: ``"≥ 3.000 V"``, ``"3.000 – 3.600 V"`` or ``"-"``."""
-    if ld.min_v is not None and ld.max_v is not None:
-        return f"{ld.min_v:.3f} – {ld.max_v:.3f} V"
-    if ld.min_v is not None:
-        return "≥ " + fmt_v(ld.min_v)
-    if ld.max_v is not None:
-        return "≤ " + fmt_v(ld.max_v)
-    return "-"
+def dc_worst_text(ld: LoadResult, rail: RailReport | None = None) -> str:
+    """A load's worst-case voltage(s): ``"3.105 – 3.480 V"``, or one end.
+    Pass the load's ``rail`` so a negative rail shows real voltages."""
+    return _size_range_text(rail, ld.v_low, ld.v_high, lo_word="",
+                            hi_word="≤ ")
+
+
+def dc_limit_text(ld: LoadResult, rail: RailReport | None = None) -> str:
+    """A load's limits: ``"≥ 3.000 V"``, ``"3.000 – 3.600 V"`` or ``"-"``.
+    On a negative rail (pass ``rail``) the limits, which are sizes, show as
+    the real voltages they bound: min 14.5 is ``"≤ -14.500 V"``."""
+    return _size_range_text(rail, ld.min_v, ld.max_v, lo_word="≥ ",
+                            hi_word="≤ ")
+
+
+def dc_v_at_load_note(rail: RailReport) -> str:
+    """What "V at load" is on this rail. Shared with the PDF renderer."""
+    if rail.polarity < 0:
+        return ("V at load is the supply pin nearest 0 V minus the return "
+                "pin furthest the other way.")
+    return "V at load is the lowest supply pin minus the highest return pin."
 
 
 def dc_worst_note(rail: RailReport) -> str:
@@ -564,10 +597,16 @@ def dc_worst_note(rail: RailReport) -> str:
     if not dc_has_worst_case(rail):
         return ""
     if rail.source_min_v is not None and rail.source_max_v is not None:
-        rng = (f"the supply's {fmt_v(rail.source_min_v)} to "
-               f"{fmt_v(rail.source_max_v)} range")
+        lo, hi = rail.signed_range(rail.source_min_v, rail.source_max_v)
+        rng = f"the supply's {fmt_v(lo)} to {fmt_v(hi)} range"
     else:
         rng = "the setpoint (no supply range was given)"
+    if rail.polarity < 0:
+        return (f"Worst case is the nearest to and furthest from 0 V the "
+                f"load can see over {rng}; the furthest is with the rail "
+                "lightly loaded. Limits are sizes (distance from 0 V). "
+                "Margin is the smallest margin to a limit, worst case "
+                "included.")
     return (f"Worst case is the lowest and highest the load can see over "
             f"{rng}; the highest is with the rail lightly loaded. Margin is "
             "the smallest margin to a limit, worst case included.")
@@ -592,12 +631,12 @@ def _sec_dc(rail: RailReport, r: Report) -> str:
             f'<tr class="{tr}"><td>{esc(ld.label)}{kind}</td><td>{esc(ld.net)}</td>'
             f'<td class="num">{ld.pin_count}</td>'
             f'<td class="num">{fmt_a(ld.current_a)}</td>'
-            f'<td class="num">{fmt_v(ld.v_load)}</td>'
-            + (f'<td class="num">{esc(dc_worst_text(ld))}</td>' if worst
-               else "")
+            f'<td class="num">{fmt_v(rail.signed(ld.v_load))}</td>'
+            + (f'<td class="num">{esc(dc_worst_text(ld, rail))}</td>'
+               if worst else "")
             + f'<td class="num">{fmt_mv(ld.drop_v)}</td>'
             f'<td class="num">{fmt_mv(ld.return_drop_v)}</td>'
-            f'<td class="num">{esc(dc_limit_text(ld))}</td>'
+            f'<td class="num">{esc(dc_limit_text(ld, rail))}</td>'
             f'<td class="num {m_cls}">'
             f'{"no limit" if margin is None else fmt_mv(margin, True)}'
             f'</td><td>{chip(ld.status)}</td></tr>')
@@ -609,9 +648,9 @@ def _sec_dc(rail: RailReport, r: Report) -> str:
             '<th class="num">in return</th><th class="num">Limits</th>'
             '<th class="num">Margin</th><th>Status</th></tr></thead><tbody>'
             + "".join(rows) + "</tbody></table></div>"
-            f'<p class="note">V at load is the lowest supply pin minus the '
-            f'highest return pin. Drop is measured from the '
-            f'{fmt_v(rail.nominal_v)} setpoint. {esc(dc_worst_note(rail))}'
+            f'<p class="note">{esc(dc_v_at_load_note(rail))} Drop is measured '
+            f'from the {fmt_v(rail.signed(rail.nominal_v))} setpoint. '
+            f'{esc(dc_worst_note(rail))}'
             + (" Every pin is listed in the appendix."
                if r.settings.include_appendix else "") + "</p>")
 

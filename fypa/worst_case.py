@@ -16,6 +16,13 @@ nominal voltage; the checks then move its result to the ends of the range:
 With several supplies on one rail the true shift is a weighted mean of
 theirs, so the largest one is a safe bound.
 
+**Negative rails.** On a rail whose supplies are all below 0 V (an inverting
+converter's -15 V) "low" and "high" mean nearer to and further from 0 V. The
+checks work on such a rail in *size* space - every voltage times
+:attr:`RailRange.polarity` (-1) - so the same rules hold unchanged, and a
+load's limits are sizes too: a -15 V load that needs at least 14.5 V gives
+``PDN_MIN_V = 14.5``.
+
 Not modelled: an SMPS draws more input current when its input is low or its
 output high, which adds roughly the tolerance's share to the upstream drop
 that regulator causes (5 % tolerance -> about 5 % more of that drop).
@@ -37,11 +44,15 @@ NO_DROPOUT_TOPOLOGIES: frozenset[str] = frozenset({
 
 @dataclass(frozen=True)
 class RailRange:
-    """How far a rail's supplies can move it off the solved (nominal) result."""
-    nominal: float       # the rail's setpoint: its highest supply voltage
+    """How far a rail's supplies can move it off the solved (nominal) result.
+
+    In size space (see the module notes): on a negative rail ``nominal`` is
+    the setpoint's size, ``low`` is towards 0 V and ``high`` away from it."""
+    nominal: float       # the rail's setpoint: its largest supply voltage
     low: float           # volts the rail can sit below the solved result
     high: float          # volts above
     toleranced: bool     # a supply on the rail gave a range
+    polarity: int = 1    # -1 on a negative rail: multiply a voltage by it
 
     @property
     def v_min(self) -> float:
@@ -65,7 +76,8 @@ def supply_shift(d: dict) -> tuple[float, float]:
 
 def rail_ranges(directives: list[dict],
                 rail_to_members: dict[str, list[str]]) -> dict[str, RailRange]:
-    """A :class:`RailRange` for every rail a SOURCE / REGULATOR drives."""
+    """A :class:`RailRange` for every rail a SOURCE / REGULATOR drives, in
+    size space: a rail whose supplies are all below 0 V gets polarity -1."""
     net_to_rail = {n: rail for rail, members in rail_to_members.items()
                    for n in members}
     out: dict[str, RailRange] = {}
@@ -79,14 +91,33 @@ def rail_ranges(directives: list[dict],
         if rail is None:
             continue
         low, high = supply_shift(d)
+        polarity = -1 if nominal < 0 else 1
+        if polarity < 0:
+            # Below a negative nominal is further from 0 V: a size above it.
+            nominal, low, high = -nominal, high, low
         toleranced = d.get("v_min") is not None or d.get("v_max") is not None
         prev = out.get(rail)
         if prev is not None:
             nominal = max(nominal, prev.nominal)
             low, high = max(low, prev.low), max(high, prev.high)
             toleranced = toleranced or prev.toleranced
-        out[rail] = RailRange(nominal, low, high, toleranced)
+            # Supplies of both signs on one rail make no sense; positive wins.
+            polarity = max(polarity, prev.polarity)
+        out[rail] = RailRange(nominal, low, high, toleranced, polarity)
     return out
+
+
+def rail_polarity(directives: list[dict], members: set[str]) -> int:
+    """-1 when ``members`` has a SOURCE / REGULATOR output and every one of
+    them is below 0 V, else +1."""
+    signs = set()
+    for d in directives:
+        term = {"SOURCE": "P", "REGULATOR": "OUT_P"}.get(str(d.get("role")))
+        if term and pin_nets(d, term) & members:
+            v = to_float(d.get("value"))
+            if v:
+                signs.add(v < 0)
+    return -1 if signs == {True} else 1
 
 
 def lowest_voltage(v: float, rng: RailRange | None) -> float:
@@ -107,16 +138,19 @@ def regulator_input_minimum(d: dict) -> tuple[float, str] | None:
     ``None`` when it declares neither a dropout nor a minimum input.
 
     The dropout is taken above the output's *maximum*: a regulator sitting
-    at the top of its range needs the most input.
+    at the top of its range needs the most input. A size, like the input
+    limits themselves: a -18 V to -15 V LDO with 1 V dropout needs 16 V.
     """
     cands: list[tuple[float, str]] = []
     v_out = to_float(d.get("value"))
     dropout = to_float(d.get("dropout"))
     topo = str(d.get("smps_topology") or "").upper()
-    if (dropout is not None and v_out is not None and v_out > 0
+    if (dropout is not None and v_out
             and topo not in NO_DROPOUT_TOPOLOGIES):
-        v_hi = to_float(d.get("v_max"))
-        v_hi = v_out if v_hi is None else max(v_hi, v_out)
+        # The output's largest size over its range.
+        v_hi = max(abs(v) for v in (v_out, to_float(d.get("v_min")),
+                                    to_float(d.get("v_max")))
+                   if v is not None)
         cands.append((v_hi + dropout,
                       f"{v_hi:.4g} V output + {dropout * 1e3:.4g} mV dropout"))
     vin_min = to_float(d.get("vin_min"))

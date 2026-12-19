@@ -16,6 +16,7 @@ directive - it meshes the referenced nets and stamps the lumped element.
 from __future__ import annotations
 
 import logging
+import math
 
 log = logging.getLogger(__name__)
 
@@ -690,6 +691,10 @@ def apply_editor_directives(loaded, editor_directives) -> list[str]:
         applied += _append_editor_regulators(
             loaded, pending_regulators, _uf_find, warnings)
 
+    # A load on a negative rail has its current turned round by the loader
+    # (fypa.altium.loader._reverse_sinks_on_negative_rails), schematic loads
+    # and these alike.
+
     # Open-loop rails (only sources or only sinks) are detected centrally in
     # :func:`fypa.altium.loader._flag_open_loop_rails`, which runs over the
     # merged schematic + editor directive list at solve time - so a rail
@@ -741,16 +746,25 @@ def _resolve_regulator_terminals(ed, label, component_center, resolve_terminal,
         return None, f"{label}: a REGULATOR must be bound to a component; skipped."
     if ed.voltage is None:
         return None, f"{label}: REGULATOR has no output voltage; skipped."
-    if ed.voltage <= 0:
+    # A negative output (an inverting converter's -15 V) is fine: OUT stays
+    # on the rail and the return on GND, and the element holds
+    # V(OUT) - V(GND) = -15. Only 0 V is no output at all.
+    if ed.voltage == 0:
         return None, (f"{label}: REGULATOR output ({ed.p_net or '?'}) is set to "
-                      f"{ed.voltage:g} V; a regulator's output must be above "
-                      "0 V; skipped.")
+                      "0 V; a regulator's output can't be 0 V; skipped.")
     center = component_center(ed.designator)
     if center is None:
         return None, (f"{label}: component {ed.designator!r} not found on the "
                       "board (renamed or deleted); skipped.")
     out_n_net = ed.n_net or ed.in_n_net
     in_n_net = ed.in_n_net or ed.n_net
+    if (ed.p_net or "").upper() == (ed.in_p_net or "").upper():
+        return None, (f"{label}: REGULATOR input and output are both on "
+                      f"{ed.p_net!r}; skipped.")
+    if getattr(ed, "phase_in_des", None) or getattr(ed, "phase_out_des", None):
+        return _resolve_phase_terminals(ed, label, component_center,
+                                        resolve_terminal, top_layer,
+                                        out_n_net, in_n_net)
     wanted = (("OUT net", ed.p_net, ed.p_pins), ("OUT return", out_n_net, ed.n_pins),
               ("IN net", ed.in_p_net, ed.in_p_pins), ("IN return", in_n_net, ed.in_n_pins))
     terms = []
@@ -763,19 +777,77 @@ def _resolve_regulator_terminals(ed, label, component_center, resolve_terminal,
             return None, (f"{label}: REGULATOR {what} {net!r} not found on the "
                           "board; skipped.")
         terms.append(term)
-    if (ed.p_net or "").upper() == (ed.in_p_net or "").upper():
-        return None, (f"{label}: REGULATOR input and output are both on "
-                      f"{ed.p_net!r}; skipped.")
-    return tuple(terms), None
+    return (*terms, ()), None
+
+
+def _resolve_phase_terminals(ed, label, component_center, resolve_terminal,
+                             top_layer, out_n_net, in_n_net):
+    """A multi-phase editor REGULATOR's terminals: ``(out_p, out_n, in_p,
+    in_n, phases)``. The first four are phase 1's - its inductor's pads on
+    the OUT net, its power stage's on GND, IN and GND - where the element
+    sits; ``phases`` holds ``(designator, out_p, gnd, in_p)`` for every
+    other phase, which become legs (see :func:`_phase_legs`)."""
+    phases = ed.phases
+    if not phases:
+        return None, (f"{label}: a multi-phase REGULATOR needs two or more "
+                      "phases, each a power stage and an inductor; skipped.")
+    for what, net in (("OUT net", ed.p_net), ("GND net", out_n_net),
+                      ("IN net", ed.in_p_net)):
+        if not net:
+            return None, f"{label}: REGULATOR {what} is not set; skipped."
+    resolved = []
+    for stage, inductor in phases:
+        terms = []
+        for des, net in ((inductor, ed.p_net), (stage, out_n_net),
+                         (stage, ed.in_p_net), (stage, in_n_net)):
+            center = component_center(des)
+            if center is None:
+                return None, (f"{label}: phase part {des!r} not found on the "
+                              "board (renamed or deleted); skipped.")
+            term = resolve_terminal(net, designator=des, fallback_xy=center,
+                                    fallback_layer_id=top_layer)
+            if term is None:
+                return None, (f"{label}: REGULATOR net {net!r} not found on "
+                              "the board; skipped.")
+            terms.append(term)
+        resolved.append((inductor, *terms))
+    first = resolved[0]
+    others = tuple((des, out_p, gnd, in_p)
+                   for des, out_p, gnd, in_p, _in_n in resolved[1:])
+    return (first[1], first[2], first[3], first[4], others), None
+
+
+def _phase_legs(phases, gain: float):
+    """The legs of a multi-phase editor REGULATOR's phases 2..N: each phase's
+    ``1/N`` of the output current leaves its power stage's GND pads for its
+    inductor's OUT pads, and ``gain/N`` of it is drawn from the stage's IN
+    pads into its GND pads. Returns ``(legs, share)``."""
+    from fypa.altium.annotations import SwitchPathLeg
+
+    share = 1.0 / (len(phases) + 1)
+    legs = []
+    for des, out_p, gnd, in_p in phases:
+        legs.append(SwitchPathLeg(designator=des, kind="phase", resistance=0.0,
+                                  p=gnd, n=out_p, coeff=share))
+        legs.append(SwitchPathLeg(designator=des, kind="phase_in",
+                                  resistance=0.0, p=in_p, n=gnd,
+                                  coeff=gain * share))
+    return tuple(legs), share
 
 
 def smps_gain(vout: float, vin: float | None, eff: float,
               topo: str | None) -> float:
     """Input-to-output current ratio of an SMPS: ``Vout / (Vin · η)``, or
-    ``1/η`` for an inverter or when nothing gives the input voltage."""
-    if topo != "INVERTER" and vin and vin > 0:
+    ``±1/η`` for an inverter or when nothing gives the input voltage.
+
+    Signed, so power balances on a negative rail: a +5 V → -15 V converter
+    has a negative gain, its output current is negative (the loads push
+    current into the -15 V copper), and the input draw ``gain · i_out``
+    comes out positive. Without a Vin the input is taken as positive, so
+    the sign follows ``vout``."""
+    if topo != "INVERTER" and vin:
         return vout / (vin * eff)
-    return 1.0 / eff
+    return math.copysign(1.0 / eff, vout)
 
 
 def editor_regulator_gain(ed, vin: float | None) -> float | None:
@@ -783,7 +855,7 @@ def editor_regulator_gain(ed, vin: float | None) -> float | None:
     whose input rail sits at ``vin`` (``None`` when nothing drives it), or
     ``None`` for one it would skip. Lets the viewer estimate rail loads with
     pending regulators without re-running the resolve."""
-    if ed.voltage is None or ed.voltage <= 0:
+    if ed.voltage is None or ed.voltage == 0:
         return None
     efficiency = getattr(ed, "efficiency", None)
     topology = getattr(ed, "smps_topology", None)
@@ -873,12 +945,13 @@ def _append_editor_regulators(loaded, pending, rail_root, warnings) -> int:
                 adaptive = True
                 vin = supply.get(_rail(terms[2]) or "")
                 gain = smps_gain(vout, vin, eff, topo)
-                if not (vin and vin > 0):
+                if not vin:
                     warnings.append(
                         f"{label}: nothing drives the input rail "
                         f"{ed.in_p_net!r}, so the SMPS gain can't be derived "
                         "from Vin; starting from 1/η.")
         v_min, v_max = _editor_voltage_range(ed, label, warnings)
+        legs, share = (_phase_legs(terms[4], gain) if terms[4] else ((), 1.0))
         loaded.annotations.directives.append(RegulatorSpec(
             designator=ed.designator, schdoc_name=_EDITOR_SCHDOC,
             voltage=vout, gain=gain,
@@ -888,6 +961,7 @@ def _append_editor_regulators(loaded, pending, rail_root, warnings) -> int:
             efficiency=eff,
             adaptive_gain_eligible=adaptive,
             smps_topology=topo,
+            switch_path_legs=legs, phase_share=share,
             out_sense_p=sense[0], out_sense_n=sense[1],
             v_min=v_min, v_max=v_max,
             dropout=_opt_float(getattr(ed, "dropout", None)),
@@ -1010,11 +1084,12 @@ def _pdn_loop_model(loaded, editor_directives, p_net_resolver=None):
                 skipped.append(f"{label}: the REGULATOR row has no output "
                                "voltage, so it is left out.")
                 continue
-            if ed.voltage <= 0:
+            # A negative output (-15 V) is a real regulator; 0 V is none.
+            if ed.voltage == 0:
                 skipped.append(
                     f"{label}: the REGULATOR row for {ed.p_net or '?'} is set "
-                    f"to {ed.voltage:g} V. A regulator's output must be above "
-                    "0 V, so it is left out.")
+                    "to 0 V. A regulator's output can't be 0 V, so it is "
+                    "left out.")
                 continue
             if ed.kind != "component" or not ed.p_net or not ed.in_p_net:
                 continue

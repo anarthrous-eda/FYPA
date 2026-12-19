@@ -260,6 +260,7 @@ for SERIES bridge validation, and the steps above. See the user guide section
 from __future__ import annotations
 
 import logging
+import math
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
@@ -412,7 +413,7 @@ _KNOWN_SUFFIXES_BY_ROLE: dict[str, frozenset[str]] = {
         "OUT_P_NET", "OUT_N_NET", "OUT_P_PINS", "OUT_N_PINS",
         "IN_P_NET", "IN_N_NET", "IN_P_PINS", "IN_N_PINS",
         "IGNORE_PINS", "SPLIT",
-        "SMPS_TOPOLOGY", "SW1_NET", "SW2_NET",
+        "SMPS_TOPOLOGY", "SW1_NET", "SW2_NET", "PHASE_NETS",
     }) | _PART_WIDE_PIN_FILTER_SUFFIXES | _REMOTE_SENSE_SUFFIXES,
     # An output that passes a load's current from a supply pin to an output
     # pin (a DAC or driver output): a gain-1 regulator on the host plus the
@@ -4092,7 +4093,11 @@ class SwitchPathLeg:
     external low-side FET) or a FREEWHEEL diode."""
 
     designator: str
-    kind: str  # "ls_in" | "ls_out" | "freewheel"
+    kind: str  # "ls_in" | "ls_out" | "freewheel" | "phase" (another
+    # phase's output of a multi-phase stage: from its switch node - or, for
+    # an editor regulator, its power stage's GND - to the output) |
+    # "phase_in" (an editor regulator's other phase drawing its input,
+    # IN -> GND at its power stage; coeff = gain x share)
     resistance: float
     p: TerminalSpec
     n: TerminalSpec
@@ -4117,6 +4122,13 @@ class RegulatorSpec(_BaseSpec):
     smps_topology: str | None = None  # BUCK | BOOST | BUCKBOOST | INVERTER
     sw1_net: str | None = None  # switch-node net name (annotation)
     sw2_net: str | None = None  # second switch-node net name (BUCKBOOST)
+    # A multi-phase stage (PDN_PHASE_NETS): every phase's switch node, first
+    # one first. ``sw1_net`` is the first. finalize_smps_stages puts the
+    # element on the first phase's inductor with ``phase_share = 1/N`` and
+    # each other phase's inductor in ``switch_path_legs`` ("phase" legs), so
+    # the phases split the output current equally under one voltage.
+    phase_nets: tuple[str, ...] = ()
+    phase_share: float = 1.0
     switch_path_legs: tuple[SwitchPathLeg, ...] = ()
     vin_sense_p: TerminalSpec | None = None  # VIN-side sense pads (from HS bridge)
     vin_sense_n: TerminalSpec | None = None
@@ -4320,7 +4332,11 @@ def _optional_limit(
     if value is None:
         return False, None
     if positive and value < 0:
-        _append_error_once(result, f"{role_diag}: {key} must be >= 0")
+        _append_error_once(
+            result,
+            f"{role_diag}: {key} must be >= 0 - voltage limits are sizes "
+            f"(distance from 0 V), so on a negative rail write {-value:g}, "
+            f"not {value:g}")
         return False, None
     return True, value
 
@@ -5052,12 +5068,16 @@ def _parse_sink(comp, proj, enabled_layers, result,
             mode = _terminal_mode(params, idx, value_diag, result)
             if mode is None:
                 continue
-            min_v = _optional_value(
-                params, _channel_key("MIN_V", idx), value_diag, result,
-            )
-            max_v = _optional_value(
-                params, _channel_key("MAX_V", idx), value_diag, result,
-            )
+            # Sizes, like every voltage limit: a -15 V load that needs at
+            # least 14.5 V says PDN_MIN_V = 14.5.
+            limits = [
+                _optional_limit(params, _channel_key(suffix, idx),
+                                value_diag, result, positive=True)
+                for suffix in ("MIN_V", "MAX_V")
+            ]
+            if not all(ok for ok, _v in limits):
+                continue
+            min_v, max_v = (val for _ok, val in limits)
             if min_v is not None and max_v is not None and max_v < min_v:
                 _append_error_once(
                     result,
@@ -5760,7 +5780,8 @@ def _lookup_inferred_vin(
     hops = 0
     while True:
         v = supply_map.get(net)
-        if v is not None and v > 0:
+        # A negative rail (-15 V) is a real input too: -15 V to -5 V buck.
+        if v:
             return v, None, hops
         # Checked *after* the direct lookup: a rail whose voltage is explicitly
         # declared resolves even when it is also the downstream end of two
@@ -5808,8 +5829,8 @@ def _infer_regulator_vin(
     Looks the rail up among the declared supplies first (walking SERIES
     edges upstream), then by the net's aliases, then in the full map without
     the SERIES walk. Returns ``(vin, failure, hops)`` as
-    :func:`_lookup_inferred_vin` does; ``vin`` is ``None`` (or not positive)
-    when nothing was found.
+    :func:`_lookup_inferred_vin` does; ``vin`` is ``None`` (or 0) when
+    nothing was found; a negative rail gives a negative ``vin``.
     """
     lookup_map = (
         {k: v for k, v in supply_map.items() if k in declared_supply}
@@ -5822,26 +5843,26 @@ def _infer_regulator_vin(
     vin, vin_failure, vin_hops = _lookup_inferred_vin(
         lookup_net, lookup_map, graph=series_graph,
     )
-    if (vin is None or vin <= 0) and proj is not None:
+    if (not vin) and proj is not None:
         for name in _supply_net_lookup_aliases(proj, in_p_net, pcb_index):
             cand, fail, hops = _lookup_inferred_vin(
                 name, lookup_map, graph=series_graph,
             )
-            if cand is not None and cand > 0:
+            if cand:
                 vin, vin_failure, vin_hops = cand, fail, hops
                 break
-    if vin is None or vin <= 0:
+    if not vin:
         fb_vin, fb_fail, fb_hops = _lookup_inferred_vin(
             lookup_net, supply_map, graph=None,
         )
-        if fb_vin is not None and fb_vin > 0:
+        if fb_vin:
             vin, vin_failure, vin_hops = fb_vin, fb_fail, fb_hops
-        elif (vin is None or vin <= 0) and proj is not None:
+        elif (not vin) and proj is not None:
             for name in _supply_net_lookup_aliases(proj, in_p_net, pcb_index):
                 fb_vin, fb_fail, fb_hops = _lookup_inferred_vin(
                     name, supply_map, graph=None,
                 )
-                if fb_vin is not None and fb_vin > 0:
+                if fb_vin:
                     vin, vin_failure, vin_hops = fb_vin, fb_fail, fb_hops
                     break
     return vin, vin_failure, vin_hops
@@ -5921,19 +5942,20 @@ def _resolve_regulator_gain(
         )
         return None
 
-    if v_out <= 0:
+    if v_out == 0:
         result.errors.append(
-            f"{role_diag}: PDN_V must be positive, got {v_out}"
+            f"{role_diag}: PDN_V must not be 0"
         )
         return None
 
     # INVERTER topology: gain = 1/eff, no upstream Vin needed. The output
     # voltage is irrelevant for gain derivation - the inverter converts
-    # power with a fixed duty model and no reference to Vin.
+    # power with a fixed duty model and no reference to Vin. Signed like
+    # every gain (see below), so a negative output draws from its input.
     topo_key = _channel_key("SMPS_TOPOLOGY", idx)
     topo_raw = _ci_get(params, topo_key)
     if topo_raw is not None and topo_raw.strip().upper() == "INVERTER":
-        return 1.0 / eff, reg_type, eff, False
+        return math.copysign(1.0 / eff, v_out), reg_type, eff, False
 
     vin, vin_failure, vin_hops = _infer_regulator_vin(
         in_p_net, supply_map, series_graph=series_graph, proj=proj,
@@ -5941,7 +5963,7 @@ def _resolve_regulator_gain(
         declared_supply=declared_supply,
     )
     in_key = _channel_key("IN_P_NET", idx)
-    if vin is None or vin <= 0:
+    if not vin:
         if vin_failure == "ambiguous":
             result.errors.append(
                 f"{role_diag}: cannot infer input voltage for SMPS gain - "
@@ -5985,6 +6007,10 @@ def _resolve_regulator_gain(
             f"{_channel_key('GAIN', idx)} explicitly"
         )
 
+    # Signed: a +5 V to -15 V converter has a negative gain. Its output
+    # current is negative (the loads push current into the -15 V copper -
+    # see fypa.altium.loader._reverse_sinks_on_negative_rails), so the
+    # input draw gain x i_out comes out positive.
     gain = v_out / (vin * eff)
     return gain, reg_type, eff, True
 
@@ -6160,6 +6186,12 @@ def _parse_regulator(comp, proj, enabled_layers, result,
                 continue
             sw1_net = _ci_get(params, _channel_key("SW1_NET", idx))
             sw2_net = _ci_get(params, _channel_key("SW2_NET", idx))
+            phase_nets = _phase_nets(params, idx, smps_topology, sw1_net,
+                                     sw2_net, value_diag, result)
+            if phase_nets is None:
+                continue
+            if phase_nets:
+                sw1_net = phase_nets[0]
             specs.append(RegulatorSpec(
                 designator=pcb_des, schdoc_name=comp.schdoc_name,
                 voltage=v, gain=g,
@@ -6173,12 +6205,55 @@ def _parse_regulator(comp, proj, enabled_layers, result,
                 smps_topology=smps_topology,
                 sw1_net=sw1_net,
                 sw2_net=sw2_net,
+                phase_nets=phase_nets,
                 out_sense_p=sense[0],
                 out_sense_n=sense[1],
                 v_min=v_range[0], v_max=v_range[1],
                 dropout=dropout, vin_min=vin_min, vin_max=vin_max,
             ))
     return specs
+
+
+# Topologies a multi-phase stage may use: one inductor per phase between its
+# switch node and the output (buck), or one high-side FET (boost).
+_MULTIPHASE_TOPOLOGIES: frozenset[str] = frozenset({"BUCK", "BOOST"})
+
+
+def _phase_nets(params: dict[str, str], idx: int | None,
+                topology: str | None, sw1_net: str | None,
+                sw2_net: str | None, diag: str,
+                result: AnnotationResult) -> tuple[str, ...] | None:
+    """A multi-phase stage's switch nodes from ``PDN_PHASE_NETS``
+    (comma-separated, first phase first): ``()`` when the channel has none,
+    ``None`` (error recorded) when it can't be used."""
+    key = _channel_key("PHASE_NETS", idx)
+    raw = _ci_get(params, key)
+    if raw is None:
+        return ()
+    nets = tuple(n.strip() for n in raw.split(",") if n.strip())
+    if len(nets) < 2:
+        _append_error_once(
+            result, f"{diag}: {key} lists {len(nets)} switch node(s) - a "
+            "multi-phase stage has two or more; a single-phase one uses "
+            f"{_channel_key('SW1_NET', idx)}")
+        return None
+    if len({n.upper() for n in nets}) != len(nets):
+        _append_error_once(result, f"{diag}: {key} names a switch node twice")
+        return None
+    if topology not in _MULTIPHASE_TOPOLOGIES:
+        _append_error_once(
+            result, f"{diag}: {key} needs "
+            f"{_channel_key('SMPS_TOPOLOGY', idx)} = BUCK or BOOST "
+            f"(got {topology or 'none'}) - a multi-phase buck-boost or "
+            "inverter is not modelled")
+        return None
+    if sw2_net or (sw1_net and sw1_net.strip().upper() != nets[0].upper()):
+        _append_error_once(
+            result, f"{diag}: {key} replaces "
+            f"{_channel_key('SW1_NET', idx)} / "
+            f"{_channel_key('SW2_NET', idx)} - leave them out")
+        return None
+    return nets
 
 
 def _warn_shared_quiescent(
@@ -6503,10 +6578,14 @@ def _parse_driver(comp, proj, enabled_layers, result,
                         result, f"{value_diag}: {q_key} must be >= 0")
                     continue
                 quiescent = iq
-            min_v = _optional_value(
-                params, _channel_key("MIN_V", idx), value_diag, result)
-            max_v = _optional_value(
-                params, _channel_key("MAX_V", idx), value_diag, result)
+            limits = [
+                _optional_limit(params, _channel_key(suffix, idx),
+                                value_diag, result, positive=True)
+                for suffix in ("MIN_V", "MAX_V")
+            ]
+            if not all(ok for ok, _v in limits):
+                continue
+            min_v, max_v = (val for _ok, val in limits)
             pin_r = _optional_value(
                 params, _channel_key("PIN_R", idx), value_diag, result)
             out = _resolve_two_terminal(

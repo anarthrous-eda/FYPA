@@ -2520,6 +2520,7 @@ def stamp_network_into_system(network: problem.Network,
                                           gain=gain,
                                           input_gain=input_gain,
                                           switch_legs=switch_legs,
+                                          share=share,
                                           sense_p=sense_p, sense_n=sense_n):
                 i_v_p = node_indexer.node_to_global_index[v_p]
                 i_v_n = node_indexer.node_to_global_index[v_n]
@@ -2530,9 +2531,11 @@ def stamp_network_into_system(network: problem.Network,
                 # remote sense included).
                 c_p, c_n = _sense_rows(node_indexer, i_v_p, i_v_n,
                                        sense_p, sense_n)
+                # The element delivers its ``share`` of i_v at v_p (1 but
+                # for a multi-phase stage, whose other phases are legs).
                 rows.extend((i_v, i_v, i_v_p, i_v_n))
                 cols.extend((c_p, c_n, i_v, i_v))
-                vals.extend((1.0, -1.0, 1.0, -1.0))
+                vals.extend((1.0, -1.0, share, -share))
                 r[i_v] += voltage
                 # Mirror the output current at the input pair with gain: the
                 # input side must DRAW gain·i_v from s_f and return it at s_t.
@@ -2545,7 +2548,7 @@ def stamp_network_into_system(network: problem.Network,
                 # An external-FET stage cuts at the part carrying i_v, so
                 # the element is a conductor there and draws i_v, not gain·i_v;
                 # the conversion ratio is carried by the switch legs below.
-                draw = gain if input_gain is None else input_gain
+                draw = (gain if input_gain is None else input_gain) * share
                 rows.extend((i_s_f, i_s_t))
                 cols.extend((i_v, i_v))
                 vals.extend((-draw, draw))
@@ -2616,11 +2619,16 @@ def _lumped_heat_sources(networks, node_indexer, v, layer_index_of, pl_map):
                 i_v = extra.get(e)
                 if i_v is None:
                     continue
-                i_out = float(v[i_v])
+                # The element's own part of the output current (a
+                # multi-phase stage's other phases are switch legs).
+                i_out = float(v[i_v]) * e.share
                 draw = e.gain if e.input_gain is None else e.input_gain
                 p_out = (_v(e.v_p) - _v(e.v_n)) * i_out
                 p_in = (_v(e.s_f) - _v(e.s_t)) * draw * i_out
-                _spread(net.connections, abs(p_in - p_out))
+                # A multi-phase stage's phases share the current equally, so
+                # the whole stage loses 1/share times the element's own loss;
+                # its connections include every phase's pads.
+                _spread(net.connections, abs(p_in - p_out) / e.share)
     return (np.asarray(out_l, dtype=np.int64), np.asarray(out_x),
             np.asarray(out_y), np.asarray(out_w))
 

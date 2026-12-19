@@ -110,6 +110,42 @@ U4:
 
 Indexed channels appear as `U4#1`, `U4#2` in the viewer.
 
+### Negative outputs
+
+An inverting converter (+5 V in, -15 V out), a negative LDO (-18 V to
+-15 V) or a negative bench supply gives a **negative `PDN_V`**, with OUT_P
+on its rail and OUT_N on GND like any other output:
+
+```text
+U7 (+5 V to +15 V and -15 V):
+  PDN_ROLE                 = REGULATOR
+  PDN_REGULATOR_TYPE       = SMPS
+  PDN_REGULATOR_EFFICIENCY = 0.85
+  PDN_IN_P_NET             = +5V      PDN_IN_N_NET   = GND
+  PDN1_V = 15                PDN1_OUT_P_NET = +15V   PDN1_OUT_N_NET = GND
+  PDN2_V = -15               PDN2_OUT_P_NET = -15V   PDN2_OUT_N_NET = GND
+```
+
+- **Gain** is signed: `Vout / (Vin · η)` is negative for +5 V to -15 V,
+  and the input draw comes out positive.
+- **Loads** on the -15 V rail keep a positive `PDN_I` with `PDN_P_NET` on
+  the rail. The solve turns their current round - on a negative rail it
+  flows out of GND, through the load, into the rail. A load already written
+  with a negative `PDN_I` stays as it is.
+- **Limits are sizes**: a -15 V load that needs at least 14.5 V gets
+  `PDN_MIN_V = 14.5`, and a regulator fed from -18 V gets its
+  `PDN_VIN_MIN` / `PDN_DROPOUT` the same way. The report, the Nodes table
+  and the Topology gauges check a negative rail in sizes ("nearer 0 V
+  than PDN_MIN_V") and show its real voltages.
+- **Topology**: leave `PDN_SMPS_TOPOLOGY` unset for an inverting
+  converter - `INVERTER` is the motor / bridge-driver model (see
+  [4.7](#inverter-motor--bridge-driver)).
+
+The older form - `PDN_OUT_P_NET = GND`, `PDN_OUT_N_NET = VOUT_N` with a
+positive `PDN_V`, and its loads written `P = GND`, `N = VOUT_N` - still
+solves as before, but it makes GND look like a supplied rail, which hides
+open-loop rails from the Run check. Prefer the negative `PDN_V` form.
+
 ## 4.3 Auto-gain from regulator type
 
 When `PDN_GAIN` is omitted, set `PDN_REGULATOR_TYPE`:
@@ -495,12 +531,57 @@ Rules of thumb:
 - Adaptive Vin senses at the HS_IN / input island, including FET and shunt
   drop.
 
-### `INVERTER` (motor / multi-phase driver)
+### Multi-phase stages (`PDN_PHASE_NETS`)
+
+A multi-phase buck or boost runs N power stages into one output. List every
+phase's switch node on the controller, first phase first, in place of
+`PDN_SW1_NET`:
+
+```text
+U2 (controller):
+  PDN_ROLE           = REGULATOR
+  PDN_REGULATOR_TYPE = SMPS
+  PDN_SMPS_TOPOLOGY  = BUCK
+  PDN_V              = 1.0
+  PDN_PHASE_NETS     = SW_A, SW_B, SW_C
+  PDN_IN_P_NET  = +12V    PDN_IN_N_NET  = GND
+  PDN_OUT_P_NET = VCORE   PDN_OUT_N_NET = GND
+
+Per phase: Q_HSx, Q_LSx, Lx as PDN_ROLE = PATH with PDN_R
+```
+
+Each phase's parts bind by its switch node, as for one phase, and each
+phase needs its own output-side part (the inductor of a buck, the
+high-side FET of a boost). FYPA keeps **one** regulator element and one
+voltage equation - the controller's - and splits the output current
+**equally** between the phases, which is what a multi-phase controller's
+current balancing does: the element sits on the first phase's inductor
+carrying 1/N, every other inductor carries 1/N from its switch node to the
+output, and each low-side FET 1/N of a single stage's share. A multi-phase
+buck-boost or inverter is not modelled.
+
+Do not set up one REGULATOR per phase: N supplies holding one voltage at
+one sense point have no single solution. FYPA refuses that with "both hold
+their voltage between the same pads".
+
+In the FYPA editor a multi-phase regulator is one REGULATOR row with
+**Phase stages** and **Phase inductors** - see
+[Section 2](02-sources-and-sinks-editor.md#23-attaching-a-source-or-sink-to-a-component).
+There each phase is a power stage (its IN / GND pins) and an inductor (its
+OUT pins), with the same equal sharing; the FETs are not modelled one by
+one.
+
+### `INVERTER` (motor / bridge driver)
 
 Same switch-stage idea, different gain: the DC bus is not stepped to a
 second `PDN_V`. Use `PDN_SMPS_TOPOLOGY=INVERTER` with one `OUT_*` channel
 per phase, and a positive `PDN_V` per phase. Do not model the stage as
 `BUCKBOOST`.
+
+An inverting DC-DC converter (+5 V in, -15 V out) is **not** an
+`INVERTER`: the inverter's input current ignores the input voltage, so
+it would draw a third of what the converter really takes from +5 V.
+Leave `PDN_SMPS_TOPOLOGY` unset for it.
 
 Internal FETs need no `PATH` parts. **External HS/LS FETs are not yet
 supported on an `INVERTER` host** - a `PATH` bound to one is an error
@@ -517,6 +598,9 @@ with its only conductive path missing.
 | Output voltage in the solve is not `PDN_V`                          | A SINK on the output rail has its `PDN_P_NET` mis-spelled, so the rail has no closed loop and the solver falls back to a degenerate result. | Check spelling against the PCB netlist (see [1.5](01-sources-and-sinks.md#15-pre-import-checks)). |
 | `PATH stage with SW1/SW2 needs exactly one inductor`                | No unique SW1↔SW2 inductor PATH, or SW2 aliased so L looked like HS_OUT.   | Annotate L as `PATH` with pads on SW1 and SW2; fix stage nets.               |
 | `PATH … matches multiple regulators; set PDN_SMPS_HOST`           | Pad nets hit more than one stage.                                           | Set `PDN_SMPS_HOST` to the controller designator.                            |
+| `… both hold their voltage between the same pads`                  | Two supplies sense or drive the same points - usually one REGULATOR per phase of a multi-phase stage. | Use one REGULATOR with `PDN_PHASE_NETS`, or remove / move one supply.        |
+| `no PATH part joins phase … to OUT_P`                              | A phase in `PDN_PHASE_NETS` has no annotated inductor (buck) or output-side FET (boost). | Annotate that phase's part as `PDN_ROLE=PATH`.                               |
+| `… must be >= 0 - voltage limits are sizes`                        | A negative `PDN_MIN_V` / `PDN_MAX_V` / input limit, written for a negative rail. | Write the size: `14.5`, not `-14.5`.                                         |
 
 ## Next steps
 
@@ -525,7 +609,6 @@ with its only conductive path missing.
 - For a full tour of the viewer panels, tables, and modes, see
   [Section 5 - The viewer tour](05-viewer-tour.md).
 
-> Regulators are currently **schematic-only** - editor mode does not
-> offer a REGULATOR role. To model an on-board regulator that is not
-> in the schematic, place a SOURCE on the output rail and a SINK on
-> the input rail with the expected input current.
+> A regulator that is not in the schematic can be added in the FYPA
+> editor as a REGULATOR row, negative outputs included - see
+> [Section 2](02-sources-and-sinks-editor.md#23-attaching-a-source-or-sink-to-a-component).

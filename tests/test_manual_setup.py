@@ -682,3 +682,92 @@ def test_columns_widen_for_a_new_rows_text(qapp) -> None:
     text_w = ld.table.fontMetrics().horizontalAdvance(d.p_net)
     after = ld.table.horizontalHeader().sectionSize(net_col)
     assert after > before and after >= text_w
+
+
+def _dual_supply_view():
+    from fypa.autosetup.design import DesignView, Part, Pin
+
+    pins = [Pin(pad=str(i), name=nm, net=net, sch_net=net)
+            for i, (nm, net) in enumerate(
+                (("VIN", "+5V"), ("VPOS", "+15V"), ("VNEG", "-15V"),
+                 ("GND", "GND")), 1)]
+    u1 = Part(designator="U1", logical="U1", params={}, pins=pins)
+    return DesignView(parts=[u1], net_names=["+5V", "+15V", "-15V", "GND"])
+
+
+def _neg_reg(voltage: float, topology: str | None = None):
+    reg = M.new_supply()
+    M.set_supply_type(reg, "Switcher")
+    reg.p_net, reg.designator, reg.voltage, reg.in_p_net = "-15V", "U1", voltage, "+5V"
+    reg.smps_topology = topology
+    M.set_ground(reg, "GND")
+    return reg
+
+
+def test_a_negative_regulator_output_is_accepted() -> None:
+    issues = M.validate([_entry(_neg_reg(-15.0))], _dual_supply_view())
+    assert issues == []
+
+
+def test_an_output_sign_against_the_rail_name_is_flagged() -> None:
+    issues = M.validate([_entry(_neg_reg(15.0))], _dual_supply_view())
+    assert [i.level for i in issues] == ["warning"]
+    assert "check the sign" in issues[0].text
+
+
+def test_inverter_topology_on_a_negative_output_is_flagged() -> None:
+    issues = M.validate([_entry(_neg_reg(-15.0, "INVERTER"))],
+                        _dual_supply_view())
+    assert [i.level for i in issues] == ["warning"]
+    assert "INVERTER is for motor and bridge drivers" in issues[0].text
+
+
+def _multiphase_view():
+    from fypa.autosetup.design import DesignView, Part, Pin
+
+    def part(des, *nets):
+        return Part(designator=des, logical=des, params={},
+                    pins=[Pin(pad=str(i), name=str(i), net=n, sch_net=n)
+                          for i, n in enumerate(nets, 1)])
+
+    parts = [part("U1", "+12V", "VCORE", "GND")]
+    for k, sw in enumerate(("SW_A", "SW_B")):
+        parts += [part(f"U1{k}", "+12V", "GND", sw),
+                  part(f"L1{k}", sw, "VCORE")]
+    return DesignView(parts=parts, net_names=["+12V", "VCORE", "GND",
+                                              "SW_A", "SW_B"])
+
+
+def _multiphase_row(**kw):
+    reg = M.new_supply()
+    M.set_supply_type(reg, "Switcher")
+    reg.p_net, reg.designator, reg.voltage, reg.in_p_net = "VCORE", "U1", 1.0, "+12V"
+    M.set_ground(reg, "GND")
+    reg.phase_in_des, reg.phase_out_des = ["U10", "U11"], ["L10", "L11"]
+    for k, v in kw.items():
+        setattr(reg, k, v)
+    return reg
+
+
+def test_a_multi_phase_row_is_accepted() -> None:
+    assert M.validate([_entry(_multiphase_row())], _multiphase_view()) == []
+
+
+@pytest.mark.parametrize(("kw", "words"), [
+    ({"phase_out_des": ["L10"]}, "one inductor per power stage"),
+    ({"phase_in_des": ["U10"], "phase_out_des": ["L10"]}, "two or more phases"),
+    ({"phase_out_des": ["L10", "U11"]}, "U11 has no pin on the output VCORE"),
+    ({"phase_in_des": ["U10", "L11"]}, "L11 has no pin on the input +12V"),
+    ({"phase_in_des": ["U10", "U99"]}, "power stage U99 isn't on the board"),
+])
+def test_multi_phase_rows_are_checked(kw, words) -> None:
+    issues = M.validate([_entry(_multiphase_row(**kw))], _multiphase_view())
+    assert any(words in i.text and i.level == "error" for i in issues), issues
+
+
+def test_a_multi_phase_ldo_is_refused_and_switching_type_drops_phases() -> None:
+    row = _multiphase_row(regulator_type="LDO")
+    issues = M.validate([_entry(row)], _multiphase_view())
+    assert any("is a switcher" in i.text for i in issues)
+    M.set_supply_type(row, "LDO")
+    assert row.phase_in_des is None and row.phase_out_des is None

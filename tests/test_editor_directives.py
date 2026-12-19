@@ -785,23 +785,26 @@ def test_blockers_trace_an_unfed_regulator_back_to_the_missing_source():
     assert len(reasons) == 3
 
 
-def test_a_regulator_set_to_zero_or_below_is_left_out_as_the_solve_does():
+def test_a_regulator_set_to_zero_is_left_out_as_the_solve_does():
     loaded = _loaded(["GND", "+12V", "VDDHVPLL"])
     # Returns through GND like the regulator it feeds: an ideal-return feed
     # could not take U1's input current back (open_loop.COPPER_LOAD).
     feed = _free("SOURCE", p_net="+12V", n_net="GND", single_net=False,
                  voltage=12.0)
-    for v in (0.0, -1.0):
+    eds = [feed, _reg("U1", "VDDHVPLL", "+12V", 0.0), _sink("J8", "VDDHVPLL")]
+    assert has_closed_pdn_loop(loaded, eds) is False
+    reasons = pdn_loop_blockers(loaded, eds)
+    assert reasons[-1] == (
+        "U1: the REGULATOR row for VDDHVPLL is set to 0 V. A regulator's "
+        "output can't be 0 V, so it is left out.")
+    assert any(r.startswith("Sink J8 on VDDHVPLL: nothing supplies")
+               for r in reasons)
+    # A negative output (an inverting converter) and a positive one both
+    # supply their rail.
+    for v in (-1.0, 1.0):
         eds = [feed, _reg("U1", "VDDHVPLL", "+12V", v), _sink("J8", "VDDHVPLL")]
-        assert has_closed_pdn_loop(loaded, eds) is False
-        reasons = pdn_loop_blockers(loaded, eds)
-        assert reasons[-1] == (
-            f"U1: the REGULATOR row for VDDHVPLL is set to {v:g} V. A "
-            "regulator's output must be above 0 V, so it is left out.")
-        assert any(r.startswith("Sink J8 on VDDHVPLL: nothing supplies")
-                   for r in reasons)
-    eds = [feed, _reg("U1", "VDDHVPLL", "+12V", 1.0), _sink("J8", "VDDHVPLL")]
-    assert has_closed_pdn_loop(loaded, eds) is True
+        assert has_closed_pdn_loop(loaded, eds) is True, v
+        assert pdn_loop_blockers(loaded, eds) == [], v
 
 
 def test_blockers_name_a_source_with_nothing_to_draw_from_it():
