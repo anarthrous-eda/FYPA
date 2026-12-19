@@ -279,11 +279,11 @@ def current_settings() -> dict[str, dict[str, Any]]:
 def export_settings(path: str | Path) -> Path:
     """Write the shareable settings to *path* (``.json`` added when it has
     no suffix). Returns the path written."""
-    from fypa.cli import __version__
+    from fypa.cli import display_version
     p = Path(path)
     if not p.suffix:
         p = p.with_suffix(SUFFIX)
-    doc = {"format": FORMAT, "version": VERSION, "app": f"FYPA {__version__}",
+    doc = {"format": FORMAT, "version": VERSION, "app": f"FYPA {display_version()}",
            "exported": datetime.now().isoformat(timespec="seconds"),
            "settings": current_settings()}
     p.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

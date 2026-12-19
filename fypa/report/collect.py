@@ -174,7 +174,8 @@ def build_report(
 
     if fypa_version is None:
         try:
-            from fypa.cli import __version__ as fypa_version
+            from fypa.cli import display_version
+            fypa_version = display_version()
         except Exception:
             fypa_version = "?"
 

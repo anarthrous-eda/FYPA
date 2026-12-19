@@ -64,10 +64,23 @@ left alone:
 
 - `pyproject.toml` → `version = "0.0.0"` - FYPA is not published as a wheel
   (`[tool.uv] package = false`), so the field is inert.
-- `fypa/cli.py` → `__version__ = "2.1.0"` - the workflow rewrites this
-  from the tag inside the runner. A source tree or local build reports this
-  value, while a released exe reports the tag (`FYPA v1.7.0` under
-  *Help > About*, and from `FYPA.exe --version`).
+- `fypa/cli.py` → `__version__ = "0.0.0+dev"` - a placeholder the workflow
+  rewrites from the tag inside the runner. A released exe reports the tag
+  (`FYPA v1.7.0` under *Help > About*, and from `FYPA.exe --version`).
+
+Everything else works its version out from git, so nothing goes stale:
+
+- **Running from source** reports `git describe`, e.g.
+  `v2.7.0-4-g92a91d0-dirty` - 4 commits past `v2.7.0`, with uncommitted
+  changes. Without git it shows the placeholder.
+- **A local `packaging\build_dist.bat` build** has `git describe` stamped in
+  by `packaging/stamp_version.py`, the same way the workflow stamps the tag.
+  A build with uncommitted changes also gets its build time, e.g.
+  `v2.7.0-4-g92a91d0-dirty (built 2026-12-19 14:30)`.
+
+The version must differ between builds of different code: a frozen exe has
+no `.py` sources to hash, so it keys its setup and board-features caches on
+`__version__` instead.
 
 Do not commit a stamped `cli.py`.
 
@@ -175,9 +188,12 @@ git push origin :refs/tags/v1.8.0  # remote
 - **Mark it a pre-release** - add `--prerelease` to the same step.
 - **Share a build without publishing a release** - run
   `packaging\build_dist.bat` and send `dist\FYPA.zip` directly. That zip is
-  *unversioned* and its exe reports whatever `__version__` says in
-  `fypa/cli.py` (currently `2.1.0`), because the tag-stamp step
-  exists only in the workflow.
+  not named after a version, but its exe reports the `git describe` it was
+  built from (see *Pick the version number*). The script stamps
+  `fypa/cli.py` just before PyInstaller and restores it straight after. If
+  the build is killed part way, `cli.py` is left stamped: copy it back from
+  `%TEMP%\fypa_build_cli.py.bak` (or revert that one line) before
+  committing.
 
 ## The moving parts
 
@@ -187,6 +203,7 @@ git push origin :refs/tags/v1.8.0  # remote
 | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | Lint + `ty` + test on `main` and PRs. Does not run on tags |
 | [`packaging/FYPA.spec`](../packaging/FYPA.spec) | PyInstaller recipe - bundled assets, hidden imports, exclusions |
 | [`packaging/build_dist.bat`](../packaging/build_dist.bat) | Local equivalent of the build + zip steps, for testing the bundle |
-| [`fypa/cli.py`](../fypa/cli.py) | Holds `__version__`, rewritten from the tag at build time |
+| [`packaging/stamp_version.py`](../packaging/stamp_version.py) | Stamps `git describe` into `__version__` for a local build |
+| [`fypa/cli.py`](../fypa/cli.py) | Holds `__version__` (rewritten at build time) and `display_version()`, which falls back to `git describe` in a source checkout |
 | [`pyproject.toml`](../pyproject.toml) | Pinned dependencies, and the `build` group PyInstaller comes from |
 | `README.md` | The *Download* section users follow, and the `FYPA_v<version>.zip` name they expect |

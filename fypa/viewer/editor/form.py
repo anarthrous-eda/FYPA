@@ -1061,6 +1061,15 @@ class _EditorFormMixin:
             "output current equally under the one output voltage.")
         self._ef_phase_out_label = QLabel("Phase inductors")
         form.addRow(self._ef_phase_out_label, self._ef_phase_out)
+        self._ef_phase_ret = QLineEdit()
+        self._ef_phase_ret.setPlaceholderText("discrete FETs only - e.g. Q11, Q21")
+        self._ef_phase_ret.setToolTip(
+            "Discrete FETs only: each phase's low-side FET, same order. Its "
+            "pins on GND carry that phase's returns, and Phase stages then "
+            "lists the high-side FETs. Blank for DrMOS stages or a controller "
+            "with integrated FETs.")
+        self._ef_phase_ret_label = QLabel("Phase low-side FETs")
+        form.addRow(self._ef_phase_ret_label, self._ef_phase_ret)
         # REGULATOR-only optional input limits (PDN_DROPOUT / PDN_VIN_MIN /
         # PDN_VIN_MAX), checked against the solved input voltage.
         self._ef_dropout = QLineEdit()
@@ -1270,6 +1279,7 @@ class _EditorFormMixin:
                     in_pins=existing.in_p_pins,
                     phase_in=existing.phase_in_des,
                     phase_out=existing.phase_out_des,
+                    phase_ret=existing.phase_ret_des,
                 )
             val = {"SINK": existing.current,
                    "SERIES": existing.resistance}.get(role, existing.voltage)
@@ -1427,7 +1437,8 @@ class _EditorFormMixin:
 
     def _seed_regulator_fields(self, *, reg_type=None, efficiency=None,
                                topology=None, in_net=None, in_pins=None,
-                               phase_in=None, phase_out=None) -> None:
+                               phase_in=None, phase_out=None,
+                               phase_ret=None) -> None:
         """Fill the REGULATOR-only widgets (type, η, topology, IN net/pins,
         phases)."""
         if not hasattr(self, "_ef_reg_type"):
@@ -1443,6 +1454,7 @@ class _EditorFormMixin:
         self._ef_topo.setCurrentText(topo if topo else "-")
         self._ef_phase_in.setText(", ".join(phase_in or []))
         self._ef_phase_out.setText(", ".join(phase_out or []))
+        self._ef_phase_ret.setText(", ".join(phase_ret or []))
         if in_net:
             self._set_combo(self._ef_innet, in_net)
         self._seed_pin_picker("in", in_net, in_pins or None)
@@ -1690,7 +1702,8 @@ class _EditorFormMixin:
             for w in (self._ef_eff, self._ef_eff_label,
                       self._ef_topo, self._ef_topo_label,
                       self._ef_phase_in, self._ef_phase_in_label,
-                      self._ef_phase_out, self._ef_phase_out_label):
+                      self._ef_phase_out, self._ef_phase_out_label,
+                      self._ef_phase_ret, self._ef_phase_ret_label):
                 w.setVisible(smps)
         if hasattr(self, "_ef_min_v"):
             is_sink = role == "SINK"
@@ -1946,6 +1959,7 @@ class _EditorFormMixin:
         d.smps_topology = reg_fields.get("smps_topology")
         d.phase_in_des = reg_fields.get("phase_in_des")
         d.phase_out_des = reg_fields.get("phase_out_des")
+        d.phase_ret_des = reg_fields.get("phase_ret_des")
         if sel["kind"] == "component":
             d.kind = "component"
             d.designator = sel.get("designator")
@@ -2062,23 +2076,29 @@ class _EditorFormMixin:
             topo_txt = self._ef_topo.currentText()
             topo = topo_txt if topo_txt in (
                 "BUCK", "BOOST", "BUCKBOOST", "INVERTER") else None
-        phase_in = phase_out = None
+        phase_in = phase_out = phase_ret = None
         if reg_type == "SMPS":
             phase_in = self._parse_pin_field(self._ef_phase_in.text())
             phase_out = self._parse_pin_field(self._ef_phase_out.text())
-            if phase_in or phase_out:
+            phase_ret = self._parse_pin_field(self._ef_phase_ret.text())
+            if phase_in or phase_out or phase_ret:
                 n_in, n_out = len(phase_in or []), len(phase_out or [])
                 if n_in != n_out:
                     return {}, (f"Give one inductor per phase stage ({n_in} "
                                 f"stages, {n_out} inductors).")
                 if n_in < 2:
                     return {}, "A multi-phase regulator needs two or more phases."
+                if phase_ret is not None and len(phase_ret) != n_in:
+                    return {}, (f"Give one low-side FET per high-side FET "
+                                f"({n_in} high-side, {len(phase_ret)} "
+                                "low-side).")
         in_pins, pin_err = self._picked_pins(self._ef_inpins, "IN pins")
         if pin_err:
             return {}, pin_err
         return {
             "phase_in_des": phase_in,
             "phase_out_des": phase_out,
+            "phase_ret_des": phase_ret,
             "in_p_net": in_net,
             "in_n_net": gnd_net,
             "in_p_pins": in_pins,

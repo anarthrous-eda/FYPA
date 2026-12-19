@@ -541,8 +541,8 @@ def build_export(solution, metadata: dict, *, via_rows: list[dict] | None = None
     name, sha = design_identity(metadata)
     if producer is None:
         try:
-            from fypa.cli import __version__
-            producer = f"FYPA {__version__}"
+            from fypa.cli import display_version
+            producer = f"FYPA {display_version()}"
         except Exception:
             producer = "FYPA"
     return HeatExport(

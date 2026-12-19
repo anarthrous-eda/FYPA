@@ -761,7 +761,8 @@ def _resolve_regulator_terminals(ed, label, component_center, resolve_terminal,
     if (ed.p_net or "").upper() == (ed.in_p_net or "").upper():
         return None, (f"{label}: REGULATOR input and output are both on "
                       f"{ed.p_net!r}; skipped.")
-    if getattr(ed, "phase_in_des", None) or getattr(ed, "phase_out_des", None):
+    if (getattr(ed, "phase_in_des", None) or getattr(ed, "phase_out_des", None)
+            or getattr(ed, "phase_ret_des", None)):
         return _resolve_phase_terminals(ed, label, component_center,
                                         resolve_terminal, top_layer,
                                         out_n_net, in_n_net)
@@ -784,9 +785,12 @@ def _resolve_phase_terminals(ed, label, component_center, resolve_terminal,
                              top_layer, out_n_net, in_n_net):
     """A multi-phase editor REGULATOR's terminals: ``(out_p, out_n, in_p,
     in_n, phases)``. The first four are phase 1's - its inductor's pads on
-    the OUT net, its power stage's on GND, IN and GND - where the element
-    sits; ``phases`` holds ``(designator, out_p, gnd, in_p)`` for every
-    other phase, which become legs (see :func:`_phase_legs`)."""
+    the OUT net, its return part's on GND, its input part's on IN, and the
+    return part's on GND again - where the element sits; ``phases`` holds
+    ``(designator, out_p, gnd, in_p)`` for every other phase, which become
+    legs (see :func:`_phase_legs`). The input part is the power stage (or
+    the high-side FET); the return part is its low-side FET when the phase
+    is built from discrete FETs, else the stage itself."""
     phases = ed.phases
     if not phases:
         return None, (f"{label}: a multi-phase REGULATOR needs two or more "
@@ -796,10 +800,10 @@ def _resolve_phase_terminals(ed, label, component_center, resolve_terminal,
         if not net:
             return None, f"{label}: REGULATOR {what} is not set; skipped."
     resolved = []
-    for stage, inductor in phases:
+    for stage, ret, inductor in phases:
         terms = []
-        for des, net in ((inductor, ed.p_net), (stage, out_n_net),
-                         (stage, ed.in_p_net), (stage, in_n_net)):
+        for des, net in ((inductor, ed.p_net), (ret, out_n_net),
+                         (stage, ed.in_p_net), (ret, in_n_net)):
             center = component_center(des)
             if center is None:
                 return None, (f"{label}: phase part {des!r} not found on the "

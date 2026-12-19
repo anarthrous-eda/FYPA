@@ -110,7 +110,7 @@ def set_supply_type(d: EditorDirective, kind: str) -> None:
         d.in_p_pins = d.in_n_pins = None
         d.regulator_type = d.efficiency = d.smps_topology = None
         d.dropout = d.vin_min = d.vin_max = None
-        d.phase_in_des = d.phase_out_des = None
+        d.phase_in_des = d.phase_out_des = d.phase_ret_des = None
     else:
         d.role = "REGULATOR"
         d.single_net = False
@@ -118,7 +118,7 @@ def set_supply_type(d: EditorDirective, kind: str) -> None:
         if kind == "LDO":
             d.efficiency = None
             d.smps_topology = None
-            d.phase_in_des = d.phase_out_des = None
+            d.phase_in_des = d.phase_out_des = d.phase_ret_des = None
 
 
 # What separates the two ends of an output range typed as "3.1 to 3.5 V".
@@ -851,7 +851,8 @@ def validate(entries: list[Entry], view: DesignView,
         # A multi-phase regulator's power flows through its phases' stages
         # and inductors; the row's own part is the controller.
         multi = bool(d.role == "REGULATOR"
-                     and (d.phase_in_des or d.phase_out_des))
+                     and (d.phase_in_des or d.phase_out_des
+                          or d.phase_ret_des))
         if multi:
             _check_phases(err, view, d, bridges)
         elif not part.pins_on(d.p_net):
@@ -987,8 +988,11 @@ def validate(entries: list[Entry], view: DesignView,
 def _check_phases(err, view: DesignView, d: EditorDirective,
                   bridges: Sequence[tuple[str, str]] = ()) -> None:
     """A multi-phase REGULATOR's phases: two or more, each a power stage on
-    the IN and GND nets and an inductor on the OUT net."""
+    the IN and GND nets and an inductor on the OUT net. Discrete FETs split
+    the stage: the high-side FET (in the stages list) on IN, the low-side
+    FET (``phase_ret_des``) on GND."""
     stages, inductors = d.phase_in_des or [], d.phase_out_des or []
+    lows = d.phase_ret_des
     if (d.regulator_type or "") != "SMPS":
         err("a multi-phase regulator is a switcher - set the type to Switcher")
         return
@@ -999,17 +1003,30 @@ def _check_phases(err, view: DesignView, d: EditorDirective,
     if len(stages) < 2:
         err("a multi-phase regulator needs two or more phases")
         return
+    if lows is not None and len(lows) != len(stages):
+        err(f"give one low-side FET per high-side FET ({len(stages)} "
+            f"high-side, {len(lows)} low-side)")
+        return
     gnd = d.n_net
+    stage_word = "power stage" if lows is None else "high-side FET"
     for k, (stage, inductor) in enumerate(zip(stages, inductors), start=1):
         sp, lp = view.part(stage), view.part(inductor)
         if sp is None:
-            err(f"phase {k}: power stage {stage} isn't on the board")
+            err(f"phase {k}: {stage_word} {stage} isn't on the board")
         else:
             if d.in_p_net and not sp.pins_on(d.in_p_net) and \
                     reach_through_series(view, sp, d.in_p_net, bridges) is None:
                 err(f"phase {k}: {stage} has no pin on the input {d.in_p_net}")
-            if gnd and not sp.pins_on(gnd):
-                err(f"phase {k}: {stage} has no pin on {gnd}")
+            if lows is None and gnd and not sp.pins_on(gnd):
+                err(f"phase {k}: {stage} has no pin on {gnd} - for discrete "
+                    "FETs list the low-side FETs too")
+        if lows is not None:
+            low = lows[k - 1]
+            rp = view.part(low)
+            if rp is None:
+                err(f"phase {k}: low-side FET {low} isn't on the board")
+            elif gnd and not rp.pins_on(gnd):
+                err(f"phase {k}: low-side FET {low} has no pin on {gnd}")
         if lp is None:
             err(f"phase {k}: inductor {inductor} isn't on the board")
         elif d.p_net and not lp.pins_on(d.p_net):

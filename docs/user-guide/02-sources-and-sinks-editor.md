@@ -125,7 +125,13 @@ DrMOS, or the controller itself when its FETs are integrated - and its
 inductor, in the same order, e.g. `U10, U11, U12` and `L10, L11, L12`.
 Each stage's pins on the IN net draw that phase's input current and its
 pins on the GND net carry the returns; each inductor's pins on the OUT net
-deliver that phase's output. The phases share the output current equally -
+deliver that phase's output. With **discrete FETs** there is no single
+part on both IN and GND, so list each phase's high-side FET in **Phase
+stages** and its low-side FET in **Phase low-side FETs**: the high-side
+FET's pins on IN draw the phase's input, the low-side FET's pins on GND
+carry its returns. Leave **Phase low-side FETs** empty for DrMOS stages or
+a controller with integrated FETs. The phases share the output current
+equally -
 what the controller's current balancing does - under the one output
 voltage, held at the first inductor (or at the remote-sense point). The
 row's own part is the controller; if it has no pin on the output net, pick

@@ -306,7 +306,9 @@ class _Editor(QWidget):
             "Multi-phase only: each phase's power stage (DrMOS, or the "
             "controller itself for integrated FETs), in phase order. Its pins "
             "on the input net draw that phase's input current, its pins on "
-            "GND carry the returns. Leave empty for a single-phase regulator.")
+            "GND carry the returns. With discrete FETs, each phase's "
+            "high-side FET (and its low-side FET below). Leave empty for a "
+            "single-phase regulator.")
         self.phase_in.editingFinished.connect(self._on_phases)
         self.phase_in_label = QLabel("Phase stages")
         form.addRow(self.phase_in_label, self.phase_in)
@@ -320,6 +322,16 @@ class _Editor(QWidget):
         self.phase_out.editingFinished.connect(self._on_phases)
         self.phase_out_label = QLabel("Phase inductors")
         form.addRow(self.phase_out_label, self.phase_out)
+        self.phase_ret = QLineEdit()
+        self.phase_ret.setPlaceholderText("discrete FETs only - e.g. Q11, Q21")
+        self.phase_ret.setToolTip(
+            "Discrete FETs only: each phase's low-side FET, same order. Its "
+            "pins on GND carry that phase's returns, and Phase stages then "
+            "lists the high-side FETs. Leave empty for DrMOS stages or a "
+            "controller with integrated FETs.")
+        self.phase_ret.editingFinished.connect(self._on_phases)
+        self.phase_ret_label = QLabel("Phase low-side FETs")
+        form.addRow(self.phase_ret_label, self.phase_ret)
         self.min_v = QLineEdit()
         self.min_v.setPlaceholderText("optional - flags the sink if its pins sag below")
         self.min_v.editingFinished.connect(self._on_min_v)
@@ -426,6 +438,7 @@ class _Editor(QWidget):
             self.topo.setCurrentText(d.smps_topology or "-")
         self.phase_in.setText(", ".join(d.phase_in_des or []))
         self.phase_out.setText(", ".join(d.phase_out_des or []))
+        self.phase_ret.setText(", ".join(d.phase_ret_des or []))
         self.min_v.setText(format_value(d.min_voltage, "voltage")
                            if d.min_voltage is not None else "")
         self.max_v.setText(format_value(d.max_voltage, "voltage")
@@ -594,7 +607,7 @@ class _Editor(QWidget):
             w.setVisible(reg)
         for w in (self.eff, self.eff_label, self.topo, self.topo_label,
                   self.phase_in, self.phase_in_label, self.phase_out,
-                  self.phase_out_label):
+                  self.phase_out_label, self.phase_ret, self.phase_ret_label):
             w.setVisible(smps)
         for w in (*self._limit_edits.values(), *self._limit_labels):
             w.setVisible(reg)
@@ -732,9 +745,12 @@ class _Editor(QWidget):
             return
         stages = _designator_list(self.phase_in.text())
         inductors = _designator_list(self.phase_out.text())
-        if (stages, inductors) == (d.phase_in_des, d.phase_out_des):
+        lows = _designator_list(self.phase_ret.text())
+        if (stages, inductors, lows) == (d.phase_in_des, d.phase_out_des,
+                                         d.phase_ret_des):
             return
         d.phase_in_des, d.phase_out_des = stages, inductors
+        d.phase_ret_des = lows
         self._edited()
 
     def _on_min_v(self) -> None:

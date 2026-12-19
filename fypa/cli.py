@@ -69,7 +69,65 @@ else:
 # the separate display-only triangulation of powered-off copper.
 
 
-__version__ = "2.1.0"
+# The source tree's value is a placeholder. release.yml (from the tag) and
+# packaging/build_dist.bat (from `git describe`) overwrite this line in the
+# copy they build, so a frozen exe always carries a real version. It also
+# keys the frozen build's caches, so it must change from build to build.
+# Show users display_version(), not this.
+__version__ = "0.0.0+dev"
+
+_display_version: str | None = None
+
+
+def _git_describe(repo: Path) -> str | None:
+    """``git describe`` for *repo*, e.g. ``v2.7.0-4-g92a91d0-dirty`` (4
+    commits past v2.7.0, with uncommitted changes). None when *repo* is not
+    a git checkout or git is unavailable."""
+    if not (repo / ".git").exists():     # a worktree's .git is a file
+        return None
+    import subprocess
+    try:
+        out = subprocess.run(
+            ["git", "describe", "--tags", "--dirty", "--always", "--match", "v*"],
+            cwd=repo, capture_output=True, text=True, timeout=5,
+            # The GUI has no console; don't flash one for git.
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    text = out.stdout.strip()
+    return text if out.returncode == 0 and text else None
+
+
+def display_version() -> str:
+    """The version to show users (Help > About, --version, reports, exports).
+
+    A frozen exe reports the version stamped into it at build time. A source
+    checkout reports ``git describe`` instead, worked out once per session
+    (the code already loaded doesn't change), and falls back to the
+    placeholder when git can't say.
+    """
+    global _display_version
+    if _display_version is None:
+        described = None if getattr(sys, "frozen", False) else _git_describe(_REPO_ROOT)
+        _display_version = described or __version__
+    return _display_version
+
+
+class _VersionAction(argparse.Action):
+    """``--version``, resolved only when asked for so that ordinary runs
+    don't pay for a git call."""
+
+    def __init__(self, option_strings, dest=argparse.SUPPRESS,
+                 default=argparse.SUPPRESS, help="Show FYPA's version and exit"):
+        super().__init__(option_strings, dest=dest, default=default, nargs=0, help=help)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        try:
+            sys.stdout.write(f"FYPA {display_version()}\n")
+        except (AttributeError, OSError):    # windowed exe: no stdout
+            pass
+        parser.exit()
 
 
 # --- argparse setup -----------------------------------------------------------
@@ -88,8 +146,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("-d", "--debug", action="store_true",
                    help="Enable DEBUG-level logging")
-    p.add_argument("--version", action="version",
-                   version=f"FYPA {__version__}")
+    p.add_argument("--version", action=_VersionAction)
 
     sub = p.add_subparsers(dest="command", required=True)
 

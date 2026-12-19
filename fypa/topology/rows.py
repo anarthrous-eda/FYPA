@@ -295,6 +295,9 @@ class _TreeBuilder:
         # pre-merge net (upper) -> designators (upper) with a pin on it, for
         # rails merged through 0 Ω links; None = draw links as plain chips.
         self.premerge: dict[str, set[str]] | None = None
+        # merged rail net -> its pre-merge structure, once a branch on it
+        # has planned one (see _plan_split).
+        self.splits: dict[str, _Split] = {}
         # Cascade: a regulator is drawn inline where its input rail first
         # reaches it (in the feeding row) instead of on a row of its own.
         self.cascade = False
@@ -379,6 +382,34 @@ class _TreeBuilder:
                 side[des] = n
         return _Split(roots=roots, side=side, far=far, names=names)
 
+    def premerge_side(
+        self, part: _Part, net: str, port: str = "",
+    ) -> tuple[str, str] | None:
+        """``(pre-merge net upper, as written)`` that ``part`` (its ``port``,
+        when given) sits on along the merged rail ``net``, when that rail is
+        drawn split at its links: a SINK past ``R8`` is on ``VDD_CON``, not
+        the ``VDD`` the merge kept. A part with pins on several sides goes by
+        the net ``port``'s directive asked for. ``None`` when the rail isn't
+        split, ``part`` is one of its links, or no one side fits."""
+        sp = self.splits.get(net)
+        if sp is None or not self.premerge or part.self_bridge:
+            return None
+        des = _designator(part)
+        on = [n for n in sp.names if des in self.premerge.get(n, ())]
+        if len(on) > 1 and port:
+            term = (part.spec.get("terms") or {}).get(port) or {}
+            asked = str(term.get("requested_net") or "").upper()
+            on = [n for n in on if n == asked]
+        if len(on) != 1:
+            return None
+        return on[0], sp.names[on[0]]
+
+    def tag_text(self, part: _Part, port: _Port) -> str:
+        """What a tag on ``port`` reads: its pre-merge net when it has one
+        (:meth:`premerge_side`), else its rail."""
+        side = self.premerge_side(part, port.net, port.name)
+        return side[1] if side is not None else port.net
+
     def _far_port(self, part: _Part, near: list[str], label: str, net: str) -> str:
         """The port a link's far side is drawn from. The two ends of a link
         on one net are usually one port, so add the other end back."""
@@ -401,6 +432,8 @@ class _TreeBuilder:
             branch = queue.pop(0)
             if branch.split is None and not branch.pnet:
                 branch.split = self._plan_split(branch.net, branch.driver)
+                if branch.split is not None:
+                    self.splits.setdefault(branch.net, branch.split)
                 # The driver's side of a merged rail goes by its own
                 # pre-merge name (J4 → +12V_MEZZ → R80 → +12V_IN), not the
                 # name the merge kept.
@@ -658,7 +691,8 @@ def _node_shape(child: _Child, builder: _TreeBuilder) -> _Shape:
                 sides[p.name] = "right"
                 shape.tagged.append(p.name)
                 shape.right_tags = max(
-                    shape.right_tags, TAG_STUB + tag_width(truncate_label(p.net)))
+                    shape.right_tags, TAG_STUB + tag_width(truncate_label(
+                        builder.tag_text(part, p))))
         return shape
 
     branch_ports = set(child.branches)
@@ -711,7 +745,7 @@ def _node_shape(child: _Child, builder: _TreeBuilder) -> _Shape:
             continue
         shape.tagged.append(p.name)
         reach = (builder.tag_stub(sides[p.name] in volt_sides)
-                 + tag_width(truncate_label(p.net)))
+                 + tag_width(truncate_label(builder.tag_text(part, p))))
         if sides[p.name] == "left":
             shape.left_tags = max(shape.left_tags, reach)
         else:
@@ -817,6 +851,9 @@ class _Placer:
         self.max_x = 0.0
         # net -> point where it is drawn from (driver port), for tag targets
         self.net_home: dict[str, tuple[float, float]] = {}
+        # (merged net, pre-merge net upper) -> a link's far-side port, where
+        # that side of the rail is drawn from
+        self.far_home: dict[tuple[str, str], tuple[float, float]] = {}
         # regulator node_id -> list of (net, ref tag point)
         self.ref_points: dict[str, list[tuple[str, tuple[float, float]]]] = defaultdict(list)
         self.node_pos: dict[str, tuple[float, float]] = {}
@@ -954,6 +991,8 @@ class _Placer:
         """
         net = branch.net
         self.net_home.setdefault(net, (drv.x, drv.y))
+        if branch.pnet:
+            self.far_home.setdefault((net, branch.pnet), (drv.x, drv.y))
         taps: list[tuple[float, float]] = []
         cursor = top
         bottom = drv.y
@@ -1179,7 +1218,12 @@ class _Placer:
             far = child.branches.get(p.name)
             own = far is not None and (
                 far.pnet or (far.split is not None and far.split.root_label()))
-            plabel = far.label if own else p.label
+            if own:
+                plabel = far.label
+            elif side := self.builder.premerge_side(part, p.net, p.name):
+                plabel = side[1]   # the net its pins are on, before the merge
+            else:
+                plabel = p.label
             node.ports.append(TopologyPort(
                 terminal=p.name,
                 net=p.net,
@@ -1260,6 +1304,20 @@ class _Placer:
                     out.append((node.node_id, p.terminal, (p.x, p.y)))
         return out
 
+    def _others_on_side(
+        self, net: str, pnet: str, node_id: str,
+    ) -> list[tuple[str, str, tuple[float, float]]]:
+        """:meth:`_others_on_net`, but only parts on the pre-merge net
+        ``pnet`` (upper) of the merged rail ``net``."""
+        out = []
+        for nid, terminal, pos in self._others_on_net(net, node_id):
+            part = self.builder.parts.get(nid)
+            side = (self.builder.premerge_side(part, net, terminal)
+                    if part is not None else None)
+            if side is not None and side[0] == pnet:
+                out.append((nid, terminal, pos))
+        return out
+
     def resolve_tags(self) -> None:
         """Tag every port that is neither wired nor grounded."""
         for drv, branch in self.pending_ends:
@@ -1267,12 +1325,16 @@ class _Placer:
             # construction: that isn't "continues elsewhere".
             far = branch is not None and bool(branch.pnet)
             label = branch.label if far and branch is not None else drv.net
-            others = [] if far else self._others_on_net(drv.net, drv.node_id)
+            # A far side reaches only the parts on its own side - one already
+            # drawn on another rail (a SINK with a pin on each) "continues".
+            others = (self._others_on_side(drv.net, branch.pnet, drv.node_id)
+                      if far and branch is not None
+                      else self._others_on_net(drv.net, drv.node_id))
             if others:
                 where = ", ".join(f"{n}.{t}" for n, t, _ in others[:4])
                 self._add_tag_at_port(
-                    drv, drv.net, drv.net, kind="net",
-                    tooltip=f"{drv.net} - continues at {where}. Click to jump there.",
+                    drv, drv.net, label, kind="net",
+                    tooltip=f"{label} - continues at {where}. Click to jump there.",
                     target=others[0][2],
                 )
             elif n_add := self.builder.add_sink_count(drv.net, branch):
@@ -1307,6 +1369,16 @@ class _Placer:
                     port, port.net, port.net, kind=kind, tooltip=tip, target=target,
                 )
                 self.feed_tags.append((tag, part.node_id, port.net))
+                continue
+            # Past a link of a merged rail: name the pre-merge net its pins
+            # are on, and jump to that link's far side rather than the rail.
+            side = self.builder.premerge_side(part, port.net, port.terminal)
+            if side is not None and (where := self.far_home.get((port.net, side[0]))):
+                self._add_tag_at_port(
+                    port, port.net, side[1], kind="net", target=where,
+                    tooltip=(f"{side[1]} (part of {port.net}) - drawn past its "
+                             "link elsewhere. Click to jump there."),
+                )
                 continue
             home = self.net_home.get(port.net)
             if home is not None and (abs(home[0] - port.x) > 0.5 or abs(home[1] - port.y) > 0.5):

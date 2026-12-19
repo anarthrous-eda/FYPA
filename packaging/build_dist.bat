@@ -36,14 +36,41 @@ if exist build  rmdir /s /q build
 if exist dist   rmdir /s /q dist
 echo.
 
+REM Stamp `git describe` (e.g. v2.7.0-4-g92a91d0) into fypa\cli.py so the exe
+REM reports which code it was built from, as release.yml does with the tag.
+REM The frozen exe also keys caches on it. cli.py is backed up first and
+REM restored straight after PyInstaller, whether or not the build worked.
+set CLI_BACKUP=%TEMP%\fypa_build_cli.py.bak
+copy /y "fypa\cli.py" "%CLI_BACKUP%" >nul
+if errorlevel 1 (
+    echo ERROR: could not back up fypa\cli.py
+    pause ^& exit /b 1
+)
+uv run python "%~dp0stamp_version.py"
+if errorlevel 1 (
+    copy /y "%CLI_BACKUP%" "fypa\cli.py" >nul
+    echo ERROR: could not stamp the version into fypa\cli.py
+    pause ^& exit /b 1
+)
+echo.
+
 REM Run PyInstaller using the project spec file (lives next to this script).
 REM `uv run` ensures the synced .venv interpreter is used regardless of which
 REM shell / activation state the script was launched from.
 echo Running PyInstaller ...
 echo.
 uv run pyinstaller "%~dp0FYPA.spec"
+set BUILD_ERR=!errorlevel!
 
+copy /y "%CLI_BACKUP%" "fypa\cli.py" >nul
 if errorlevel 1 (
+    echo WARNING: could not restore fypa\cli.py from %CLI_BACKUP%
+    echo          - copy it back by hand before committing.
+) else (
+    del /q "%CLI_BACKUP%"
+)
+
+if !BUILD_ERR! neq 0 (
     echo.
     echo =========================================
     echo   BUILD FAILED -- see output above

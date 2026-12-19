@@ -567,9 +567,11 @@ their voltage between the same pads".
 In the FYPA editor a multi-phase regulator is one REGULATOR row with
 **Phase stages** and **Phase inductors** - see
 [Section 2](02-sources-and-sinks-editor.md#23-attaching-a-source-or-sink-to-a-component).
-There each phase is a power stage (its IN / GND pins) and an inductor (its
-OUT pins), with the same equal sharing; the FETs are not modelled one by
-one.
+There each phase is a power stage (its IN / GND pins) - or, for discrete
+FETs, a high-side FET (IN) and a low-side FET (GND) - and an inductor (its
+OUT pins), with the same equal sharing. The FETs' own resistance and the
+switch-node copper are not modelled there; for that, use `PDN_PHASE_NETS`
+with `PATH` parts in the schematic.
 
 ### `INVERTER` (motor / bridge driver)
 

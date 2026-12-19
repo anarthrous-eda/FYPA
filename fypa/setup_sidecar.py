@@ -56,7 +56,7 @@ _SCHEMATIC_SPEC_CLASSES = {"SourceSpec", "SinkSpec", "RegulatorSpec"}
 # Every net an entry can name, and every designator list it can reference.
 _NET_FIELDS = ("p_net", "n_net", "in_p_net", "in_n_net")
 _DES_FIELDS = ("p_des", "n_des", "sense_des", "sense_n_des",
-               "phase_in_des", "phase_out_des")
+               "phase_in_des", "phase_out_des", "phase_ret_des")
 _PIN_FIELDS = ("p_pins", "n_pins", "in_p_pins", "in_n_pins")
 # Anchor key holding the fingerprints of the other parts an entry names in
 # its designator lists ({upper designator: fingerprint}).

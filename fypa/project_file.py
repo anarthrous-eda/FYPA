@@ -152,6 +152,11 @@ class EditorDirective:
     # own part is the controller. ``None`` for a single-phase regulator.
     phase_in_des: list[str] | None = None
     phase_out_des: list[str] | None = None
+    # Discrete FETs: phase k's low-side FET, whose pads on the GND net carry
+    # that phase's returns; ``phase_in_des`` is then its high-side FET (its
+    # pads on the IN net draw the input). ``None`` when each stage carries
+    # its own returns (a DrMOS, or a controller with integrated FETs).
+    phase_ret_des: list[str] | None = None
     # Where the directive came from when a tool proposed it (e.g.
     # ``"autosetup"``), so the UI can say so. ``None`` = placed by hand.
     origin: str | None = None
@@ -162,14 +167,17 @@ class EditorDirective:
     name: str | None = None
 
     @property
-    def phases(self) -> list[tuple[str, str]]:
-        """``[(power stage, inductor), ...]`` per phase of a multi-phase
-        REGULATOR; empty when it has fewer than two, or the lists differ in
-        length (the Sources & Sinks checks say so)."""
+    def phases(self) -> list[tuple[str, str, str]]:
+        """``[(input part, return part, inductor), ...]`` per phase of a
+        multi-phase REGULATOR. The input part is the power stage (or the
+        high-side FET), the return part its low-side FET - the stage itself
+        when there is none. Empty when it has fewer than two phases or the
+        lists differ in length (the Sources & Sinks checks say so)."""
         a, b = self.phase_in_des or [], self.phase_out_des or []
-        if len(a) < 2 or len(a) != len(b):
+        r = self.phase_ret_des or a
+        if len(a) < 2 or len(a) != len(b) or len(r) != len(a):
             return []
-        return list(zip(a, b))
+        return list(zip(a, r, b))
 
     @property
     def display_name(self) -> str:
@@ -192,7 +200,7 @@ class EditorDirective:
                           if self.in_p_pins is not None else None)
         d["in_n_pins"] = (list(self.in_n_pins)
                           if self.in_n_pins is not None else None)
-        for name in ("phase_in_des", "phase_out_des"):
+        for name in ("phase_in_des", "phase_out_des", "phase_ret_des"):
             lst = getattr(self, name)
             d[name] = list(lst) if lst is not None else None
         return d
@@ -255,6 +263,7 @@ class EditorDirective:
                            if d.get("smps_topology") else None),
             phase_in_des=cls._coerce_pins(d.get("phase_in_des")),
             phase_out_des=cls._coerce_pins(d.get("phase_out_des")),
+            phase_ret_des=cls._coerce_pins(d.get("phase_ret_des")),
             origin=d.get("origin"),
             name=clean_marker_name(d.get("name")),
         )

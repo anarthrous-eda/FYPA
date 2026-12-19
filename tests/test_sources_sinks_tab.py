@@ -172,6 +172,11 @@ def test_the_phase_fields_show_for_a_switcher_and_reach_the_project(qapp):
     saved = v._project.editor_directives[0]
     assert saved.phase_in_des == ["U10", "U11"]
     assert saved.phase_out_des == ["L10", "L11"]
+    assert not ed.phase_ret.isHidden()
+    ed.phase_ret.setText("Q11, Q21")
+    ed._on_phases()
+    assert v._project.editor_directives[0].phase_ret_des == ["Q11", "Q21"]
+    ed.phase_ret.setText("")
     # Cleared again: a single-phase regulator.
     ed.phase_in.setText("")
     ed.phase_out.setText("")

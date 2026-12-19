@@ -65,7 +65,8 @@ def _show_about_dialog(parent: QWidget) -> None:
     """Help > About - a small themed dialog showing the version and a
     clickable link to the project's GitHub page."""
     try:
-        from fypa.cli import __version__ as fypa_version
+        from fypa.cli import display_version
+        fypa_version = display_version()
     except Exception:
         fypa_version = "unknown"
     t = _T()

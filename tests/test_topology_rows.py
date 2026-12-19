@@ -355,6 +355,51 @@ def test_merged_link_far_side_gets_its_own_add_handle() -> None:
         ("+ETH_2V5", "VOUT_2V5")]
 
 
+def test_sink_past_links_on_two_rails_is_named_and_linked_by_its_premerge_nets() -> None:
+    # U1 → VDD → R8 → VDD_CON → J1.P1 and U1 → PLL → R11 → PLL_CON → J1.P2,
+    # each merged into the regulator's net. J1 is drawn once (past R8), so
+    # its PLL port is a tag - named PLL_CON and jumping to R11's far side,
+    # which in turn "continues at J1", not "no sink on this side".
+    r8, r11 = _bridge("R8", "VDD"), _bridge("R11", "PLL")
+    r8["shorted_nets"] = "VDD ↔ VDD_CON"
+    r11["shorted_nets"] = "PLL ↔ PLL_CON"
+    j1 = _d("SINK", "J1", "1 A", P="VDD", N="GND")
+    j1["channel_index"] = 1
+    j1["terminals"]["P"]["requested_net"] = "VDD_CON"
+    j1b = _d("SINK", "J1", "1 A", P="PLL", N="GND")
+    j1b["channel_index"] = 2
+    j1b["terminals"]["P"]["requested_net"] = "PLL_CON"
+    md = _md(
+        _d("SOURCE", "J3", "5 V", P="VIN", N="GND"),
+        _d("REGULATOR", "U1", "V=1 V", IN_P="VIN", IN_N="GND", OUT_P="VDD", OUT_N="GND"),
+        _d("REGULATOR", "U1", "V=1.8 V", IN_P="VIN", IN_N="GND", OUT_P="PLL", OUT_N="GND"),
+        r8, r11, j1, j1b,
+    )
+    md["directives"][1]["channel_index"] = 1
+    md["directives"][2]["channel_index"] = 2
+    # J1 also has a sense pin on a third side of VDD: its ports still go by
+    # the net each asked for.
+    sides = {"VDD": {"U1", "R8"}, "VDD_CON": {"R8", "J1"}, "VDD_SEN": {"J1"},
+             "PLL": {"U1", "R11"}, "PLL_CON": {"R11", "J1"}}
+    model = build_topology_model(md, layout="rows", premerge_parts=sides)
+    j1_node, r11_node = _node(model, "J1"), _node(model, "R11")
+    labels = {p.net: p.label for p in j1_node.ports if p.net != GND_NET}
+    assert labels == {"VDD": "VDD_CON", "PLL": "PLL_CON"}
+    assert not any(t.kind == "end" for t in model.tags)
+    far = next(p for p in r11_node.ports if p.side == "right")
+    pll = next(p for p in j1_node.ports if p.net == "PLL")
+    pll_tags = [t for t in model.tags if t.kind == "net" and t.net == "PLL"]
+    assert [t.text for t in pll_tags] == ["PLL_CON", "PLL_CON"]
+    # One tag sits at J1's port and jumps to R11's far side; the other at
+    # R11's far side and jumps to J1.
+    by_target = {t.target: t for t in pll_tags}
+    assert set(by_target) == {(far.x, far.y), (pll.x, pll.y)}
+    assert "J1" in by_target[(pll.x, pll.y)].tooltip
+    # Without the pre-merge map nothing is renamed.
+    plain = build_topology_model(md, layout="rows")
+    assert {p.label for p in _node(plain, "J1").ports if p.net != GND_NET} == {"VDD", "PLL"}
+
+
 def test_no_add_handle_when_every_candidate_is_already_on_the_rail() -> None:
     model = build_topology_model(TREE, layout="rows", add_candidates={"+VDD": {"J1"}})
     assert not any(t.kind == "add" for t in model.tags)

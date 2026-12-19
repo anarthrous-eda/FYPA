@@ -433,4 +433,61 @@ def test_phases_round_trip_through_the_project_file() -> None:
     row = _mp_row()
     back = EditorDirective.from_dict(row.to_dict())
     assert back.phase_in_des == ["U10", "U11", "U12"]
-    assert back.phases == [("U10", "L10"), ("U11", "L11"), ("U12", "L12")]
+    # No low-side FETs: each stage carries its own returns.
+    assert back.phases == [("U10", "U10", "L10"), ("U11", "U11", "L11"),
+                           ("U12", "U12", "L12")]
+    row.phase_in_des = ["Q10", "Q20", "Q30"]
+    row.phase_ret_des = ["Q11", "Q21", "Q31"]
+    back = EditorDirective.from_dict(row.to_dict())
+    assert back.phase_ret_des == ["Q11", "Q21", "Q31"]
+    assert back.phases[0] == ("Q10", "Q11", "L10")
+
+
+def _discrete_loaded():
+    """Two phases from discrete FETs: per phase a high-side FET Qk0 (+12V,
+    switch node), a low-side FET Qk1 (switch node, GND) and an inductor Lk
+    (switch node, VCORE); J1 feeds +12V, U1 is the controller."""
+    nets = ["GND", "+12V", "VCORE", "SW_A", "SW_B"]
+    names = ["J1", "U1"]
+    pads = [("J1", "+12V", "1", 0), ("J1", "GND", "2", 1),
+            ("U1", "+12V", "1", 2), ("U1", "VCORE", "2", 3),
+            ("U1", "GND", "3", 4)]
+    for k, sw in enumerate(("SW_A", "SW_B"), start=1):
+        hs, ls, ind = f"Q{k}0", f"Q{k}1", f"L{k}"
+        names += [hs, ls, ind]
+        x = 10 * k
+        pads += [(hs, "+12V", "1", x), (hs, sw, "2", x + 1),
+                 (ls, sw, "1", x + 2), (ls, "GND", "2", x + 3),
+                 (ind, sw, "1", x + 4), (ind, "VCORE", "2", x + 5)]
+    raw = [SimpleNamespace(component_index=names.index(des),
+                           net_index=nets.index(net), designator=pad,
+                           center=Pt2D(x, 0), layer_id=1,
+                           is_through_hole=False)
+           for des, net, pad, x in pads]
+    extracted = SimpleNamespace(
+        nets=[SimpleNamespace(name=n) for n in nets],
+        pcb_components=[SimpleNamespace(designator=d) for d in names],
+        pads=raw, enabled_copper_layer_ids=lambda: [1])
+    return SimpleNamespace(extracted=extracted, annotations=AnnotationResult())
+
+
+def test_a_discrete_fet_phase_draws_at_its_high_side_and_returns_at_its_low_side():
+    loaded = _discrete_loaded()
+    row = _mp_row(phase_in_des=["Q10", "Q20"], phase_ret_des=["Q11", "Q21"],
+                  phase_out_des=["L1", "L2"])
+    warn = apply_editor_directives(loaded, [_src12(), row])
+    assert not [w for w in warn if "skipped" in w], warn
+    (reg,) = _specs(loaded, RegulatorSpec)
+    assert reg.phase_share == pytest.approx(0.5)
+    # Phase 1: input at Q10's +12V pad (x 10), returns at Q11's GND pad
+    # (x 13), output at L1's VCORE pad (x 15).
+    assert [p.point.x for p in reg.in_p.pins] == [10]
+    assert [p.point.x for p in reg.in_n.pins] == [13]
+    assert [p.point.x for p in reg.out_n.pins] == [13]
+    assert [p.point.x for p in reg.out_p.pins] == [15]
+    legs = {leg.kind: leg for leg in reg.switch_path_legs}
+    # Phase 2: from Q21's GND pad (x 23) to L2 (x 25); input Q20 (x 20).
+    assert [p.point.x for p in legs["phase"].p.pins] == [23]
+    assert [p.point.x for p in legs["phase"].n.pins] == [25]
+    assert [p.point.x for p in legs["phase_in"].p.pins] == [20]
+    assert [p.point.x for p in legs["phase_in"].n.pins] == [23]

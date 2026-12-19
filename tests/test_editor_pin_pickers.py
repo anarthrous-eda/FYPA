@@ -156,6 +156,14 @@ def test_multi_phase_fields_apply_and_reload(viewer):
     assert (d.phase_in_des, d.phase_out_des) == (["J1", "J2"], ["U1", "U1"])
     v = _open(viewer)
     assert v._ef_phase_in.text() == "J1, J2"
+    # Discrete FETs: one low-side FET per high-side FET.
+    v._ef_phase_ret.setText("J2")
+    v._on_editor_apply()
+    assert "one low-side FET per high-side FET" in v._ef_status.text()
+    v._ef_phase_ret.setText("J2, J1")
+    v._on_editor_apply()
+    (d,) = v._project.editor_directives
+    assert d.phase_ret_des == ["J2", "J1"]
 
 
 def test_apply_with_all_ticked_stores_none(viewer):

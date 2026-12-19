@@ -771,3 +771,47 @@ def test_a_multi_phase_ldo_is_refused_and_switching_type_drops_phases() -> None:
     assert any("is a switcher" in i.text for i in issues)
     M.set_supply_type(row, "LDO")
     assert row.phase_in_des is None and row.phase_out_des is None
+
+
+def _discrete_view():
+    from fypa.autosetup.design import DesignView, Part, Pin
+
+    def part(des, *nets):
+        return Part(designator=des, logical=des, params={},
+                    pins=[Pin(pad=str(i), name=str(i), net=n, sch_net=n)
+                          for i, n in enumerate(nets, 1)])
+
+    parts = [part("U1", "+12V", "VCORE", "GND")]
+    for k, sw in enumerate(("SW_A", "SW_B"), start=1):
+        parts += [part(f"Q{k}0", "+12V", sw), part(f"Q{k}1", sw, "GND"),
+                  part(f"L{k}", sw, "VCORE")]
+    return DesignView(parts=parts, net_names=["+12V", "VCORE", "GND",
+                                              "SW_A", "SW_B"])
+
+
+def _discrete_row(**kw):
+    fields = {"phase_in_des": ["Q10", "Q20"], "phase_ret_des": ["Q11", "Q21"],
+              "phase_out_des": ["L1", "L2"]}
+    fields.update(kw)
+    return _multiphase_row(**fields)
+
+
+def test_a_discrete_fet_multi_phase_row_is_accepted() -> None:
+    assert M.validate([_entry(_discrete_row())], _discrete_view()) == []
+
+
+def test_a_high_side_fet_alone_points_at_the_low_side_list() -> None:
+    row = _discrete_row(phase_ret_des=None)
+    issues = M.validate([_entry(row)], _discrete_view())
+    assert any("Q10 has no pin on GND - for discrete FETs list the low-side"
+               in i.text for i in issues), issues
+
+
+@pytest.mark.parametrize(("kw", "words"), [
+    ({"phase_ret_des": ["Q11"]}, "one low-side FET per high-side FET"),
+    ({"phase_ret_des": ["Q11", "Q20"]}, "low-side FET Q20 has no pin on GND"),
+    ({"phase_ret_des": ["Q11", "Q99"]}, "low-side FET Q99 isn't on the board"),
+])
+def test_discrete_fet_rows_are_checked(kw, words) -> None:
+    issues = M.validate([_entry(_discrete_row(**kw))], _discrete_view())
+    assert any(words in i.text and i.level == "error" for i in issues), issues
