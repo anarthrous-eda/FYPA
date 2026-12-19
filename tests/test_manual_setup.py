@@ -260,6 +260,23 @@ def test_a_load_reaching_its_net_through_a_series_link_warns_not_errors() -> Non
     assert any("reaches +3V3 through a series link" in i.text for i in issues)
 
 
+def test_parts_on_a_shorted_net_are_listed_with_their_own_net() -> None:
+    import dataclasses
+    view = dataclasses.replace(_board(), bridges=[("+3V3", "+3V3_SW")])
+    rows = M.parts_on_bridged_nets(view, "+3V3", prefer="load", taken={"u5"})
+    assert ("U5", "+3V3_SW") in [(des, on) for des, _label, on in rows]
+    here = {p.designator for p in view.parts_on("+3V3")}
+    assert not here & {des for des, _label, _on in rows}
+    label = next(lab for des, lab, _on in rows if des == "U5")
+    assert "- on +3V3_SW (shorted)" in label and "already a sink there" in label
+    # And the other way round.
+    back = M.parts_on_bridged_nets(view, "+3V3_SW")
+    assert {des for des, _l, on in back if on == "+3V3"} >= here - {
+        p.designator for p in view.parts_on("+3V3_SW")}
+    # No short, no rows.
+    assert M.parts_on_bridged_nets(_board(), "+3V3") == []
+
+
 def test_pre_merge_net_names_validate_on_the_schematic_view() -> None:
     """Deimos: R1 (0 Ω) merged a module's VOUT_PS1V8 into +PS_1V8. Auto setup
     names the module's output as drawn; on the merged view U9 has no pin on

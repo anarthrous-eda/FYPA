@@ -742,3 +742,76 @@ def test_editor_sense_pins_round_trip():
         ["U6"], ["3"], ["U6"], ["2"])
     bare = EditorDirective.from_dict({"role": "REGULATOR", "p_net": "+3V3"})
     assert bare.sense_pins is None and bare.sense_n_pins is None
+
+
+# ---------------------------------------------------------------------------
+# pdn_loop_blockers - the reasons behind a False has_closed_pdn_loop, for the
+# Run button's tooltip and its "Nothing to solve" refusal.
+# ---------------------------------------------------------------------------
+
+from fypa.editor_directives import pdn_loop_blockers  # noqa: E402
+
+
+def _reg(des: str, out: str, inn: str, v: float | None) -> EditorDirective:
+    return EditorDirective(kind="component", role="REGULATOR", designator=des,
+                           p_net=out, n_net="GND", in_p_net=inn,
+                           in_n_net="GND", voltage=v)
+
+
+def _sink(des: str, net: str) -> EditorDirective:
+    return EditorDirective(kind="component", role="SINK", designator=des,
+                           p_net=net, n_net="GND", single_net=False,
+                           current=1.0)
+
+
+def test_blockers_are_empty_when_a_rail_can_be_solved():
+    eds = [_free("SOURCE", p_net="+5V", voltage=5.0),
+           _free("SINK", p_net="+5V", current=1.0)]
+    assert pdn_loop_blockers(_loaded(["+5V"]), eds) == []
+
+
+def test_blockers_trace_an_unfed_regulator_back_to_the_missing_source():
+    """The case that hid behind "add a SINK": U1 makes VDD from VDDIO, J6
+    loads VDD, and nothing supplies VDDIO."""
+    loaded = _loaded(["GND", "VDDIO", "Vdd"])
+    reasons = pdn_loop_blockers(loaded, [_reg("U1", "VDD", "VDDIO", 1.1),
+                                         _sink("J6", "VDD")])
+    assert reasons[0].startswith("There is no SOURCE anywhere")
+    # The net's own spelling, not the upper-cased match key.
+    assert reasons[1] == ("Regulator U1 (VDDIO to Vdd): nothing supplies its "
+                          "input VDDIO. Add a SOURCE on VDDIO.")
+    assert reasons[2] == ("Sink J6 on Vdd: the regulator that supplies it "
+                          "(U1) has no supply itself.")
+    assert len(reasons) == 3
+
+
+def test_a_regulator_set_to_zero_or_below_is_left_out_as_the_solve_does():
+    loaded = _loaded(["GND", "+12V", "VDDHVPLL"])
+    # Returns through GND like the regulator it feeds: an ideal-return feed
+    # could not take U1's input current back (open_loop.COPPER_LOAD).
+    feed = _free("SOURCE", p_net="+12V", n_net="GND", single_net=False,
+                 voltage=12.0)
+    for v in (0.0, -1.0):
+        eds = [feed, _reg("U1", "VDDHVPLL", "+12V", v), _sink("J8", "VDDHVPLL")]
+        assert has_closed_pdn_loop(loaded, eds) is False
+        reasons = pdn_loop_blockers(loaded, eds)
+        assert reasons[-1] == (
+            f"U1: the REGULATOR row for VDDHVPLL is set to {v:g} V. A "
+            "regulator's output must be above 0 V, so it is left out.")
+        assert any(r.startswith("Sink J8 on VDDHVPLL: nothing supplies")
+                   for r in reasons)
+    eds = [feed, _reg("U1", "VDDHVPLL", "+12V", 1.0), _sink("J8", "VDDHVPLL")]
+    assert has_closed_pdn_loop(loaded, eds) is True
+
+
+def test_blockers_name_a_source_with_nothing_to_draw_from_it():
+    reasons = pdn_loop_blockers(_loaded(["+5V"]),
+                                [_free("SOURCE", p_net="+5V", voltage=5.0,
+                                       name="S1")])
+    assert reasons == ["Source marker S1 on +5V: nothing draws current from "
+                       "this rail. Add a SINK on it."]
+
+
+def test_blockers_with_nothing_set_up_say_so():
+    assert pdn_loop_blockers(_loaded(["+5V"]), []) == [
+        "There are no sources, regulators or sinks yet."]

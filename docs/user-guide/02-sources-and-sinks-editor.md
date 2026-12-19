@@ -450,7 +450,19 @@ tooltip says why). Click it, press `F5`, or choose **File > Run** to
 re-run the solver with the current editor directives applied. While the
 result is up to date a plain click does nothing and **File > Run** and
 `F5` are off, but **Ctrl+click** on the button solves again anyway, in
-case a change went unnoticed. The solve reuses
+case a change went unnoticed.
+
+Run also goes grey when FYPA's own checks find nothing it could solve:
+no rail with both a supply and a load (a regulator whose input nothing
+supplies, say), or a Sources & Sinks row with an error. Its tooltip lists
+the reasons, a plain click shows them on a notification, and the
+**Design issues** panel lists them as **Nothing to solve**. **Ctrl+click**
+runs the solver anyway; if it can't run, its message gives the reasons
+first, then the setup rows it left out.
+
+A window opened from a saved result loads the design behind it in the
+background, with a progress notification, so these checks work without a
+click. Pressing Run before that load is done waits for it. The solve reuses
 the cached design extraction (geometry, net lookup, mesh) so it is
 significantly faster than a cold load - typically a few seconds rather
 than the tens of seconds of the first launch.
@@ -596,6 +608,9 @@ keep their setup.
 | Run button never appears                                                    | No editor edits are pending, or none have been Applied yet.                  | Edits must be **Applied** (not just typed into the form) to mark the project dirty. |
 | `Editor rail '+5V': single-net SINK(s) with no SOURCE - no current can flow` | A single-net sink was placed on a rail with no single-net source.            | Add a single-net SOURCE on the same rail, or switch the sink to two-net mode. |
 | `A sink marker on rail '+5V' has an ideal return, but the rail is supplied through copper …` | A single-net sink on a rail whose supplies all return through copper (e.g. a saved setup from before this was checked). The sink is left out of the solve. | Switch the sink to two-net mode with the rail's return net (e.g. GND) as its N net, or give the rail a single-net SOURCE. |
+| `Source J3 on rail 'VDDIO' has an ideal return (no ground net), but U1 … return through GND copper …` | A single-net SOURCE feeding a regulator, a sink or a shunt that returns through copper (GND). That current cannot get back to the source's ideal 0 V node, so the rail has no valid solution. The source and everything it feeds are left out. | Switch the source to two-net mode with GND as its N net. For a single-pin jack, put the N side on the matching GND jack (N part). |
+| `R4: VDD_CON and VDD are already one net - they were joined by R8, R9 …` | Another 0 Ω link between the same two nets was auto-bridged. That merges the nets when the design loads, so the SERIES row would join a net to itself. | Give the links it names a resistance on the Bridges tab (this stops the merge), or delete the row. |
+| Design issues shows **Solve unreliable**, or every voltage on a rail is huge (megavolts) and flat | The solve did not converge: usually a current loop that cannot close. | See the solver's worst-residual lines in the Messages tab, and check the setup for an ideal return paired with a GND return. |
 | `P net '+5V' not found on the board; skipped`                                | The chosen net name does not exist in the current PCB extraction.            | Re-check the net name against the dropdown options - only nets present on the PCB are listed. |
 | Form opens read-only with an Unlock button even though I want a fresh directive | The component already has a schematic `PDN_*` directive.                   | Click **Unlock** - see 2.5.                                                  |
 | `SERIES` option missing from the role dropdown                                | A free marker is selected (SERIES is component-bound only).                  | Click the component instead, or pick a different role.                       |

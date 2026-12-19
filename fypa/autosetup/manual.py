@@ -774,6 +774,49 @@ def reach_through_series(view: DesignView, part: Part, net: str,
     return None
 
 
+def parts_on_bridged_nets(view: DesignView, net: str, *, prefer: str = "",
+                          taken: Collection[str] = (),
+                          ) -> list[tuple[str, str, str]]:
+    """``(designator, label, its net)`` for parts with no pin on ``net`` but
+    a pin on a net shorted to it (a SERIES directive, a Net Tie / 0 Ω
+    auto-bridge, a link the loader absorbed), ordered as
+    :func:`parts_on_net`. ``its net`` is the shorted net the part has the
+    most pins on: a sink on that part belongs on that net, since the solve
+    finds its pads by net."""
+    find = _bridge_groups(view)
+    target = find(net)
+    here = {p.designator.upper() for p in view.parts_on(net)}
+    others = sorted({n for p in view.parts for n in p.nets()
+                     if n.upper() != net.upper() and not view.is_gnd(n)
+                     and find(n) == target})
+    if not others:
+        return []
+    taken_up = {t.upper() for t in taken}
+    rows = []
+    for part in view.parts:
+        if part.designator.upper() in here:
+            continue
+        counts = [(len(part.pins_on(n)), n) for n in others]
+        counts = [c for c in counts if c[0]]
+        if not counts:
+            continue
+        n, on = max(counts, key=lambda c: (c[0], c[1]))
+        if prefer == "supply":
+            kind = 0 if part.prefix in IC_PREFIXES | CONNECTOR_PREFIXES else 1
+        elif prefer == "load":
+            kind = 0 if part.prefix in IC_PREFIXES else 1
+        else:
+            kind = 0
+        is_taken = part.designator.upper() in taken_up
+        label = (f"{part.designator}  {part.mpn or part.value_text}".rstrip()
+                 + f"  ({n})  - on {on} (shorted)")
+        if is_taken:
+            label += ", already a sink there"
+        rows.append(((is_taken, kind, -n, part.designator), part.designator, label, on))
+    rows.sort()
+    return [(des, label, on) for _k, des, label, on in rows]
+
+
 def validate(entries: list[Entry], view: DesignView,
              bridges: Sequence[tuple[str, str]] = ()) -> list[Issue]:
     issues: list[Issue] = []

@@ -26,6 +26,10 @@ from fypa.viewer.theme import _T, current_theme_mode
 from fypa.viewer.widgets import _ClickAbsorbingPanel
 
 
+
+#: Design issue kind: the setup has no rail the solver could run.
+NOTHING_TO_SOLVE = "nothing-to-solve"
+
 class _EditorModeMixin:
     """Editor mode: entering / leaving it and its viewport buttons."""
 
@@ -372,9 +376,27 @@ class _EditorModeMixin:
         design to inspect (a viewer opened from a bare pickle) or the check
         itself fails, so the button never gets stuck disabled for a solve
         the worker could actually run."""
+        return not self._run_blockers()
+
+    def _run_blocker_design_issues(self) -> list:
+        """:meth:`_run_blockers` as Design issues, one per reason, so the
+        panel says why Run is grey before Run is pressed."""
+        reasons = self._run_blockers()
+        if not reasons:
+            return []
+        from fypa.design_issues import WARNING, DesignIssue
+        return [DesignIssue(WARNING, NOTHING_TO_SOLVE, "Nothing to solve", r)
+                for r in reasons]
+
+    def _run_blockers(self) -> list[str]:
+        """Why nothing on the design can be solved, one reason per line
+        (:func:`fypa.editor_directives.pdn_loop_blockers`); empty when a rail
+        can be solved - or when there is no design in memory to check, or
+        the check fails, so Run is never held back by a check that could
+        not run."""
         loaded = getattr(self, "_loaded_project", None)
         if loaded is None:
-            return True
+            return []
         project = getattr(self, "_project", None)
         editor_directives = (
             list(project.editor_directives) if project is not None else []
@@ -394,15 +416,15 @@ class _EditorModeMixin:
             return c.name if c is not None else None
 
         try:
-            from fypa.editor_directives import has_closed_pdn_loop
-            return has_closed_pdn_loop(
+            from fypa.editor_directives import pdn_loop_blockers
+            return pdn_loop_blockers(
                 loaded, editor_directives, p_net_resolver=_named_copper_at,
             )
         except Exception:
-            logging.getLogger(__name__).debug(
-                "closed-loop check failed; enabling Solve", exc_info=True,
+            logging.getLogger(__name__).warning(
+                "closed-loop check failed; leaving Run on", exc_info=True,
             )
-            return True
+            return []
 
     def _on_adaptive_gain_toggled(self, _checked: bool) -> None:
         # This design's choice, used by its next solve. The default for new

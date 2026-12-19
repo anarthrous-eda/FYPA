@@ -254,8 +254,9 @@ def test_topology_panel_covers_the_view_greys_solve_keeps_whatif(qapp):
     assert panel.geometry() == v._topology_view.viewport().geometry()
     # What-If stays selectable, like the Board's: its panel says why.
     assert v._topology_whatif_btn.isEnabled()
-    # Solve is greyed out and says what is missing.
-    assert not v._solve_btn.isEnabled()
+    # Run is greyed out and says what is missing (a Ctrl+click still
+    # reaches it, to solve anyway).
+    assert v._solve_btn.blocked
     assert "nothing to solve yet" in v._solve_btn.toolTip().lower()
 
     v.solveable = True

@@ -542,6 +542,9 @@ class PdnViewer(
         self._whatif_after_base_solve(project=self._project)
         if (self.metadata or {}).get("mesh_failures"):
             _activate_mesh_failure_layer(self)
+        # Opened from a saved result: load the design behind it in the
+        # background (on a progress toast), so the setup checks see it.
+        self._schedule_background_design_load()
         self._render()
         # Pay the one full GC pass over the freshly loaded solution now,
         # while the window is still opening, instead of on the user's first
@@ -1057,6 +1060,10 @@ class PdnViewer(
                             exc_info=True)
             from fypa.viewer.heap import settle_heap
             settle_heap("solve result applied")
+            # A result opened without its design (a project file, a cached
+            # import): load it in the background, as on opening a window.
+            if self._design_in_memory() is None:
+                self._schedule_background_design_load()
             return True
         except Exception as e:
             log.exception("Failed to apply solve result in place")

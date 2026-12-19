@@ -378,9 +378,16 @@ class BoardScene(QObject):
         has_parts = bool((md or {}).get("components") or getattr(extract, "component_bodies", ()))
         load = (show_art or (three and bodies and has_parts)) and extract is None
         if load and md and md.get("prjpcb_path") and md.get("source_kind") != "gerber":
-            variant = getattr(w._project, "variant", None)
-            no_bridge = set(getattr(w._project, "no_auto_bridge", None) or ()) or None
-            self.request("design", lambda m, x: design_extract(m, variant, no_bridge))
+            loading = getattr(w, "_design_loading", None)
+            if loading is not None and loading():
+                # The window is loading the whole design already: wait for
+                # it (its arrival changes the extract, which starts this
+                # scene afresh) rather than reading the board twice.
+                self.pending.add("design")
+            else:
+                variant = getattr(w._project, "variant", None)
+                no_bridge = set(getattr(w._project, "no_auto_bridge", None) or ()) or None
+                self.request("design", lambda m, x: design_extract(m, variant, no_bridge))
         if show_art and md and "design" not in self.pending:
             kind = (md or {}).get("source_kind")
             variant = getattr(getattr(w, "_project", None), "variant", None)

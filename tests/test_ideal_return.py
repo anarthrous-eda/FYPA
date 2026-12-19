@@ -169,3 +169,131 @@ def test_restore_notice_lists_a_stranded_sink(monkeypatch) -> None:
     assert shown["title"] == "Saved setup restored - check these entries"
     assert len(shown["rows"]) == 1 and "give it GND as its ground" in shown["rows"][0]
     assert project.editor_directives == [sink]
+
+
+# --- the mirror: a source with an ideal return --------------------------------
+#
+# Found on the Signaloid Dreadnought carrier: a single-net SOURCE (J3, 5 V on
+# VDDIO) fed two regulators that return through GND. The current they draw
+# from VDDIO cannot get back to J3's ideal 0 V node, so the rail has no
+# consistent solution: both direct solves failed and the best-effort result
+# read -1.78 MV on every rail, with no warning before or after the solve.
+
+
+def test_ideal_source_feeding_a_copper_return_regulator_is_left_out() -> None:
+    items = [OL.Item("source", out={"VDDIO"}, ideal=True),
+             OL.Item("regulator", out={"VDD"}, inp={"VDDIO"}, ret={"GND"}),
+             OL.Item("sink", inp={"VDD"}, ret={"GND"})]
+    dropped, rails = OL.analyse(items)
+    # The source is the cause; the regulator and its load follow from it.
+    assert dropped == {0: OL.COPPER_LOAD, 1: OL.INPUT_UNFED, 2: OL.NO_SUPPLY}
+    assert OL.copper_loads(items, rails, {"VDDIO"}) == [1]
+    assert OL.ideal_feeders(items, dropped, rails, {"VDDIO"}) == [0]
+    assert OL.ideal_feeders(items, dropped, rails, {"VDD"}) == []
+
+
+def test_ideal_source_with_a_sink_to_ground_is_left_out() -> None:
+    items = [OL.Item("source", out={"A"}, ideal=True),
+             OL.Item("sink", inp={"A"}, ret={"GND"})]
+    assert OL.analyse(items)[0] == {0: OL.COPPER_LOAD, 1: OL.NO_SUPPLY}
+
+
+def test_ideal_source_with_a_shunt_to_ground_is_left_out() -> None:
+    items = [OL.Item("source", out={"A"}, ideal=True),
+             OL.Item("sink", inp={"A"}, ideal=True),
+             OL.Item("series", out={"A"}, inp={"GND"}),
+             # Another rail, so GND is somebody's return net.
+             OL.Item("source", out={"B"}, ret={"GND"}),
+             OL.Item("sink", inp={"B"}, ret={"GND"})]
+    dropped, rails = OL.analyse(items)
+    assert dropped == {0: OL.COPPER_LOAD, 1: OL.NO_SUPPLY}
+    assert OL.copper_loads(items, rails, {"A"}) == [2]
+
+
+def test_an_ideal_sink_beside_a_copper_load_does_not_rescue_the_source() -> None:
+    """The ideal sink's current comes back; the regulator's still cannot."""
+    items = [OL.Item("source", out={"A"}, ideal=True),
+             OL.Item("sink", inp={"A"}, ideal=True),
+             OL.Item("regulator", out={"B"}, inp={"A"}, ret={"GND"}),
+             OL.Item("sink", inp={"B"}, ret={"GND"})]
+    assert OL.analyse(items)[0][0] == OL.COPPER_LOAD
+
+
+def test_ideal_source_is_fine_beside_a_copper_return_supply() -> None:
+    """A supply that returns through GND carries the GND-return loads; the
+    ideal source then only has to carry the ideal sink's current."""
+    items = [OL.Item("source", out={"A"}, ideal=True),
+             OL.Item("sink", inp={"A"}, ideal=True),
+             OL.Item("source", out={"A"}, ret={"GND"}),
+             OL.Item("sink", inp={"A"}, ret={"GND"})]
+    assert OL.analyse(items)[0] == {}
+    # A regulator's output on the rail counts the same way.
+    items = [OL.Item("source", out={"IN"}, ret={"GND"}),
+             OL.Item("regulator", out={"A"}, inp={"IN"}, ret={"GND"}),
+             OL.Item("source", out={"A"}, ideal=True),
+             OL.Item("sink", inp={"A"}, ideal=True),
+             OL.Item("sink", inp={"A"}, ret={"GND"})]
+    assert OL.analyse(items)[0] == {}
+
+
+def test_a_load_left_out_for_another_reason_does_not_blame_the_source() -> None:
+    """The regulator has nothing on its output, so it goes first; the source
+    is then simply unloaded, not short of a return."""
+    items = [OL.Item("source", out={"A"}, ideal=True),
+             OL.Item("regulator", out={"B"}, inp={"A"}, ret={"GND"})]
+    assert OL.analyse(items)[0] == {1: OL.NO_LOAD, 0: OL.NO_LOAD}
+
+
+def _dreadnought_like(*, source_ground: bool) -> list[EditorDirective]:
+    """J1 (single pin) feeds U1 (+12V to +3V3, returns to GND); U2 loads +3V3."""
+    src = EditorDirective(kind="component", role="SOURCE", designator="J1",
+                          single_net=not source_ground, p_net="+12V",
+                          n_net="GND" if source_ground else None, voltage=12.0)
+    load = EditorDirective(kind="component", role="SINK", designator="U2",
+                           single_net=False, p_net="+3V3", n_net="GND",
+                           current=1.0)
+    return [src, _reg("U1", "+3V3", "+12V", 3.3, regulator_type="LDO"), load]
+
+
+def test_run_button_explains_an_ideal_source_feeding_a_regulator() -> None:
+    from fypa.editor_directives import has_closed_pdn_loop, pdn_loop_blockers
+
+    eds = _dreadnought_like(source_ground=False)
+    assert has_closed_pdn_loop(_loaded(), eds) is False
+    reasons = pdn_loop_blockers(_loaded(), eds)
+    assert reasons == [
+        "Source J1 on +12V has an ideal return (no ground net), but U1 on "
+        "that rail returns through GND, so that current cannot get back to "
+        "the source. Give it a ground net (GND).",
+        "Regulator U1 (+12V to +3V3): its input +12V is supplied only by J1, "
+        "which is left out (see above).",
+        "Sink U2 on +3V3: the regulator that supplies it (U1) has no supply "
+        "itself.",
+    ]
+    # Given its ground, the same setup is a closed loop.
+    fixed = _dreadnought_like(source_ground=True)
+    assert has_closed_pdn_loop(_loaded(), fixed) is True
+    assert pdn_loop_blockers(_loaded(), fixed) == []
+
+
+def test_solve_refuses_an_ideal_source_feeding_a_regulator_and_says_why() -> None:
+    from fypa.altium.loader import _analyze_open_loop_rails, solve_blocker_reasons
+
+    loaded = _loaded()
+    assert apply_editor_directives(loaded, _dreadnought_like(source_ground=False)) == []
+    directives = loaded.annotations.directives
+    excluded, warnings = _analyze_open_loop_rails(
+        directives, loaded.extracted.nets, loaded.extracted)
+    # Nothing is left to solve: the source, the regulator and the load.
+    assert excluded == set(range(len(directives)))
+    reasons = solve_blocker_reasons(loaded)
+    assert reasons[0].startswith(
+        "Source J1 on rail '+12V' has an ideal return (no ground net), but "
+        "U1 on that rail returns through GND copper")
+    assert reasons[0].endswith("Give the source a ground net (GND).")
+    assert any("supplied only by J1, which is left out" in r for r in reasons)
+    assert not any("nothing supplies" in r for r in reasons)
+
+    loaded = _loaded()
+    apply_editor_directives(loaded, _dreadnought_like(source_ground=True))
+    assert solve_blocker_reasons(loaded) == []

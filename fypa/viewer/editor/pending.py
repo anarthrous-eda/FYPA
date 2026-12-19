@@ -231,22 +231,17 @@ class _PendingRailsMixin:
         editor directives) - in that case the editor-directive list is
         simply empty and the solve runs with the new parameters.
 
-        *force*: a Ctrl+click on the Run button while the result is up to
-        date - solve again anyway, so long as there is a rail to solve and
-        no setup row has an error."""
-        forced = (force and self._has_solveable_directives()
-                  and not getattr(self, "_sources_sinks_errors", list)())
+        *force*: a Ctrl+click on the Run button while it is grey - solve
+        anyway. The window's own checks (a rail to solve, setup rows without
+        errors) are skipped: if one of them is wrong it must not stop a
+        solve, and if it is right the solver says why it can't run."""
+        forced = bool(force)
         if not forced and not self._resolve_button_enabled():
             refuse = getattr(self, "_sources_sinks_solve_refusal", None)
             if refuse is not None and refuse():
                 return
             if not self._has_solveable_directives():
-                QMessageBox.information(
-                    self, "Nothing to solve",
-                    "The design has no closed PDN rail to solve: it needs a "
-                    "<b>SOURCE</b> and a <b>SINK</b> on the same rail.\n\n"
-                    "Switch on Edit to place them, then press Run.",
-                )
+                self._show_nothing_to_solve()
                 return
             QMessageBox.information(
                 self, "Solve is up to date",
@@ -314,8 +309,9 @@ class _PendingRailsMixin:
         )
         # Enabled only because the Bridges tab changed which nets exist, with
         # no rail to solve yet: rebuild the design (nets, merges, Bridges
-        # rows) without solving, instead of failing on "not solveable".
-        load_only = not self._has_solveable_directives()
+        # rows) without solving, instead of failing on "not solveable". A
+        # forced run solves: the user asked for the solver's own answer.
+        load_only = not forced and not self._has_solveable_directives()
         if load_only:
             dialog_title = "Rebuilding design"
             dialog_text = ("Rebuilding the design with your Bridges changes…\n"
@@ -338,6 +334,26 @@ class _PendingRailsMixin:
             dialog_text=dialog_text,
             dialog_width_scale=dialog_width_scale,
         )
+
+    def _show_nothing_to_solve(self) -> None:
+        """Refuse a Run with nothing to solve, saying why."""
+        import html
+
+        reasons = list(self._run_blockers() or [])
+        if reasons:
+            items = "".join(f"<li>{html.escape(r)}</li>" for r in reasons)
+            body = (f"<p>Nothing on this design can be solved yet:</p>"
+                    f"<ul>{items}</ul>")
+        else:
+            body = ("<p>The design has no closed PDN rail to solve: it needs "
+                    "a <b>SOURCE</b> and a <b>SINK</b> on the same rail. "
+                    "Switch on Edit to place them, then press Run.</p>")
+        box = QMessageBox(QMessageBox.Information, "Nothing to solve", "",
+                          QMessageBox.Ok, self)
+        box.setTextFormat(Qt.RichText)
+        box.setText(body + "<p>Ctrl+click <b>Run</b> to run the solver "
+                    "anyway.</p>")
+        box.exec()
 
     def _solve_setup_or_none(self) -> tuple[list, list] | None:
         """``(editor directives, copper names)`` to solve with, or ``None``

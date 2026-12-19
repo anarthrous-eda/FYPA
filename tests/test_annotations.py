@@ -4467,9 +4467,58 @@ def test_format_solve_blockers_lists_errors():
     text = format_solve_blockers(loaded)
     assert "Project is not solveable" in text
     assert "PDN3_PINS" in text
-    assert "PDN2_PIN" in text
-    assert "no SOURCE or REGULATOR" in text
+    assert "There is no SOURCE, REGULATOR or SINK yet." in text
+    # Load notes are counted and pointed at, not listed.
+    assert "PDN2_PIN" not in text
+    assert "1 other note from loading the design" in text
+    assert "Messages tab" in text
     assert "fypa.log" in text
+
+
+def _unfed_regulator_loaded():
+    """U5 makes 3V3 from 12V, J6 loads 3V3 - and nothing supplies 12V."""
+    nets = ["GND", "12V", "3V3"]
+    loaded = _fake_loaded([_two_terminal_sink(2, 0, "J6"), _reg_spec(2, 1, 0)],
+                          nets)
+    loaded.extracted.enabled_copper_layer_ids = lambda: [1]
+    loaded.extracted.pcb_components = []
+    return loaded
+
+
+def test_a_sink_stranded_by_an_unfed_regulator_says_so():
+    """Its rail has a supply - the regulator - so "add a SOURCE on this
+    rail" would be the wrong advice."""
+    from fypa.altium.loader import _analyze_open_loop_rails
+
+    loaded = _unfed_regulator_loaded()
+    _excluded, warnings = _analyze_open_loop_rails(
+        loaded.annotations.directives, loaded.extracted.nets)
+    sink = next(w for w in warnings if w.startswith("Rail '3V3'"))
+    assert "the regulator that supplies it (U5) has no supply" in sink
+    assert "Add a SOURCE" not in sink
+
+
+def test_format_solve_blockers_gives_the_root_cause_first():
+    from fypa.altium.loader import format_solve_blockers
+
+    text = format_solve_blockers(
+        _unfed_regulator_loaded(),
+        editor_warnings=[
+            "R4: P ('A') and N ('B') both resolve to pad(s) 2; Skipped.",
+            "U5: nothing drives the input rail '12V', so the SMPS gain "
+            "can't be derived from Vin; starting from 1/η.",
+        ])
+    lines = [ln.strip() for ln in text.splitlines()]
+    why = lines.index("Why nothing can be solved:")
+    # No SOURCE at all, then the regulator, then the rail it strands.
+    assert lines[why + 1].startswith("• There is no SOURCE anywhere")
+    assert lines[why + 2].startswith("• Regulator U5: nothing supplies")
+    assert lines[why + 3].startswith("• Rail '3V3': has a SINK, but")
+    # The left-out rows have their own section; side notes are not listed.
+    rows = lines.index("Setup rows the solve left out:")
+    assert lines[rows + 1].startswith("• R4:") and lines[rows + 2] == ""
+    assert "SMPS gain" not in text
+    assert "add a SINK on the driven rail" not in text
 
 
 # --- physical-page-map harvesting ---------------------------------------------

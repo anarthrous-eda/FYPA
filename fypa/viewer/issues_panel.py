@@ -559,6 +559,11 @@ class _DesignIssuesMixin:
         rows = getattr(self, "_sources_sinks_design_issues", None)
         if rows is not None:
             issues += rows()
+        # Why Run has nothing to solve, from the design in memory (a saved
+        # result's own list predates the current setup).
+        blockers = getattr(self, "_run_blocker_design_issues", None)
+        if blockers is not None:
+            issues += blockers()
         changed = tuple(issues) != self._design_issues
         self._design_issues = tuple(issues)
         if changed:
@@ -698,6 +703,10 @@ class _DesignIssuesMixin:
             return
         if issue.kind == "setup-row-error":
             self._open_sources_sinks(select_id=issue.ref or None)
+            return
+        if issue.kind == "nothing-to-solve":
+            # Sources, regulators and sinks are set up there.
+            self._open_sources_sinks()
             return
         targets = [d.upper() for d in self._issue_target_designators(issue)]
         if targets and self._issue_jump_topology(targets):

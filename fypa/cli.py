@@ -1812,12 +1812,18 @@ def tag_design_cache_ref(loaded, ref: tuple[str, int, int] | None) -> None:
 
 def load_design_info(prj: Path, pcb: Path | None,
                      no_bridge: set[str] | None = None,
-                     variant: str | None = None):
+                     variant: str | None = None,
+                     *, on_stage=None):
     """The :class:`LoadedProject` behind a solve: the design-info cache when
     it matches (same auto-bridge exclusions and assembly variant), else a
     full load. No Qt - the viewer runs it on a worker thread and
-    ``export-z`` calls it directly."""
+    ``export-z`` calls it directly.
+
+    ``on_stage(text, done, total)`` is told what it is doing (see
+    :func:`fypa.altium.loader.load_project`); it runs on the calling thread."""
     loaded = None
+    if on_stage is not None:
+        on_stage("Reading the saved design info", 0, 0)
     try:
         loaded = _try_load_cached_design_info(prj, None, pcbdoc_path=pcb)
     except Exception:  # noqa: BLE001 - a bad cache just means re-extract
@@ -1840,7 +1846,8 @@ def load_design_info(prj: Path, pcb: Path | None,
                      else None)
         loaded = load_project(prj, pcbdoc_selector=pcb,
                               no_auto_bridge=no_bridge,
-                              cache_dir=cache_dir, variant=variant)
+                              cache_dir=cache_dir, variant=variant,
+                              on_stage=on_stage)
     return loaded
 
 

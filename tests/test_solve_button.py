@@ -4,8 +4,9 @@
   that scrolls, and survives the strip being rebuilt;
 * it is always there and always called Run, as FYTA's: on when there
   is something to solve; grey while the result is up to date, when a
-  Ctrl+click still solves again (and File > Run / F5 are off); off, with
-  a tooltip that says why, when there is nothing it can solve;
+  Ctrl+click still solves again (and File > Run / F5 are off); grey too,
+  with a tooltip that says why, when the window's checks find nothing to
+  solve - a plain click says why, a Ctrl+click solves anyway;
 * the button, File > Run and F5 all go through one handler.
 """
 from __future__ import annotations
@@ -203,11 +204,77 @@ def test_with_changes_a_plain_click_solves(viewer):
     assert calls == [False]
 
 
-def test_with_no_closed_rail_it_says_what_is_missing(viewer):
+def test_with_no_closed_rail_it_is_grey_and_says_what_is_missing(viewer):
     viewer.state.enabled = viewer.state.solveable = False
     viewer._refresh_solve_button()
-    assert not viewer._solve_btn.isEnabled() and not viewer._solve_btn.up_to_date
-    assert viewer._solve_btn.toolTip() == av.PdnViewer._NOTHING_TO_SOLVE_TIP
+    btn = viewer._solve_btn
+    # Grey but on, so a Ctrl+click still reaches it; F5 is off.
+    assert btn.isEnabled() and btn.blocked and not btn.up_to_date
+    assert btn.toolTip().startswith(av.PdnViewer._NOTHING_TO_SOLVE_TIP)
+    assert "Ctrl+click Run to run the solver anyway" in btn.toolTip()
+    assert not viewer._act_solve.isEnabled()
+
+
+def test_with_no_closed_rail_the_tooltip_gives_the_reasons(viewer):
+    viewer.state.enabled = viewer.state.solveable = False
+    viewer._run_blockers = lambda: [
+        "There is no SOURCE anywhere.",
+        "Regulator U1 (VDDIO to VDD): nothing supplies its input VDDIO."]
+    viewer._refresh_solve_button()
+    tip = viewer._solve_btn.toolTip()
+    assert tip.startswith("Nothing can be solved yet:")
+    assert "• There is no SOURCE anywhere." in tip
+    assert "• Regulator U1 (VDDIO to VDD)" in tip
+    assert tip.endswith("Ctrl+click Run to run the solver anyway.")
+
+
+def test_with_nothing_to_solve_a_plain_click_says_why(viewer):
+    calls = _wire(viewer)
+    told = []
+    viewer.statusBar().notify = lambda text, timeout_ms=0, **kw: told.append(text)
+    viewer.state.enabled = viewer.state.solveable = False
+    viewer._refresh_solve_button()
+    QTest.mouseClick(viewer._solve_btn, Qt.LeftButton, Qt.NoModifier,
+                     QPoint(5, 5))
+    assert calls == []
+    assert len(told) == 1 and told[0].startswith(
+        av.PdnViewer._NOTHING_TO_SOLVE_TIP)
+
+
+def test_with_nothing_to_solve_a_ctrl_click_solves_anyway(viewer):
+    calls = _wire(viewer)
+    viewer.state.enabled = viewer.state.solveable = False
+    viewer._refresh_solve_button()
+    QTest.mouseClick(viewer._solve_btn, Qt.LeftButton, Qt.ControlModifier,
+                     QPoint(5, 5))
+    assert calls == [True]
+
+
+def test_rows_with_errors_grey_it_but_a_ctrl_click_still_solves(viewer):
+    calls = _wire(viewer)
+    viewer._sources_sinks_errors = lambda: [("id1", "U3: SINK has no current")]
+    viewer._refresh_solve_button()
+    btn = viewer._solve_btn
+    assert btn.isEnabled() and btn.blocked
+    assert btn.toolTip().startswith(
+        "Fix the Sources & Sinks rows with errors first: U3: SINK has no "
+        "current")
+    assert "Ctrl+click Run" in btn.toolTip()
+    QTest.mouseClick(btn, Qt.LeftButton, Qt.ControlModifier, QPoint(5, 5))
+    assert calls == [True]
+
+
+def test_with_the_chooser_a_ctrl_click_on_a_blocked_button_solves_anyway(
+        viewer, monkeypatch):
+    from fypa.viewer import prefs
+    monkeypatch.setattr(prefs, "load_run_ask_loads", lambda: True)
+    viewer._ask_run_choice = lambda: "same"
+    calls = _wire(viewer)
+    viewer.state.enabled = viewer.state.solveable = False
+    viewer._refresh_solve_button()
+    QTest.mouseClick(viewer._solve_btn, Qt.LeftButton, Qt.ControlModifier,
+                     QPoint(5, 5))
+    assert calls == [True]
 
 
 def test_a_bridges_change_with_nothing_to_solve_offers_a_rebuild(viewer):

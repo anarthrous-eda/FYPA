@@ -11,7 +11,9 @@ blocks (:func:`apply_to_topology`).
 
 Setup problems only: results that miss a limit (a load below its minimum
 voltage, a via over its current limit) stay with the tabs that show them and
-with the design report.
+with the design report. The one result listed is a solve that did not
+converge (:func:`solve_unreliable_message`): that is a setup problem showing
+through, and nothing else on screen says the numbers are meaningless.
 
 The parts and nets are read back out of the message text, by looking for the
 designators and net names the design is known to have. That works on any
@@ -22,6 +24,7 @@ No Qt here: the report and the tests can use it without a display.
 """
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 
@@ -252,6 +255,10 @@ def collect_design_issues(metadata: dict | None, *,
         add(ERROR, "copper-break", "Disconnected copper", msg)
     for msg in metadata.get("open_loop_rails") or []:
         add(WARNING, "rail-not-solved", "Rail not solved", msg)
+    unreliable = solve_unreliable_message(metadata.get("solver_stats"))
+    if unreliable:
+        add(unreliable[0], "solve-unreliable", "Solve unreliable",
+            unreliable[1])
 
     held = [str(m) for m in metadata.get("setup_held") or [] if m]
     if held:
@@ -277,6 +284,56 @@ def collect_design_issues(metadata: dict | None, *,
 
     out.sort(key=lambda i: _SEVERITY_ORDER.get(i.severity, 9))
     return out
+
+
+# When the linear solve is not trusted - the thresholds the Properties tab
+# colours by and the design report (fypa.report.checks) fails on.
+RESIDUAL_WARN = 1e-3
+RESIDUAL_ERROR = 1.0
+GROUND_CURRENT_WARN_A = 1e-3
+GROUND_CURRENT_ERROR_A = 0.1
+
+
+def solve_unreliable_message(stats) -> tuple[str, str] | None:
+    """``(severity, message)`` when the solve's own diagnostics say its
+    voltages cannot be trusted, else ``None``.
+
+    A high residual means the equations had no consistent answer - usually
+    a current loop that cannot close - and the solver returned its best
+    effort, which can offset a whole rail by megavolts. A large ground-node
+    current means the reference node is soaking up current a loop should
+    have carried. Either way the heat map looks like a result."""
+    if not isinstance(stats, dict):
+        return None
+
+    def num(key):
+        v = stats.get(key)
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return None
+        return float(v) if math.isfinite(v) else None
+
+    res = num("residual_norm")
+    gnd = num("ground_node_current_A")
+    bad_res = res is not None and res > RESIDUAL_WARN
+    bad_gnd = gnd is not None and abs(gnd) > GROUND_CURRENT_WARN_A
+    if not (bad_res or bad_gnd):
+        return None
+    severe = ((res is not None and res > RESIDUAL_ERROR)
+              or (gnd is not None and abs(gnd) > GROUND_CURRENT_ERROR_A))
+    found = []
+    if bad_res:
+        found.append(f"the solver residual is {res:.3g} (should be about 0)")
+    if bad_gnd:
+        found.append(f"{gnd:.3g} A flows into the ground reference (should "
+                     "be about 0)")
+    msg = ("The solve did not converge cleanly: " + " and ".join(found)
+           + ". The voltages shown are not reliable - a whole rail can be "
+           "offset, even by megavolts. Usually a current loop does not "
+           "close: a source or sink with an ideal return (no ground net) "
+           "whose partners return through GND, or copper joined only "
+           "through a lumped part. The Messages tab lists the copper the "
+           "solver could not settle.")
+    return (ERROR if severe else WARNING), msg
 
 
 def count_by_severity(issues) -> dict[str, int]:

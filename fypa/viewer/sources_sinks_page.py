@@ -142,6 +142,9 @@ class _Editor(QWidget):
         # Designators already on a directive's net in any role (load, source,
         # regulator): the load picker hides them unless "Show all parts".
         self.used: Callable[[EditorDirective], set[str]] = lambda _d: set()
+        # Designator (upper) -> its net, for the Part list's parts on a net
+        # shorted to the entry's (see _add_bridged_parts).
+        self._bridged_on: dict[str, str] = {}
         t = _T()
         lay = QVBoxLayout(self)
         lay.setContentsMargins(8, 0, 0, 0)
@@ -413,8 +416,49 @@ class _Editor(QWidget):
         self._filled.setText(
             f"Filled in from the design: {', '.join(filled)}." if filled else "")
 
+    def _add_bridged_parts(self, d, prefer: str) -> None:
+        """After the parts on ``d``'s net, the ones on a net shorted to it
+        (a SERIES element or an auto-bridge), under a separator and in
+        another colour. Picking one moves the entry onto that part's net
+        (:meth:`_on_part`): the solve finds a part's pads by net, and the
+        short carries the current to the rest of the rail."""
+        rows = M.parts_on_bridged_nets(self.view, d.p_net, prefer=prefer)
+        if self.mode == "load" and not self.show_all.isChecked():
+            # The same "likely load, not set up there yet" cut as the main
+            # list, judged on the part's own net.
+            ok: dict[str, set[str]] = {}
+            for _des, _label, on in rows:
+                if on not in ok:
+                    there = dataclasses.replace(d, p_net=on)
+                    ok[on] = M.load_candidates(self.view, on, self.used(there))
+            cur = (d.designator or "").upper()
+            rows = [r for r in rows if r[0].upper() in ok[r[2]] or r[0].upper() == cur]
+        if self.mode == "load":
+            taken: dict[str, set[str]] = {}
+            for _des, _label, on in rows:
+                if on not in taken:
+                    taken[on] = self.taken(dataclasses.replace(d, p_net=on))
+            rows = [(des, label + (", already a sink there"
+                                   if des.upper() in taken[on] else ""), on)
+                    for des, label, on in rows]
+        if not rows:
+            return
+        color = QColor(_T()["accent"])
+        if self.part.count():
+            self.part.insertSeparator(self.part.count())
+        for des, label, on in rows:
+            self.part.addItem(label, des)
+            i = self.part.count() - 1
+            self.part.setItemData(i, color, Qt.ForegroundRole)
+            self.part.setItemData(
+                i, f"{des} has no pin on {d.p_net}, but is on {on}, which is "
+                   f"shorted to it. Picking it moves this entry to {on}.",
+                Qt.ToolTipRole)
+            self._bridged_on[des.upper()] = on
+
     def _fill_parts(self, d) -> None:
         pick = "- pick the part -"
+        self._bridged_on: dict[str, str] = {}
         with QSignalBlocker(self.part):
             self.part.clear()
             if d.p_net:
@@ -431,6 +475,7 @@ class _Editor(QWidget):
                         pick = "- pick the part (no free ICs / connectors: all parts shown) -"
                 for des, label in rows:
                     self.part.addItem(label, des)
+                self._add_bridged_parts(d, prefer)
             if d.designator and self.part.findData(d.designator) < 0:
                 part = self.view.part(d.designator)
                 via = (M.reach_through_series(self.view, part, d.p_net)
@@ -581,9 +626,16 @@ class _Editor(QWidget):
         if (d := self._d()) is None:
             return
         des = self.part.currentData()
-        if des and des != d.designator:
+        on = self._bridged_on.get(des.upper()) if des else None
+        if des and (des != d.designator or on):
             d.designator = des
             d.p_pins = d.in_p_pins = None
+            if on:
+                # A part on a shorted net: the entry goes onto its net.
+                d.p_net = on
+                if d.in_p_net == on:
+                    d.in_p_net = None
+                M.drop_stale_sense(d, self.view)
             # The input net must be one of the new part's nets.
             part = self.view.part(des)
             if d.in_p_net and (part is None or not part.pins_on(d.in_p_net)):

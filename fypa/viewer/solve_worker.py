@@ -1272,6 +1272,7 @@ class _SolveWorker(QThread):
                 for w in av_warnings:
                     logging.getLogger(__name__).warning("%s", w)
 
+            ed_warnings: list[str] = []
             if self._editor_directives:
                 self.stage_changed.emit(
                     f"Applying {len(self._editor_directives)} editor "
@@ -1362,7 +1363,8 @@ class _SolveWorker(QThread):
                     )
                     return
 
-                self.failed.emit(format_solve_blockers(loaded))
+                self.failed.emit(format_solve_blockers(
+                    loaded, editor_warnings=ed_warnings))
                 return
 
             if self._load_only:

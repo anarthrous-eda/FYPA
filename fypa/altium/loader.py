@@ -766,67 +766,89 @@ class LoadedProject:
         return "\n".join(lines)
 
 
+def solve_blocker_reasons(loaded) -> list[str]:
+    """Why ``loaded`` (editor directives already applied) has nothing the
+    solver can run, root cause first: no SOURCE at all, then each regulator
+    and rail that can carry no current and why. Empty when
+    :attr:`LoadedProject.is_solveable`."""
+    if not loaded.extracted.enabled_copper_layer_ids():
+        return ["The board has no enabled copper layers."]
+    directives = loaded.annotations.directives
+    excluded_idx, open_loop = _analyze_open_loop_rails(
+        directives, getattr(loaded.extracted, "nets", None) or [],
+        loaded.extracted)
+    if any(i not in excluded_idx
+           and type(d).__name__ in {"SourceSpec", "RegulatorSpec"}
+           for i, d in enumerate(directives)):
+        return []
+    reasons: list[str] = []
+    kinds = {type(d).__name__ for d in directives}
+    if "SourceSpec" not in kinds:
+        # The root cause behind every open-loop line that follows: power
+        # enters a board through a SOURCE, directly or via regulators.
+        if "RegulatorSpec" in kinds or "SinkSpec" in kinds:
+            reasons.append(
+                "There is no SOURCE anywhere on the design: power has to "
+                "enter the board through a SOURCE (a connector or supply "
+                "pin), directly or through regulators.")
+        else:
+            reasons.append("There is no SOURCE, REGULATOR or SINK yet.")
+    # A regulator with no supply strands the rails it feeds: say so first -
+    # after a source left out for its ideal return, which strands both.
+    reasons.extend(sorted(open_loop, key=lambda m: (
+        0 if m.startswith(("Source ", "A source marker")) else
+        1 if m.startswith("Regulator ") else 2)))
+    if not reasons:
+        reasons.append("No rail has both a supply and a load.")
+    return reasons
+
+
 def format_solve_blockers(
     loaded: LoadedProject,
     *,
+    editor_warnings: list[str] | tuple[str, ...] = (),
     max_errors: int = 15,
-    max_warnings: int = 3,
+    max_reasons: int = 12,
 ) -> str:
     """Compact, actionable summary for solve-failure dialogs.
 
-    Lists annotation errors (and a few warnings) without the full geometry
-    dump from :meth:`LoadedProject.diagnostic_summary`.
+    Leads with why nothing can be solved (:func:`solve_blocker_reasons`),
+    then the setup rows the solve left out (the "skipped" ones among
+    ``editor_warnings``, from
+    :func:`fypa.editor_directives.apply_editor_directives`), then annotation
+    errors. The design's load notes (auto-bridges, 0R links, ...) are
+    counted, not listed: they are on the Messages tab and are rarely why a
+    solve can't run.
     """
     from fypa.cli import _LOG_FILE
 
+    def section(title: str, entries: list[str], limit: int) -> None:
+        if not entries:
+            return
+        lines.append(title)
+        for e in entries[:limit]:
+            lines.append(f"  • {e}")
+        if len(entries) > limit:
+            lines.append(f"  … and {len(entries) - limit} more")
+        lines.append("")
+
     lines = ["Project is not solveable.", ""]
-    errors = list(loaded.annotations.errors)
-    if errors:
-        lines.append("Annotation errors:")
-        for err in errors[:max_errors]:
-            lines.append(f"  • {err}")
-        if len(errors) > max_errors:
-            lines.append(f"  … and {len(errors) - max_errors} more")
+    section("Why nothing can be solved:", solve_blocker_reasons(loaded),
+            max_reasons)
+    # Only the rows the solve dropped; side notes (an SMPS gain estimate,
+    # say) don't explain a refusal.
+    section("Setup rows the solve left out:",
+            [str(w) for w in editor_warnings
+             if w and "skipped" in str(w).lower()], max_reasons)
+    section("Annotation errors (these directives were left out):",
+            list(loaded.annotations.errors), max_errors)
+    n_notes = len(loaded.annotations.warnings)
+    if n_notes:
+        lines.append(
+            f"{n_notes} other note{'s' if n_notes != 1 else ''} from loading "
+            "the design (auto-bridges, 0 Ω links and the like) are on the "
+            "Messages tab.")
         lines.append("")
-
-    warnings = list(loaded.annotations.warnings)
-    if warnings:
-        lines.append("Warnings:")
-        for warn in warnings[:max_warnings]:
-            lines.append(f"  • {warn}")
-        if len(warnings) > max_warnings:
-            lines.append(f"  … and {len(warnings) - max_warnings} more")
-        lines.append("")
-
-    reasons: list[str] = []
-    if not loaded.extracted.enabled_copper_layer_ids():
-        reasons.append("no enabled copper layers")
-    directives = loaded.annotations.directives
-    has_source = any(
-        type(d).__name__ in {"SourceSpec", "RegulatorSpec"}
-        for d in directives
-    )
-    if not has_source:
-        reasons.append("no SOURCE or REGULATOR directive")
-    else:
-        # A source exists but may be open-loop (no sink on its rail): report
-        # that distinctly rather than the misleading "no SOURCE".
-        excluded_idx, _ = _analyze_open_loop_rails(
-            directives, loaded.extracted.nets)
-        closed_source = any(
-            i not in excluded_idx
-            and type(d).__name__ in {"SourceSpec", "RegulatorSpec"}
-            for i, d in enumerate(directives)
-        )
-        if not closed_source:
-            reasons.append(
-                "every SOURCE/REGULATOR rail is open-loop (no SINK to draw "
-                "current) - add a SINK on the driven rail"
-            )
-    if reasons:
-        lines.append("Other blockers: " + "; ".join(reasons) + ".")
-        lines.append("")
-
     lines.append(f"Full diagnostic log: {_LOG_FILE}")
     return "\n".join(lines)
 
@@ -4713,6 +4735,16 @@ def _open_loop_items(directives: list) -> list:
     return items
 
 
+def _unpowered_feeders(directives: list, items: list, rails, sink) -> list[str]:
+    """Labels of the regulators whose output lies on ``sink``'s rail - all
+    of them unpowered, or the sink would have been supplied."""
+    rail = rails.of(sink.inp)
+    return sorted({
+        directive_label(d) for d, it in zip(directives, items)
+        if it.kind == "regulator" and rails.of(it.out) & rail
+    })
+
+
 def _analyze_open_loop_rails(
     directives: list, nets: list, extracted=None,
 ) -> tuple[set[int], list[str]]:
@@ -4745,13 +4777,29 @@ def _analyze_open_loop_rails(
             names |= {_net_name(n) for n in OL.rail_members(rails, items, root)}
         return _rail_display_name(names or {_net_name(n) for n in nets_of})
 
+    def left_out_sources(nets_of: set[int]) -> str:
+        """The COPPER_LOAD sources on that rail, for a downstream message."""
+        return ", ".join(sorted({
+            directive_label(directives[j])
+            for j in OL.ideal_feeders(items, dropped, rails, nets_of)}))
+
     warnings: list[str] = []
     seen: set[tuple[str, str]] = set()
-    for i in sorted(dropped):
+    # The cause first: a source left out for its return strands everything
+    # below it, and those messages point back to this one.
+    order = sorted(dropped, key=lambda i: (dropped[i] != OL.COPPER_LOAD, i))
+    for i in order:
         d, it, why = directives[i], items[i], dropped[i]
         if isinstance(d, RegulatorSpec):
             label = directive_label(d)
-            if why == OL.INPUT_UNFED:
+            fed_by = (left_out_sources(it.inp) if why == OL.INPUT_UNFED
+                      else "")
+            if fed_by:
+                msg = (f"Regulator {label}: its input rail "
+                       f"{rail_name(it.inp)!r} is supplied only by {fed_by}, "
+                       f"which is left out (see its message), so it and the "
+                       f"loads it feeds will NOT be solved.")
+            elif why == OL.INPUT_UNFED:
                 msg = (f"Regulator {label}: nothing supplies its input rail "
                        f"{rail_name(it.inp)!r}, so it and the loads it feeds "
                        f"will NOT be solved. Add a SOURCE (or a regulator) on "
@@ -4761,6 +4809,25 @@ def _analyze_open_loop_rails(
                        f"{rail_name(it.out)!r}, so no current can flow and it "
                        f"will NOT be solved. Add a SINK (load) on that rail.")
             key = ("reg", label)
+        elif isinstance(d, SourceSpec) and why == OL.COPPER_LOAD:
+            rail = rail_name(it.out)
+            label = directive_label(d)
+            who = ("A source marker" if label.startswith("EDIT_")
+                   else f"Source {label}")
+            loads = OL.copper_loads(items, rails, it.out)
+            names = sorted({directive_label(directives[j]) for j in loads})
+            gnds = sorted({_net_name(n) for j in loads
+                           for n in (items[j].ret or
+                                     (items[j].out | items[j].inp) & rails.returns)})
+            shown = ", ".join(names[:4]) + (", ..." if len(names) > 4 else "")
+            gnd = " / ".join(gnds) or "a ground net"
+            msg = (f"{who} on rail {rail!r} has an ideal return (no ground "
+                   f"net), but {shown or 'a load'} on that rail return"
+                   f"{'s' if len(names) == 1 else ''} through {gnd} copper, "
+                   f"so that current has no way back to the source and the "
+                   f"rail has no valid solution. It will NOT be solved. Give "
+                   f"the source a ground net ({gnd}).")
+            key = ("srcret", label)
         elif isinstance(d, SourceSpec):
             rail = rail_name(it.out)
             msg = (f"Rail {rail!r}: has a SOURCE but no SINK - no current can "
@@ -4780,12 +4847,29 @@ def _analyze_open_loop_rails(
             key = ("noret", label)
         else:
             rail = rail_name(it.inp)
-            msg = (f"Rail {rail!r}: has a SINK but no SOURCE - no current can "
-                   f"flow, so this rail will NOT be solved. Add a SOURCE (supply) "
-                   f"on this rail to solve it. The sink marker is kept on the "
-                   f"design.")
+            feeders = _unpowered_feeders(directives, items, rails, it)
+            fed_by = left_out_sources(it.inp)
+            if fed_by:
+                feeders = [fed_by]   # no "add a driver" hint either
+                msg = (f"Rail {rail!r}: has a SINK, but its only supply "
+                       f"{fed_by} is left out (see its message), so this "
+                       f"rail will NOT be solved. The sink marker is kept on "
+                       f"the design.")
+            elif feeders:
+                # The rail has a supply - a regulator whose own input is
+                # unfed. "Add a SOURCE on this rail" would be wrong advice.
+                msg = (f"Rail {rail!r}: has a SINK, but the regulator that "
+                       f"supplies it ({', '.join(feeders)}) has no supply of "
+                       f"its own - no current can flow, so this rail will NOT "
+                       f"be solved. Supply the regulator's input to solve it. "
+                       f"The sink marker is kept on the design.")
+            else:
+                msg = (f"Rail {rail!r}: has a SINK but no SOURCE - no current "
+                       f"can flow, so this rail will NOT be solved. Add a "
+                       f"SOURCE (supply) on this rail to solve it. The sink "
+                       f"marker is kept on the design.")
             key = ("sink", rail)
-            if key not in seen and extracted is not None:
+            if key not in seen and extracted is not None and not feeders:
                 members: set[int] = set()
                 for root in rails.of(it.inp):
                     members |= set(OL.rail_members(rails, items, root))
@@ -6889,6 +6973,7 @@ def load_project(prjpcb_path: str | Path,
                  variant: str | None = None,
                  *,
                  strict_inputs: bool = False,
+                 on_stage=None,
                  ) -> LoadedProject:
     """Load and prepare an Altium project for PDN analysis.
 
@@ -6928,13 +7013,22 @@ def load_project(prjpcb_path: str | Path,
     With ``strict_inputs``, a missing named variant or a power tree that
     cannot be read stops a headless check. The GUI can still recover.
 
+    ``on_stage(text, done, total)``, when given, is told as each stage
+    starts - the viewer's background design load shows it on a progress
+    toast. It runs on the loading thread.
+
     Auto-merge pass: SERIES directives below
     :data:`NET_MERGE_RESISTANCE_THRESHOLD_OHM` are detected as electrical
     shorts and their two nets are merged into one before geometry
     building. This eliminates the fragile two-net topology that creates
     large ground-balancing currents in the FEM solver.
     """
+    def _stage(text: str, done: int) -> None:
+        if on_stage is not None:
+            on_stage(text, done, 2)
+
     log.info("Stage 1/2: extracting %s", Path(prjpcb_path).name)
+    _stage("Reading the board and schematics", 0)
     _t = time.monotonic()
     extracted = extract_project(prjpcb_path, pcbdoc_selector=pcbdoc_selector,
                                 cache_dir=cache_dir,
@@ -7018,6 +7112,7 @@ def load_project(prjpcb_path: str | Path,
                 f"Altium's unique ID as Altium does ({shown}{more})")
 
     log.info("Stage 2/2: parsing PDN_* annotations (pass 1: discover merges)")
+    _stage("Reading the PDN settings", 1)
     _t = time.monotonic()
     initial_annotations = parse_annotations(
         extracted, enabled_layers=enabled, no_auto_bridge=no_auto_bridge,

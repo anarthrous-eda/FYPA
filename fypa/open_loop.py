@@ -15,6 +15,14 @@ load:
   copper (a schematic connector or regulator returning to GND), its current
   has nowhere to go and its return node is a variable no equation touches -
   an empty row that makes the FEM matrix singular.
+* the mirror: a SOURCE with an ideal return only gets back the current of
+  the ideal-return sinks on its rail. A load there that returns through
+  copper (a regulator's input, a sink to GND, a shunt) needs a supply on
+  the rail that returns through copper too. With none, the source is the
+  only feed for a current that cannot come back to it: the rail has no
+  consistent answer, every direct solve fails, and the best-effort result
+  floats the rails by megavolts. Checked once the other rules have
+  settled, so a source is only blamed for loads that really stay.
 
 Dropping one directive can strand others (a regulator with an unfed input
 takes the loads it feeds with it), so the rules repeat until nothing changes.
@@ -61,6 +69,7 @@ NO_LOAD = "no_load"              # source / regulator: nothing draws from its ou
 NO_SUPPLY = "no_supply"          # sink: nothing supplies its rail
 INPUT_UNFED = "input_unfed"      # regulator: nothing supplies its input
 NO_RETURN = "no_return"          # ideal-return sink: its rail's supplies all return through copper
+COPPER_LOAD = "copper_load"      # ideal-return source: a load on its rail returns through copper, no supply there does
 
 
 class Rails:
@@ -162,9 +171,64 @@ def analyse(items: list[Item]) -> tuple[dict[int, str], Rails]:
                 elif not rails.of(it.out) & loaded:
                     drop[i] = NO_LOAD
         if not drop:
+            drop = _ideal_sources_with_copper_loads(items, active, rails)
+        if not drop:
             return dropped, rails
         dropped.update(drop)
         active -= drop.keys()
+
+
+def _copper_loads_on(items: list[Item], indices, rails: Rails) -> set[Hashable]:
+    """Rails (roots) that something in ``indices`` draws current from and
+    sends back through return copper."""
+    out = set(rails.shunt_loads)
+    for i in indices:
+        it = items[i]
+        if it.kind == "regulator" or (it.kind == "sink" and not it.ideal):
+            out |= rails.of(it.inp)
+    return out
+
+
+def _ideal_sources_with_copper_loads(items: list[Item], active: set[int],
+                                     rails: Rails) -> dict[int, str]:
+    """The :data:`COPPER_LOAD` drops: ideal-return sources on a rail where
+    a load returns through copper and no supply does."""
+    copper_loaded = _copper_loads_on(items, active, rails)
+    copper_fed: set[Hashable] = set()
+    for i in active:
+        it = items[i]
+        if it.kind == "regulator" or (it.kind == "source" and not it.ideal):
+            copper_fed |= rails.of(it.out)
+    stuck = copper_loaded - copper_fed
+    return {i: COPPER_LOAD for i in active
+            if items[i].kind == "source" and items[i].ideal
+            and rails.of(items[i].out) & stuck}
+
+
+def copper_loads(items: list[Item], rails: Rails, nets: set[Hashable]) -> list[int]:
+    """Indices of the loads on the rail(s) of ``nets`` that return through
+    copper - what a :data:`COPPER_LOAD` source cannot take back (for
+    messages). Shunts are series items."""
+    rail = rails.of(nets)
+    out: list[int] = []
+    for i, it in enumerate(items):
+        if it.kind == "regulator" or (it.kind == "sink" and not it.ideal):
+            if rails.of(it.inp) & rail:
+                out.append(i)
+        elif it.kind == "series" and (it.out | it.inp) & rails.returns:
+            if rails.of(it.out | it.inp) & rail:
+                out.append(i)
+    return out
+
+
+def ideal_feeders(items: list[Item], dropped: dict[int, str], rails: Rails,
+                  nets: set[Hashable]) -> list[int]:
+    """Indices of the :data:`COPPER_LOAD` sources on the rail(s) of
+    ``nets``: a supply that is there but was left out, so a regulator or
+    sink downstream is not "unsupplied" for lack of a source."""
+    rail = rails.of(nets)
+    return [i for i, why in dropped.items()
+            if why == COPPER_LOAD and rails.of(items[i].out) & rail]
 
 
 def rail_members(rails: Rails, items: list[Item], rail: Hashable) -> set[Hashable]:

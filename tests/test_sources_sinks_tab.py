@@ -178,8 +178,9 @@ def test_a_row_with_an_error_is_kept_and_holds_solve_up(qapp):
     assert v.tabs.tabText(v._sources_sinks_tab_index) == "Sources && Sinks"
     issues = v._sources_sinks_design_issues()
     assert [(i.kind, i.ref) for i in issues] == [(SETUP_ROW_ERROR, new.id)]
-    enabled, _up_to_date, tip = v._solve_button_state()
-    assert not enabled and "Sources & Sinks" in tip
+    enabled, _up_to_date, blocked, tip = v._solve_button_state()
+    # Grey, but a Ctrl+click still solves (the row is left out).
+    assert enabled and blocked and "Sources & Sinks" in tip
     # Fixed: the badge and the hold go.
     ed = page.loads.editor
     ed._on_net("+1V8")
@@ -354,6 +355,34 @@ def test_show_on_sources_and_sinks_falls_back_to_the_part(qapp):
     page = v._ss_page
     assert page.tabs.currentWidget() is page.supplies
     assert page.current_id() == reg.id
+
+
+def test_part_list_offers_parts_on_a_shorted_net_and_moves_the_sink(qapp):
+    """R9 (SERIES) shorts +3V3 to +3V3_SW: a +3V3 sink's Part list also
+    offers U5, which only has pins on +3V3_SW - after a separator, in the
+    accent colour - and picking it puts the sink on +3V3_SW."""
+    from PySide6.QtCore import Qt
+
+    v = _Viewer([_series_r9()])
+    page = v.open()
+    page.loads._add()
+    ed = page.loads.editor
+    ed._on_net("+3V3")
+    d = ed.entry.directive
+    i = ed.part.findData("U5")
+    assert i >= 0 and "on +3V3_SW (shorted)" in ed.part.itemText(i)
+    assert ed.part.itemData(i, Qt.ForegroundRole) is not None
+    assert ed.part.itemData(ed.part.findData("U4"), Qt.ForegroundRole) is None
+    ed.part.setCurrentIndex(i)
+    ed._on_part(i)
+    assert (d.designator, d.p_net) == ("U5", "+3V3_SW")
+    # Now on +3V3_SW, U5 is a part of the net and +3V3's parts are the
+    # shorted ones.
+    i = ed.part.findData("U5")
+    assert "shorted" not in ed.part.itemText(i)
+    assert ed.part.itemData(i, Qt.ForegroundRole) is None
+    assert ed.part.findData("U2") >= 0
+    assert "on +3V3 (shorted)" in ed.part.itemText(ed.part.findData("U2"))
 
 
 def test_show_on_sources_and_sinks_does_nothing_for_a_series_part(qapp):

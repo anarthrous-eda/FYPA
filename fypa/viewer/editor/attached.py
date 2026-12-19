@@ -497,6 +497,10 @@ class _AttachedPdnMixin:
                     "copper IR drop). LDO regulators are unaffected."
                 )
         self._refresh_solve_button()
+        # The panel's "Nothing to solve" entries follow the same checks.
+        issues = getattr(self, "_refresh_design_issues", None)
+        if issues is not None:
+            issues()
         self._position_editor_overlays()
         refresh_strip = getattr(self, "_refresh_tab_strip_state", None)
         if refresh_strip is not None:
@@ -507,9 +511,10 @@ class _AttachedPdnMixin:
     # One button for the whole window, pinned at the right-hand end of the
     # tab row so it is in the same place on every tab. Always there and
     # always called Run, as FYTA's (fypa.viewer.solve_button): on when
-    # there is something to solve; grey while the result is up to date, when
-    # a Ctrl+click still solves again; off, with a tooltip that says why,
-    # when there is nothing it can solve.
+    # there is something to solve; grey while the result is up to date, or
+    # while the window's checks find nothing to solve - a plain click then
+    # says why, a Ctrl+click solves anyway; off only when the window has no
+    # design to solve from.
 
     def _build_solve_button(self):
         from PySide6.QtCore import Qt
@@ -520,19 +525,27 @@ class _AttachedPdnMixin:
         btn.setFocusPolicy(Qt.NoFocus)
         btn.solveRequested.connect(
             lambda forced: self._on_solve_requested(forced=forced))
+        btn.blockedClicked.connect(self._on_run_blocked_clicked)
         self._solve_btn = btn
         return btn
 
-    def _solve_button_state(self) -> tuple[bool, bool, str]:
-        """``(enabled, up_to_date, tooltip)`` for the Run button."""
+    _FORCE_RUN_HINT = "Ctrl+click Run to run the solver anyway."
+
+    def _solve_button_state(self) -> tuple[bool, bool, bool, str]:
+        """``(enabled, up_to_date, blocked, tooltip)`` for the Run button.
+        *blocked*: grey because the window's checks find nothing to solve;
+        a Ctrl+click still solves."""
         if not self._has_design_to_solve():
-            return False, False, ("This result isn't linked to a design, so "
-                                  "there is nothing to solve it from.")
+            return False, False, False, (
+                "This result isn't linked to a design, so there is nothing "
+                "to solve it from.")
         errs = getattr(self, "_sources_sinks_errors", list)()
         if errs:
             more = f" (and {len(errs) - 1} more)" if len(errs) > 1 else ""
-            return False, False, ("Fix the Sources & Sinks rows with errors "
-                                  f"first: {errs[0][1]}{more}")
+            return True, False, True, (
+                f"Fix the Sources & Sinks rows with errors first: "
+                f"{errs[0][1]}{more}\n\n{self._FORCE_RUN_HINT} Rows with "
+                "errors are left out.")
         enabled = bool(self._resolve_button_enabled())
         solveable = self._has_solveable_directives()
         if enabled and not solveable:
@@ -545,42 +558,75 @@ class _AttachedPdnMixin:
             tip = ("Run the solver again with the current setup and "
                    "settings")
         elif not solveable:
-            return False, False, self._NOTHING_TO_SOLVE_TIP
+            return True, False, True, self._nothing_to_solve_text()
         else:
-            return True, True, (
+            return True, True, False, (
                 "The result is up to date: nothing has changed since this "
                 "solve, so another would give the same answer. Ctrl+click "
                 "to solve again anyway.")
-        return True, False, tip + " (F5)"
+        return True, False, False, tip + " (F5)"
+
+    def _nothing_to_solve_text(self, *, limit: int = 6) -> str:
+        """Plain text: nothing can be solved yet, the reasons, and the
+        Ctrl+click way round."""
+        reasons = list(getattr(self, "_run_blockers", list)() or [])
+        if not reasons:
+            return f"{self._NOTHING_TO_SOLVE_TIP}\n\n{self._FORCE_RUN_HINT}"
+        lines = ["Nothing can be solved yet:"]
+        lines += [f"• {r}" for r in reasons[:limit]]
+        if len(reasons) > limit:
+            lines.append(f"… and {len(reasons) - limit} more")
+        return "\n".join(lines) + f"\n\n{self._FORCE_RUN_HINT}"
+
+    def _on_run_blocked_clicked(self) -> None:
+        """A plain click on a grey Run that has nothing to solve: say why,
+        rather than doing nothing."""
+        try:
+            _enabled, _fresh, blocked, tip = self._solve_button_state()
+        except Exception:  # noqa: BLE001 - a window without editor state
+            return
+        if blocked:
+            self.statusBar().notify(tip, 20000)
 
     def _refresh_solve_button(self) -> None:
         btn = getattr(self, "_solve_btn", None)
         if btn is None:
             return
         try:
-            enabled, up_to_date, tip = self._solve_button_state()
+            enabled, up_to_date, blocked, tip = self._solve_button_state()
         except Exception:  # noqa: BLE001 - a window without editor state
-            enabled, up_to_date, tip = False, False, ""
+            enabled, up_to_date, blocked, tip = False, False, False, ""
         from fypa.viewer.prefs import load_run_ask_loads
         choose = bool(load_run_ask_loads())
         btn.choose_on_click = choose
-        if choose and enabled:
+        if choose and enabled and not blocked:
             tip += ("\nOpens the Run chooser first: which loads to solve, "
                     "and which get Copper ROI.")
         btn.setEnabled(enabled)
         btn.set_up_to_date(up_to_date)
+        btn.set_blocked(blocked)
         btn.setToolTip(tip)
         # As FYTA's Analysis > Run: File > Run and F5 are off while the
-        # result is up to date (the button's Ctrl+click still solves) -
-        # unless the Run chooser is on, where another choice of loads is a
-        # new solve.
+        # result is up to date or there is nothing to solve (the button's
+        # Ctrl+click still solves) - unless the Run chooser is on, where
+        # another choice of loads is a new solve.
         act = getattr(self, "_act_solve", None)
         if act is not None:
-            act.setEnabled(not up_to_date or (choose and enabled))
+            act.setEnabled(enabled and not blocked
+                           and (not up_to_date or choose))
 
-    def _on_solve_requested(self, forced: bool = False) -> None:
+    def _on_solve_requested(self, forced: bool = False, *,
+                            design_wait: bool = True) -> None:
         """The Run button, File > Run and F5. *forced*: a Ctrl+click on
-        the button while the result is up to date."""
+        the button while it is grey (up to date, or nothing to solve).
+
+        A window opened from a saved result has no design in memory, so its
+        checks can't run: Run first waits for the design to load (in the
+        background, on a progress toast) and then comes back here, so the
+        checks below see the real design. *design_wait* False is that
+        second call."""
+        if design_wait and self._run_waits_for_design(forced):
+            return
         # The Topology part sidebar shows the result being replaced.
         if (self.tabs.currentIndex() == getattr(self, "_topology_tab_index", -1)
                 and hasattr(self, "_topology_close_sidebar")):

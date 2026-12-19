@@ -218,6 +218,51 @@ def test_nothing_wrong_is_no_issues_and_no_summary():
     assert summary_text([DesignIssue(WARNING, "k", "L", "m")]) == "1 warning"
 
 
+# --- a solve that did not converge ------------------------------------------
+
+def test_a_solve_that_did_not_converge_is_an_error():
+    """The Signaloid carrier case: an open current loop left the matrix
+    near-singular, the solver returned its best effort (residual 1.78, 0.61 A
+    into the reference) and every rail read -1.78 MV with nothing on screen
+    to say the numbers were meaningless."""
+    md = {"directives": _directives(),
+          "solver_stats": {"residual_norm": 1.782,
+                           "ground_node_current_A": 0.6136}}
+    (issue,) = collect_design_issues(md)
+    assert (issue.severity, issue.kind, issue.label) == (
+        ERROR, "solve-unreliable", "Solve unreliable")
+    assert "residual is 1.78" in issue.message
+    assert "0.614 A flows into the ground reference" in issue.message
+    assert "megavolts" in issue.message
+    assert "\u2014" not in issue.message
+    assert summary_text([issue]) == "1 error"
+
+
+@pytest.mark.parametrize("stats, expected", [
+    ({"residual_norm": 5.6e-9, "ground_node_current_A": -2.5e-8}, None),
+    ({"residual_norm": 0.01, "ground_node_current_A": 0.0}, WARNING),
+    ({"residual_norm": 0.0, "ground_node_current_A": 0.05}, WARNING),
+    ({"residual_norm": 2.0, "ground_node_current_A": 0.0}, ERROR),
+    ({"residual_norm": 0.0, "ground_node_current_A": -0.2}, ERROR),
+    # Missing, non-numeric or non-finite figures prove nothing either way.
+    ({}, None),
+    ({"residual_norm": float("nan"), "ground_node_current_A": None}, None),
+    ({"residual_norm": True}, None),
+    (None, None),
+])
+def test_solve_reliability_uses_the_report_thresholds(stats, expected):
+    from fypa.design_issues import solve_unreliable_message
+    got = solve_unreliable_message(stats)
+    assert (got and got[0]) == (expected or None)
+
+
+def test_a_clean_solve_adds_no_issue():
+    md = {"directives": _directives(),
+          "solver_stats": {"residual_norm": 1e-9,
+                           "ground_node_current_A": 1e-9}}
+    assert collect_design_issues(md) == []
+
+
 # --- Topology blocks --------------------------------------------------------
 
 def test_a_rail_issue_lands_on_the_parts_that_put_the_rail_in_the_solve():

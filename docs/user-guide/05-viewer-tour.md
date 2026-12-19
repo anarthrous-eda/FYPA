@@ -111,7 +111,8 @@ report, are not filtered.
 When a design loads, or a solve finishes, some things may need your
 attention: a directive that was skipped, a rail left out of the solve, a
 source and sink on copper that is not connected, copper that could not be
-meshed. These are listed in the **Design issues** panel, a strip along
+meshed, a solve that did not converge (**Solve unreliable**: its voltages
+are not meaningful). These are listed in the **Design issues** panel, a strip along
 the bottom of the window that stays there whichever tab is open:
 
 ```
@@ -290,7 +291,10 @@ form.
   *(ideal return)* for a source or sink that returns through an ideal 0 V
   node. A sink with an ideal return needs a source with an ideal return
   on its rail to take its current back; on a rail supplied through GND
-  copper it must have that ground net instead.
+  copper it must have that ground net instead. The same holds the other
+  way round: a source with an ideal return gets back only the current of
+  ideal-return sinks, so if a regulator or sink on its rail returns
+  through GND, give the source GND as well.
 - Empty fields fill in from the design, and nothing you typed is
   overwritten: the voltage from the net name (`+1V8` → 1.8 V), the
   ground from the part's ground pins, and a regulator's input when the
@@ -330,7 +334,8 @@ history, since stepping back over it would undo that edit too.
 Series elements (sense resistors, ferrites, 0 Ω links) are set up on the
 **Bridges** tab. A Gerber import has no parts and pins to list, so the tab
 says so and points you to the Board. A window opened from a saved result
-offers **Load parts and pins** first.
+loads its parts and pins in the background as it opens, with a progress
+notification; until that is done the tab offers **Load parts and pins**.
 
 ## 5.4 The Topology tab
 
