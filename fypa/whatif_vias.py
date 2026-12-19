@@ -215,6 +215,37 @@ def _span_positions(v: AddedVia, enabled: list[int]) -> tuple[int, int] | None:
     return (a, b) if a <= b else (b, a)
 
 
+_PLANE_FIELDS = ("plane_connect", "plane_relief_air_gap_mm",
+                 "plane_relief_conductor_mm", "plane_relief_entries",
+                 "plane_relief_expansion_mm", "plane_clearance_mm")
+
+
+def _via_plane_templates(extracted) -> tuple[dict[int, dict], dict]:
+    """``(by_net, board)``: the plane connection an added via takes, as
+    RawVia keyword arguments - the commonest one among the board's own vias
+    on its net (``by_net``), else on the whole board. An added via then joins
+    the planes as the board's vias do (a board whose PlaneConnect rule makes
+    vias Direct gets a Direct via, not a relief). Empty when no via carries a
+    plane connection (a board without planes, or another importer)."""
+    from collections import Counter
+
+    from fypa.altium.extract import PLANE_CONNECT_UNKNOWN
+
+    per_net: dict[int, Counter] = {}
+    board: Counter = Counter()
+    for rv in getattr(extracted, "vias", ()) or ():
+        key = tuple(getattr(rv, f) for f in _PLANE_FIELDS)
+        if key[0] == PLANE_CONNECT_UNKNOWN:
+            continue
+        per_net.setdefault(rv.net_index, Counter())[key] += 1
+        board[key] += 1
+
+    def as_kwargs(c: Counter) -> dict:
+        return dict(zip(_PLANE_FIELDS, c.most_common(1)[0][0])) if c else {}
+
+    return ({n: as_kwargs(c) for n, c in per_net.items()}, as_kwargs(board))
+
+
 def resolve_added_vias(extracted, vias: list[AddedVia]):
     """``(raw_vias, warnings)``: each usable via as a ``RawVia`` on
     ``extracted``'s nets and layers, plus one warning per via skipped.
@@ -227,6 +258,7 @@ def resolve_added_vias(extracted, vias: list[AddedVia]):
     for i, n in enumerate(extracted.nets):
         index_of.setdefault(n.name, i)   # first index wins, as elsewhere
     enabled = list(extracted.enabled_copper_layer_ids())
+    plane_by_net, plane_board = _via_plane_templates(extracted)
     raw: list = []
     warnings: list[str] = []
     for v in vias:
@@ -252,6 +284,7 @@ def resolve_added_vias(extracted, vias: list[AddedVia]):
             net_index=index_of[v.net],
             ipc4761_via_type=int(v.ipc4761_via_type),
             fill_material=str(v.fill_material),
+            **plane_by_net.get(index_of[v.net], plane_board),
         ))
     return raw, warnings
 

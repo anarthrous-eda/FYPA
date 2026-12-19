@@ -31,16 +31,19 @@ Geometry rules
   regions and fills with an assigned net appear on every enabled signal copper
   layer (internal planes excluded).
 * **Pads** on layer id ``MULTI_LAYER_PAD_LAYER_ID`` (74) are through-hole and
-  appear on every copper layer; SMT pads appear only on their assigned layer.
+  appear on every signal copper layer (a negative plane has no pad copper);
+  SMT pads appear only on their assigned layer.
   A plated pad is a solid disc: its hole is not cut out (see
   ``_pad_polygon``).
 * **Vias** span the inclusive range ``[layer_start, layer_end]`` along the
-  enabled copper stack as a solid disc; the barrel itself is the
-  inter-layer resistor the loader adds, landing on the drill circle.
+  enabled copper stack as a solid disc on each signal layer; the barrel
+  itself is the inter-layer resistor the loader adds, landing on the drill
+  circle.
 * **Plane layers** (``stackup.is_plane``) are flooded with their net's copper
-  over the board outline (see :func:`_plane_sheet_polygon`). Anti-pad and
-  thermal-relief detail around foreign-net through features is a deferred
-  fidelity refinement; it does not affect per-net connectivity. A **split**
+  over the board outline, less each through feature's flash as Altium's
+  plane film draws it from the drilled hole: an antipad, a thermal relief, or
+  nothing for a Direct connection (see :func:`_plane_sheet_polygon`). A
+  **split**
   plane (``(Multiple Nets)``) is flooded region by region, each region on its
   own net (see :func:`_plane_net_sheets`).
 """
@@ -68,6 +71,9 @@ from fypa.altium.extract import (
     ExtractedProject,
     NO_NET,
     NO_POLYGON,
+    PLANE_CONNECT_DIRECT,
+    PLANE_CONNECT_NONE,
+    PLANE_CONNECT_RELIEF,
     RawArc,
     RawFill,
     RawPad,
@@ -76,6 +82,7 @@ from fypa.altium.extract import (
     RawShapeBasedRegion,
     RawTrack,
     RawVia,
+    slot_hole_geometry,
 )
 
 
@@ -202,11 +209,6 @@ PAD_SHAPE_CUSTOM: int = 10
 # Discretisation tolerances (mm).
 ARC_CHORD_TOLERANCE_MM: float = 0.025  # ≈ 1 mil - keeps mesh-quality artifacts below copper width
 CIRCLE_RESOLUTION: int = 32             # segments per full circle for round buffers
-# ``Geometry.buffer(d)`` defaults to quad_segs=16 (per quarter circle), whereas
-# the top-level ``shapely.buffer(array, d)`` defaults to 8. Pin 16 when batching
-# so array-buffered rings are byte-for-byte identical to the per-geometry
-# ``.buffer()`` calls they replace.
-_DEFAULT_BUFFER_QUAD_SEGS: int = 16
 
 
 @dataclass(frozen=True)
@@ -1052,49 +1054,132 @@ def _net_index_by_name(proj: ExtractedProject, name: str | None) -> int:
     return entry[1].get(name, NO_NET)
 
 
-def _drop_holes(geom: shapely.geometry.base.BaseGeometry):
-    """Return ``geom`` with all interior rings removed (solid footprint)."""
-    if geom.is_empty:
-        return geom
-    if geom.geom_type == "Polygon":
-        return shapely.geometry.Polygon(geom.exterior)
-    if geom.geom_type == "MultiPolygon":
-        return shapely.ops.unary_union(
-            [shapely.geometry.Polygon(g.exterior) for g in geom.geoms])
-    return geom
+# A through hole as Altium's plane film draws around it, in mm:
+# ("disk", cx, cy, radius), or ("capsule" | "rect", cx, cy, length, width,
+# rotation_deg) for a slot / a rectangular hole (length along the rotated x).
+_HoleSpec = tuple
+
+
+def _hole_spec(feature: RawPad | RawVia) -> _HoleSpec:
+    """The drilled hole of a via or through pad (a plated hole's drill, which
+    is what Altium grows a plane's antipad and relief from - never the pad's
+    copper, which a negative plane does not have)."""
+    cx, cy = feature.center.x, feature.center.y
+    if isinstance(feature, RawVia):
+        return ("disk", cx, cy, max(float(feature.hole_diameter_mm), 0.0) / 2.0)
+    slot = slot_hole_geometry(feature)
+    if slot is None:
+        return ("disk", cx, cy, max(float(feature.hole_mm), 0.0) / 2.0)
+    kind, length, width, rot = slot
+    return ("capsule" if kind == "obround" else "rect", cx, cy, length, width, rot)
+
+
+def _hole_extent(spec: _HoleSpec) -> float:
+    """Distance from the hole's centre to its farthest point."""
+    if spec[0] == "disk":
+        return spec[3]
+    _k, _x, _y, length, width, _r = spec
+    return length / 2.0 if spec[0] == "capsule" else math.hypot(length, width) / 2.0
+
+
+def _hole_grown(spec: _HoleSpec, d: float) -> shapely.geometry.base.BaseGeometry:
+    """The hole grown by ``d`` on every side, as Altium sizes a plane void: a
+    disk, a slot's capsule, or a rectangle (square corners)."""
+    if spec[0] == "disk":
+        _k, cx, cy, r = spec
+        if r + d <= 0.0:
+            return shapely.geometry.Polygon()
+        return shapely.geometry.Point(cx, cy).buffer(
+            r + d, quad_segs=CIRCLE_RESOLUTION // 4)
+    kind, cx, cy, length, width, rot = spec
+    if kind == "capsule":
+        half = max(length - width, 0.0) / 2.0
+        a = math.radians(rot)
+        dx, dy = half * math.cos(a), half * math.sin(a)
+        return shapely.geometry.LineString(
+            [(cx - dx, cy - dy), (cx + dx, cy + dy)]).buffer(
+            width / 2.0 + d, quad_segs=CIRCLE_RESOLUTION // 4)
+    hw, hh = length / 2.0 + d, width / 2.0 + d
+    box = shapely.geometry.box(-hw, -hh, hw, hh)
+    return shapely.affinity.translate(
+        shapely.affinity.rotate(box, rot, origin=(0.0, 0.0)), cx, cy)
+
+
+# Altium's slot relief conductors: (cap: -1 back / +1 front, angle to the
+# slot axis); four entries use all four, any other count the first two.
+_SLOT_SPOKES: tuple[tuple[int, float], ...] = (
+    (-1, 225.0), (1, 45.0), (-1, 135.0), (1, -45.0))
+
+
+def _spoke(x0: float, y0: float, angle_deg: float, start: float, end: float,
+           width: float) -> shapely.geometry.base.BaseGeometry:
+    a = math.radians(angle_deg)
+    ux, uy = math.cos(a), math.sin(a)
+    return shapely.geometry.LineString(
+        [(x0 + start * ux, y0 + start * uy), (x0 + end * ux, y0 + end * uy)]
+    ).buffer(width / 2.0, cap_style="flat")
+
+
+def _relief_cut(spec: _HoleSpec, expansion: float, air_gap: float,
+                conductor: float, entries: int
+                ) -> shapely.geometry.base.BaseGeometry:
+    """The copper a thermal relief removes from a plane, as Altium's plane
+    film flashes it: the hole grown by ``expansion + air_gap``, less the hole
+    grown by ``expansion`` (kept as copper round the barrel) and less the
+    ``conductor``-wide spokes across the gap.
+
+    Spokes as Altium draws them: for a round hole two conductors through the
+    centre at 45 and 135 degrees for four entries, one at 45 degrees for any
+    other count; for a slot each conductor leaves a cap centre at 45 degrees
+    to the axis (:data:`_SLOT_SPOKES`); for a rectangular hole they run along
+    the void's diagonals."""
+    void = _hole_grown(spec, expansion + air_gap)
+    core = _hole_grown(spec, expansion)
+    four = entries == 4
+    spokes: list[shapely.geometry.base.BaseGeometry] = []
+    if conductor > 0.0:
+        if spec[0] == "disk":
+            _k, cx, cy, r = spec
+            reach = r + expansion + air_gap
+            for ang in ((45.0, 135.0) if four else (45.0,)):
+                spokes.append(_spoke(cx, cy, ang, -reach, reach, conductor))
+        elif spec[0] == "capsule":
+            _k, cx, cy, length, width, rot = spec
+            reach = width / 2.0 + expansion + air_gap
+            half = max(length - width, 0.0) / 2.0
+            a = math.radians(rot)
+            for side, ang in (_SLOT_SPOKES if four else _SLOT_SPOKES[:2]):
+                spokes.append(_spoke(cx + side * half * math.cos(a),
+                                     cy + side * half * math.sin(a),
+                                     rot + ang, 0.0, reach, conductor))
+        else:
+            _k, cx, cy, length, width, rot = spec
+            w = length + 2.0 * (expansion + air_gap)
+            h = width + 2.0 * (expansion + air_gap)
+            reach = math.hypot(w, h) / 2.0
+            diag = math.degrees(math.atan2(h, w))
+            for ang in ((diag, 180.0 - diag) if four else (diag,)):
+                spokes.append(_spoke(cx, cy, rot + ang, -reach, reach, conductor))
+    keep = shapely.ops.unary_union([core, *spokes]) if spokes else core
+    return void.difference(keep)
 
 
 class _ThroughFeatureCache:
-    """Layer-independent through-feature footprints, precomputed once and reused
-    across every plane layer (``_plane_sheet_polygon`` is called per plane, and
-    all through features span the whole stack). A through-hole pad's footprint
-    is layer-independent unless it carries a per-layer pad stack
-    (``layer_variations`` - rare), and a via disc never depends on the layer;
-    only via *membership* (``_via_on_layer``) is per-layer. So we cache the disc
-    geometry and the non-variation pad footprints, and recompute only the rare
-    variation pads per layer. Read-only after construction - safe to share
-    across the per-layer thread pool in :func:`build_layer_geometries`."""
+    """Every through feature's drilled hole (:func:`_hole_spec`), computed once
+    and reused across every plane layer (``_plane_sheet_polygon`` is called
+    per plane). A hole does not depend on the layer; only a via's
+    *membership* (``_via_on_layer``) does. Read-only after construction -
+    safe to share across the per-layer thread pool in
+    :func:`build_layer_geometries`."""
 
-    __slots__ = ("pad_footprint_by_id", "via_feats")
+    __slots__ = ("pad_holes", "via_holes")
 
     def __init__(self, proj: ExtractedProject) -> None:
-        # id(pad) → hole-dropped footprint, for through pads WITHOUT a per-layer
-        # stack (their shape is identical on every layer). Pads with variations
-        # are absent here and get recomputed per layer.
-        self.pad_footprint_by_id: dict[int, shapely.geometry.base.BaseGeometry] = {}
-        for p in proj.pads:
-            if not (p.is_through_hole or p.layer_id == MULTI_LAYER_PAD_LAYER_ID):
-                continue
-            if getattr(p, "layer_variations", ()):
-                continue  # per-layer stack - recompute per layer
-            poly = _pad_polygon(p, None)
-            if poly is not None and not poly.is_empty:
-                self.pad_footprint_by_id[id(p)] = _drop_holes(poly)
-        # (via, hole-dropped disc, net) - disc reused; membership per layer.
-        self.via_feats: list[tuple[RawVia, shapely.geometry.base.BaseGeometry, int]] = []
-        for v, disc in _batch_via_polygons(proj.vias):
-            if not disc.is_empty:
-                self.via_feats.append((v, _drop_holes(disc), v.net_index))
+        self.pad_holes: list[tuple[RawPad, _HoleSpec]] = [
+            (p, _hole_spec(p)) for p in proj.pads
+            if p.is_through_hole or p.layer_id == MULTI_LAYER_PAD_LAYER_ID]
+        self.via_holes: list[tuple[RawVia, _HoleSpec]] = [
+            (v, _hole_spec(v)) for v in proj.vias]
 
 
 class _MultilayerCopperCache:
@@ -1159,63 +1244,47 @@ class _MultilayerCopperCache:
 def _through_features_on_layer(
     proj: ExtractedProject, layer_id: int, enabled_layers: list[int],
     cache: _ThroughFeatureCache | None = None,
-) -> list[tuple[shapely.geometry.base.BaseGeometry, int]]:
-    """Solid copper footprints of every through feature (through-hole / multi
-    layer pad, and via barrel) crossing ``layer_id``, paired with their net.
-
-    ``cache`` (see :class:`_ThroughFeatureCache`) supplies the layer-independent
-    footprints so a per-plane caller doesn't rebuild every pad/via polygon for
-    each plane; built lazily when omitted. Output order matches the un-cached
-    path (pads in ``proj.pads`` order, then vias in ``proj.vias`` order)."""
+) -> list[tuple[_HoleSpec, int, RawPad | RawVia]]:
+    """Every through feature (through-hole / multi-layer pad, and via barrel)
+    crossing ``layer_id``, as ``(drilled hole, net, the pad / via itself)``.
+    Pads in ``proj.pads`` order, then vias in ``proj.vias`` order."""
     if cache is None:
         cache = _ThroughFeatureCache(proj)
-    feats: list[tuple[shapely.geometry.base.BaseGeometry, int]] = []
-    for p in proj.pads:
-        if not (p.is_through_hole or p.layer_id == MULTI_LAYER_PAD_LAYER_ID):
-            continue
-        cached_fp = cache.pad_footprint_by_id.get(id(p))
-        if cached_fp is not None:
-            feats.append((cached_fp, p.net_index))
-        else:
-            # Pad with a per-layer stack (or one whose footprint was empty):
-            # recompute for this specific layer.
-            poly = _pad_polygon(p, layer_id)
-            if poly is not None and not poly.is_empty:
-                feats.append((_drop_holes(poly), p.net_index))
+    feats: list[tuple[_HoleSpec, int, RawPad | RawVia]] = [
+        (spec, p.net_index, p) for p, spec in cache.pad_holes]
     enabled_pos = {lid: i for i, lid in enumerate(enabled_layers)}
-    for v, disc, net in cache.via_feats:
+    for v, spec in cache.via_holes:
         if _via_on_layer(v, layer_id, enabled_layers, enabled_pos):
-            feats.append((disc, net))
+            feats.append((spec, v.net_index, v))
     return feats
 
 
-def _thermal_spokes(
-    footprint: shapely.geometry.base.BaseGeometry,
-    air_gap_mm: float,
-    conductor_mm: float,
-    entries: int,
-) -> list[shapely.geometry.base.BaseGeometry]:
-    """Thermal-relief spokes bridging a same-net feature to the plane.
+def _hole_plane_connect(
+    feature: RawPad | RawVia, proj: ExtractedProject,
+) -> tuple[int, float, float, int, float, float]:
+    """``(style, air_gap_mm, conductor_mm, entries, expansion_mm,
+    clearance_mm)`` for a through feature on a plane: its own PlaneConnect /
+    PlaneClearance outcome (``RawVia.plane_*`` / ``RawPad.plane_*``), each
+    value it does not know taken from the board-wide ones on ``proj``. A
+    feature with no style of its own (another importer, a What-If via on a
+    board without per-hole styles) gets a relief, as Altium's default
+    PlaneConnect rule gives."""
+    style = int(getattr(feature, "plane_connect", PLANE_CONNECT_RELIEF))
+    if style not in (PLANE_CONNECT_NONE, PLANE_CONNECT_RELIEF, PLANE_CONNECT_DIRECT):
+        style = PLANE_CONNECT_RELIEF
 
-    ``entries`` equal-width arms of width ``conductor_mm`` radiate from the
-    feature centre, long enough to cross the ``air_gap_mm`` clearance ring and
-    overlap into the surrounding plane copper, so the feature stays connected
-    through the relief instead of floating in its anti-pad."""
-    if entries <= 0 or conductor_mm <= 0.0:
-        return []
-    c = footprint.centroid
-    minx, miny, maxx, maxy = footprint.bounds
-    feat_radius = 0.5 * math.hypot(maxx - minx, maxy - miny)
-    reach = feat_radius + air_gap_mm + conductor_mm
-    spokes: list[shapely.geometry.base.BaseGeometry] = []
-    start = math.pi / 4.0  # 45° - Altium's default relief orientation
-    for i in range(entries):
-        ang = start + i * (2.0 * math.pi / entries)
-        tip = (c.x + reach * math.cos(ang), c.y + reach * math.sin(ang))
-        arm = shapely.geometry.LineString([(c.x, c.y), tip]).buffer(
-            conductor_mm / 2.0, cap_style="flat")
-        spokes.append(arm)
-    return spokes
+    def own(name: str, default: float) -> float:
+        v = float(getattr(feature, name, 0.0) or 0.0)
+        return v if v > 0.0 else float(default)
+
+    entries = int(getattr(feature, "plane_relief_entries", 0) or 0)
+    return (style,
+            own("plane_relief_air_gap_mm", proj.plane_relief_air_gap_mm),
+            own("plane_relief_conductor_mm", proj.plane_relief_conductor_width_mm),
+            entries if entries > 0 else int(proj.plane_relief_entries),
+            own("plane_relief_expansion_mm",
+                getattr(proj, "plane_relief_expansion_mm", 0.508)),
+            own("plane_clearance_mm", proj.plane_clearance_mm))
 
 
 def _plane_sheet_polygon(
@@ -1233,13 +1302,14 @@ def _plane_sheet_polygon(
     and ``net_index`` decides which through features are same-net. Without
     them the whole plane is flooded on the stackup's plane net.
 
-    Built as: the board outline inset by the plane's pullback, minus an
-    anti-pad (footprint + ``plane_clearance``) around every foreign-net through
-    feature, minus a thermal air-gap around every same-net through feature,
-    with relief spokes added back so same-net features stay connected. Foreign
-    nets are isolated in their own (layer, net) buckets regardless, so the
-    anti-pads are a fidelity refinement; the pullback and reliefs are what make
-    the rendered/meshed plane match Altium.
+    Built as Altium's negative plane film: the board outline inset by the
+    plane's pullback, less what each through feature's flash removes, all
+    grown from the feature's DRILLED hole (a negative plane has no pad
+    copper). A foreign-net feature, or a same-net one whose PlaneConnect style
+    is NoConnect, removes its antipad: the hole grown by its PlaneClearance.
+    A same-net Relief feature removes its relief (:func:`_relief_cut`): the
+    hole grown by expansion + air gap, less the hole grown by the expansion
+    and the spokes. A same-net Direct feature removes nothing.
 
     Returns None when the project carries no usable board outline.
     """
@@ -1265,52 +1335,77 @@ def _plane_sheet_polygon(
 
     if net_index is None:
         net_index = _net_index_by_name(proj, stackup.plane_net_name)
-    clearance = float(proj.plane_clearance_mm)
-    air_gap = float(proj.plane_relief_air_gap_mm)
-    conductor = float(proj.plane_relief_conductor_width_mm)
-    entries = int(proj.plane_relief_entries)
-
-    # Buffer every anti-pad in ONE array-form shapely.buffer with a per-feature
-    # distance (air-gap for same-net, clearance for foreign) - far fewer
-    # Python↔C round trips than a per-feature .buffer(). Feature ORDER is
-    # preserved (the anti-pad union below is order-sensitive), and quad_segs is
-    # pinned to the value Geometry.buffer() uses by default so the buffered
-    # rings are byte-for-byte the same as the old per-feature buffers; only
-    # same-net features get thermal-relief spokes, added in the same order.
-    footprints: list[shapely.geometry.base.BaseGeometry] = []
-    distances: list[float] = []
-    spokes: list[shapely.geometry.base.BaseGeometry] = []
+    # Each feature's cut, as its flash on Altium's plane film. Round holes
+    # (nearly all) are batched into array-form shapely calls; slots and
+    # rectangular holes go one by one through _relief_cut / _hole_grown.
     feats = _through_features_on_layer(
         proj, stackup.layer_id, enabled_layers, through_cache)
+    params = [
+        _hole_plane_connect(src, proj) for _spec, _n, src in feats]
     if region is not None and feats:
-        # One region of a split plane: a feature whose anti-pad cannot reach
-        # the region changes nothing in it, so skip the rest of the board.
-        reach = max(clearance, air_gap + conductor) + 1e-3
-        near = shapely.intersects(
-            np.array([f for f, _n in feats], dtype=object), base.buffer(reach))
+        # One region of a split plane: a feature whose cut cannot reach the
+        # region changes nothing in it, so skip the rest of the board.
+        reach = np.array([
+            _hole_extent(spec) + max(pr[5], pr[4] + pr[1])
+            for (spec, _n, _s), pr in zip(feats, params)], dtype=np.float64)
+        centres = shapely.points(
+            np.array([(spec[1], spec[2]) for spec, _n, _s in feats]))
+        near = shapely.dwithin(centres, base, reach + 1e-3)
         feats = [ft for ft, keep in zip(feats, near) if keep]
-    for footprint, fnet in feats:
-        footprints.append(footprint)
-        if net_index != NO_NET and fnet == net_index:
-            distances.append(air_gap)
-            spokes.extend(_thermal_spokes(footprint, air_gap, conductor, entries))
-        else:
-            distances.append(clearance)
+        params = [pr for pr, keep in zip(params, near) if keep]
 
-    if footprints:
-        holes = shapely.buffer(
-            np.array(footprints, dtype=object),
-            np.array(distances, dtype=np.float64),
-            quad_segs=_DEFAULT_BUFFER_QUAD_SEGS,
-        ).tolist()
-    else:
-        holes = []
+    cuts: list[shapely.geometry.base.BaseGeometry] = []
+    antipad_xy: list[tuple[float, float]] = []
+    antipad_r: list[float] = []
+    relief_rows: list[tuple[float, float, float, float, float, float, int]] = []
+    for (spec, fnet, _src), pr in zip(feats, params):
+        style, ag, cw, n, expansion, clearance = pr
+        if not (net_index != NO_NET and fnet == net_index):
+            style = PLANE_CONNECT_NONE      # another net's hole: antipad
+        if style == PLANE_CONNECT_DIRECT:
+            continue                        # joined solid: nothing removed
+        if style == PLANE_CONNECT_RELIEF:
+            if spec[0] == "disk":
+                relief_rows.append((spec[1], spec[2], spec[3], expansion, ag, cw, n))
+            else:
+                cuts.append(_relief_cut(spec, expansion, ag, cw, n))
+        elif spec[0] == "disk":
+            antipad_xy.append((spec[1], spec[2]))
+            antipad_r.append(spec[3] + clearance)
+        else:
+            cuts.append(_hole_grown(spec, clearance))
+    if antipad_xy:
+        cuts.extend(shapely.buffer(
+            shapely.points(np.array(antipad_xy)), np.array(antipad_r),
+            quad_segs=CIRCLE_RESOLUTION // 4).tolist())
+    if relief_rows:
+        rows = np.array([r[:6] for r in relief_rows], dtype=np.float64)
+        four = np.array([r[6] == 4 for r in relief_rows])
+        cx, cy, r, ex, ag, cw = rows.T
+        pts = shapely.points(rows[:, :2])
+        voids = shapely.buffer(pts, r + ex + ag, quad_segs=CIRCLE_RESOLUTION // 4)
+        cores = shapely.buffer(pts, r + ex, quad_segs=CIRCLE_RESOLUTION // 4)
+        reach = (r + ex + ag) / math.sqrt(2.0)
+
+        def spokes(sign: float):
+            lines = shapely.linestrings(np.stack([
+                np.column_stack((cx - reach, cy - sign * reach)),
+                np.column_stack((cx + reach, cy + sign * reach))], axis=1))
+            return shapely.buffer(lines, cw / 2.0, cap_style="flat")
+
+        keep = shapely.union(cores, spokes(1.0))                  # 45 degrees
+        if four.any():
+            keep[four] = shapely.union(keep[four], spokes(-1.0)[four])  # 135
+        no_spoke = cw <= 0.0
+        if no_spoke.any():
+            keep[no_spoke] = cores[no_spoke]
+        cuts.extend(shapely.difference(voids, keep).tolist())
 
     # Physical cuts that remove plane copper regardless of net: board cutouts
     # (a plane can't conduct across a milled slot / internal cutout) and the
     # bores of non-plated through-holes (a drilled hole with no plated barrel).
-    # These are subtracted *after* the thermal-relief union so a spoke can never
-    # fill them back in.
+    # A relief's spokes are kept out of its own cut only, so nothing here can
+    # fill these back in.
     plane_lid = stackup.layer_id
     extra_cuts: list[shapely.geometry.base.BaseGeometry] = []
     for r in proj.regions:
@@ -1367,10 +1462,8 @@ def _plane_sheet_polygon(
             ", ".join(sorted(foreign_net_names)), stackup.plane_net_name)
 
     sheet = base
-    if holes:
-        sheet = sheet.difference(shapely.ops.unary_union(holes))
-    if spokes:
-        sheet = sheet.union(shapely.ops.unary_union(spokes)).intersection(base)
+    if cuts:
+        sheet = sheet.difference(shapely.ops.unary_union(cuts))
     if extra_cuts:
         sheet = sheet.difference(shapely.ops.unary_union(extra_cuts))
     if not sheet.is_empty and not is_valid(sheet):
@@ -2329,12 +2422,17 @@ def _build_net_layer_buckets(
 
     # Keep the input order. Most pads have one shape to share between all
     # their layers. Pads with stack variations use the per-layer path.
+    # A negative plane has no pad copper: a through pad joins a plane only
+    # through the plane sheet's own film (_plane_sheet_polygon), so its shape
+    # goes on signal layers only - on a plane it would bridge a relief's air
+    # gap, or leave copper of its own net inside another net's plane.
+    signal_layers = [lid for lid in enabled_layers if lid not in plane_layer_ids]
     pads = [p for p in proj.pads if _passes(p.net_index)]
     uniform = [p for p in pads if not getattr(p, "layer_variations", ())]
     uniform_shapes = iter(_batch_pad_outer_shapes(uniform))
     for p in pads:
         multilayer = p.is_through_hole or p.layer_id == MULTI_LAYER_PAD_LAYER_ID
-        layer_ids = enabled_layers if multilayer else (p.layer_id,)
+        layer_ids = signal_layers if multilayer else (p.layer_id,)
         if getattr(p, "layer_variations", ()):
             for lid in layer_ids:
                 _add(lid, p.net_index, _pad_polygon(p, lid))
@@ -2360,16 +2458,20 @@ def _build_net_layer_buckets(
             if poly is None or poly.is_empty:
                 continue
             for lid in enabled_layers:
+                # As pads: no via disc on a plane; the sheet's film decides
+                # whether the barrel meets copper there.
+                if lid in plane_layer_ids:
+                    continue
                 if _via_on_layer(v, lid, enabled_layers, enabled_pos):
                     # Each disc's emptiness was tested once, above, and
                     # these layer IDs are already known to be enabled.
                     buckets.setdefault((lid, v.net_index), []).append(poly)
 
     # Internal-plane layers carry no copper primitives of their own: flood each
-    # enabled plane layer with its net's solid sheet so the plane is a real
-    # conductor in the per-net FEM. It unions with the same-net via/pad discs
-    # already bucketed onto this layer above (the vias that stitch the plane to
-    # top/bottom copper), keeping the rail connected.
+    # enabled plane layer with its net's sheet so the plane is a real
+    # conductor in the per-net FEM. Vias and pads put nothing on a plane; a
+    # barrel lands wherever the sheet keeps copper over its drill (a Direct
+    # or Relief connection) and passes through otherwise.
     # Through-feature footprints are layer-independent - build once, reuse for
     # every plane sheet below instead of rebuilding all pad/via polygons per
     # plane (see _ThroughFeatureCache). Built lazily: only if there's a plane.
