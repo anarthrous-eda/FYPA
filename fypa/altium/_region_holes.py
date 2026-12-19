@@ -1,4 +1,4 @@
-"""Read large Altium hole rings directly into FYPA's immutable points.
+"""Read a board for extraction only, skipping the reader's write-back work.
 
 Regions6 and ShapeBasedRegions6 often hold exactly the same holes, repeated
 again across layers. A large project can have millions of vertices here.
@@ -7,12 +7,26 @@ signatures for every copy. FYPA only reads these records. Let the reader
 handle the headers, properties and outlines as usual, but keep the packed
 hole arrays until we know the board origin. Unrecognised layouts use the
 unmodified reader.
+
+The reader also does work that only matters for writing the file back,
+which FYPA never does (:func:`read_pcbdoc`):
+
+* a state signature of every record, so a writer can tell an edited record
+  from an unchanged one;
+* a second full parse of ShapeBasedRegions6 to prove it can be rewritten;
+* a custody record of every component body, pairing the two body streams
+  for a writer.
+
+These are skipped while FYPA's read runs. The records, fields and geometry
+are the reader's own, unchanged.
 """
 
 from __future__ import annotations
 
+import functools
 import logging
 import struct
+import threading
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, cast
 
@@ -142,6 +156,84 @@ class _RetryOriginal(Exception):
     """The parser did not accept the complete, ordered set of records."""
 
 
+# --- Write-back state skipped during a read ----------------------------------
+# A record's state signature is computed at parse time and compared again
+# only when the document is written. While a read-only parse runs on this
+# thread the signature methods return None instead. Other threads, and this
+# one outside the parse, get the reader's own methods unchanged.
+_reading = threading.local()
+# (module, class, method) of each signature computed for every record.
+_SIGNATURES = (
+    ("altium_record_pcb__arc", "AltiumPcbArc", "_state_signature"),
+    ("altium_record_pcb__component_body", "AltiumPcbComponentBody", "_state_signature"),
+    ("altium_record_pcb__component_body", "AltiumPcbComponentBody",
+     "_properties_field_signature"),
+    ("altium_record_pcb__fill", "AltiumPcbFill", "_state_signature"),
+    ("altium_record_pcb__pad", "AltiumPcbPad", "_state_signature"),
+    ("altium_record_pcb__region", "AltiumPcbRegion", "_state_signature"),
+    ("altium_record_pcb__region", "AltiumPcbRegion", "_properties_field_signature"),
+    ("altium_record_pcb__region", "AltiumPcbRegion", "_outline_signature_for_trailing_data"),
+    ("altium_record_pcb__shapebased_region", "AltiumPcbShapeBasedRegion", "_state_signature"),
+    ("altium_record_pcb__text", "AltiumPcbText", "_state_signature"),
+    ("altium_record_pcb__track", "AltiumPcbTrack", "_state_signature"),
+    ("altium_record_pcb__via", "AltiumPcbVia", "_state_signature"),
+)
+_install_lock = threading.Lock()
+_installed = False
+
+
+def _unless_reading(method):
+    @functools.wraps(method)
+    def signature(self, *args, **kwargs):
+        if getattr(_reading, "active", False):
+            return None
+        return method(self, *args, **kwargs)
+
+    setattr(signature, "__fypa_read_only__", True)  # noqa: B010
+    return signature
+
+
+def _install_signature_skips() -> bool:
+    """Wrap the signature methods once per process. Returns False, leaving
+    everything untouched, if any expected method is missing."""
+    global _installed
+    with _install_lock:
+        if _installed:
+            return True
+        from importlib import import_module
+
+        found = []
+        for module, cls_name, name in _SIGNATURES:
+            cls = getattr(import_module(f"altium_monkey.{module}"), cls_name, None)
+            method = None if cls is None else cls.__dict__.get(name)
+            if not callable(method):
+                return False
+            found.append((cls, name, method))
+        for cls, name, method in found:
+            if not getattr(method, "__fypa_read_only__", False):
+                setattr(cls, name, _unless_reading(method))
+        _installed = True
+        return True
+
+
+class _NoBodyCustody:
+    """Stands in for the reader's component-body custody record, which only
+    a writer consults. A query for it says the pairing is unknown."""
+
+    def capture(self, *args, **kwargs) -> None:
+        return None
+
+    def seal(self, *args, **kwargs) -> None:
+        return None
+
+    def companion_index(self, *args, **kwargs):
+        from altium_monkey._pcb_component_body_pairs import (
+            PcbComponentBodyCompanionError,
+        )
+        raise PcbComponentBodyCompanionError(
+            "component-body pairing is not recorded by FYPA's read-only reader")
+
+
 class _RegionStreams:
     """Per-reader view of the two streams. Never changes the file or library."""
 
@@ -203,15 +295,35 @@ def read_pcbdoc(path) -> Any:
     if getattr(altium_monkey, "__version__", None) in {"2026.8.1", "2026.11.26"}:
         from altium_monkey.altium_ole import AltiumOleFile
 
+        skip = _install_signature_skips()
+
         class _ReadOnlyBoard(AltiumPcbDoc):
+            def _parse_open_ole(self, ole, **kwargs):
+                if skip:
+                    self._body_companion_source = _NoBodyCustody()
+                super()._parse_open_ole(ole, **kwargs)
+
             def _parse_binary_primitive_streams(self, ole, **kwargs):
                 streams = _RegionStreams(ole)
                 # The stream view delegates all file access to this reader.
                 super()._parse_binary_primitive_streams(cast(AltiumOleFile, streams), **kwargs)
                 streams.attach(self)
 
+            def _capture_source_counted_section_state(self):
+                if not skip:
+                    return super()._capture_source_counted_section_state()
+                # Record counts and the rewrite proof serve a writer only.
+                # Say the regions cannot be rewritten in place.
+                self._source_counted_section_counts = {}
+                self._source_counted_sections_needing_repair = set()
+                self._source_shapebased_regions_rewrite_safe = False
+
+        previous = getattr(_reading, "active", False)
+        _reading.active = skip
         try:
             return _ReadOnlyBoard.from_file(path)
         except _RetryOriginal:
             logging.getLogger(__name__).debug("Re-reading unmatched PCB region streams.")
+        finally:
+            _reading.active = previous
     return AltiumPcbDoc.from_file(path)

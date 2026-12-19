@@ -257,6 +257,11 @@ def _build_parser() -> argparse.ArgumentParser:
             "--saved-setup", action="store_true",
             help="Require the saved FYPA copper names and editor directives. "
                  "Stop if they are missing or need review.")
+        solve_parser.add_argument(
+            "--no-cache", action="store_true",
+            help="Read the board and schematics afresh instead of from the "
+                 "extract caches a previous run or the viewer left. The "
+                 "caches are still refreshed.")
 
     sp = sub.add_parser("solve", help="Solve the FEM problem and pickle the solution")
     _add_solve_args(sp)
@@ -2126,6 +2131,25 @@ def _restore_cli_setup(loaded):
     return loaded
 
 
+def _extract_cache_dir(prjpcb_path: Path, selector) -> Path | None:
+    """The viewer's extract cache folder for this project and board, so a
+    repeated solve or check reads unchanged files from the cache. ``None``
+    (read without caches) for a KiCad or Gerber design, or a board that
+    cannot be resolved."""
+    from fypa.design_source import is_board_only_path
+
+    prjpcb_path = Path(prjpcb_path)
+    board_only = is_board_only_path(prjpcb_path)
+    if prjpcb_path.suffix.lower() != ".prjpcb" and not board_only:
+        return None
+    try:
+        board = (prjpcb_path.resolve() if board_only
+                 else _resolve_pcbdoc(prjpcb_path, str(selector) if selector else None))
+    except Exception:  # noqa: BLE001 - the load reports a bad project itself
+        return None
+    return _project_cache_dir(prjpcb_path, Path(board))
+
+
 def do_solve(args: argparse.Namespace) -> int:
     check = getattr(args, "command", None) == "check"
     if check:
@@ -2148,7 +2172,9 @@ def do_solve(args: argparse.Namespace) -> int:
                               pdn_json=getattr(args, "pdn_json", None),
                               pdn_corner=getattr(args, "pdn_corner", "typ"),
                               variant=getattr(args, "variant", None),
-                              strict_inputs=check)
+                              strict_inputs=check,
+                              cache_dir=_extract_cache_dir(args.prjpcb, args.pcbdoc),
+                              read_cache=not getattr(args, "no_cache", False))
         if check and args.json_output is not None:
             from fypa.setup_sidecar import fallback_path
             ex = loaded.extracted

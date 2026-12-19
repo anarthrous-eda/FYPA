@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import struct
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -129,3 +130,74 @@ def test_new_reader_versions_use_ordinary_board_class(monkeypatch, tmp_path):
     monkeypatch.setattr(altium_monkey, "__version__", "future")
     monkeypatch.setattr(AltiumPcbDoc, "from_file", classmethod(lambda cls, path: cls))
     assert read_pcbdoc(tmp_path / "unopened.PcbDoc") is AltiumPcbDoc
+
+
+# --- Write-back state skipped by the read-only reader --------------------------
+
+_SANDBOX_BOARD = (Path(__file__).resolve().parents[1]
+                  / "ExampleDesigns" / "Sandbox" / "Sandbox.PcbDoc")
+
+
+def test_read_only_board_skips_write_back_state():
+    from altium_monkey._pcb_component_body_pairs import PcbComponentBodyCompanionError
+
+    pcb = read_pcbdoc(_SANDBOX_BOARD)
+    records = [*pcb.pads, *pcb.tracks, *pcb.vias, *pcb.regions, *pcb.shapebased_regions]
+    assert records
+    # No signature was computed during the read ...
+    assert all(r._raw_binary_signature is None for r in records)
+    # ... and the methods are the reader's own again afterwards.
+    assert pcb.pads[0]._state_signature() is not None
+    assert pcb.tracks[0]._state_signature() is not None
+    assert pcb._source_shapebased_regions_rewrite_safe is False
+    assert pcb._source_counted_section_counts == {}
+    if pcb.component_bodies:
+        with pytest.raises(PcbComponentBodyCompanionError):
+            pcb.component_body_companion_index(0)
+
+
+def test_skip_applies_only_to_the_reading_thread():
+    import threading
+
+    from fypa.altium import _region_holes as RH
+
+    pcb = read_pcbdoc(_SANDBOX_BOARD)
+    pad = pcb.pads[0]
+    seen = {}
+    RH._reading.active = True
+    try:
+        assert pad._state_signature() is None
+        worker = threading.Thread(target=lambda: seen.update(sig=pad._state_signature()))
+        worker.start()
+        worker.join()
+    finally:
+        RH._reading.active = False
+    assert seen["sig"] is not None
+    assert pad._state_signature() == seen["sig"]
+
+
+def test_extraction_equals_the_unmodified_reader():
+    """Every extracted field is the same as from the reader's own class."""
+    from altium_monkey.altium_pcbdoc import AltiumPcbDoc
+
+    from fypa.altium.extract import _extract_pcb_fields
+
+    project = _SANDBOX_BOARD.with_suffix(".PrjPcb")
+    fast = _extract_pcb_fields(read_pcbdoc(_SANDBOX_BOARD), project)
+    plain = _extract_pcb_fields(AltiumPcbDoc.from_file(_SANDBOX_BOARD), project)
+    assert fast.keys() == plain.keys()
+    for key in plain:
+        assert fast[key] == plain[key], key
+
+
+def test_a_missing_reader_method_installs_nothing(monkeypatch):
+    from fypa.altium import _region_holes as RH
+
+    monkeypatch.setattr(RH, "_installed", False)
+    monkeypatch.setattr(RH, "_SIGNATURES", RH._SIGNATURES + (
+        ("altium_record_pcb__pad", "AltiumPcbPad", "_no_such_signature"),))
+    assert not RH._install_signature_skips()
+    pcb = read_pcbdoc(_SANDBOX_BOARD)
+    # The ordinary read: signatures and the rewrite proof are computed.
+    assert pcb.pads[0]._raw_binary_signature is not None
+    assert pcb._source_counted_section_counts

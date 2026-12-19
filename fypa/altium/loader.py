@@ -216,6 +216,12 @@ SOURCE_COUPLING_RESISTANCE_OHM: float = 1.0e-6
 # Off by default - equal R per pin matches historical behaviour.
 AREA_WEIGHTED_PIN_COUPLING: bool = False
 
+# Adaptive (variable-density) meshing grades only the copper pieces predicted
+# to lose at least this many triangles to it: large pours with open interior.
+# Below that the two-pass mesher costs more time than the smaller system
+# saves, so the piece is meshed uniformly, exactly as with the option off.
+ADAPTIVE_MESH_MIN_SAVING: int = 50_000
+
 # This run's choice of loads and copper sensitivity (SolveSettings'
 # ``loads_off`` / ``copper_sensitivity`` / ``sensitivity_loads_off`` /
 # ``sensitivity_per_rail``, set by apply_to_modules). Labels are
@@ -368,6 +374,12 @@ class SolveSettings:
             minimum_angle=self.mesh_min_angle_deg,
             maximum_size=self.mesh_max_size_mm,
             variable_size_maximum_factor=3.0 if self.adaptive_mesh else 1.0,
+            # Only pours that would lose this many triangles are graded. On
+            # every other piece the two-pass mesher costs more than it saves
+            # (measured on six boards), so they are meshed as with the
+            # option off.
+            variable_density_min_saving=(
+                ADAPTIVE_MESH_MIN_SAVING if self.adaptive_mesh else 0),
         )
 
     def thermal_config(self):
@@ -2859,17 +2871,25 @@ def _report_open_diodes(loaded: LoadedProject, names: list[str]) -> None:
 
 
 def build_board_thermal_model(loaded, problem, per_net_layers,
-                              heat_transfer_w_per_m2k: float):
+                              heat_transfer_w_per_m2k: float, *,
+                              reuse: list | None = None):
     """The layered board thermal model (:mod:`pdnsolver.thermal`) for the
     coupled electro-thermal solve: every enabled copper layer top to bottom
     with every net's copper on it, the laminate between them from the
     stackup, every plated barrel (any net) at its type's plating, and
     convection from both faces. Returns ``None`` - and the solve keeps the
     local model - when the board cannot be modelled (no copper, a stackup
-    without thicknesses), saying why."""
+    without thicknesses), saying why.
+
+    With ``reuse`` (a list), the model kept from the previous solve is
+    borrowed when it was built from the same copper geometries, stackup,
+    outline, barrels and coefficient, and a ticket is appended for
+    :func:`pdnsolver.thermal.return_board`. The caller then hands the board
+    back with that ticket, or closes it."""
     import shapely
     from pdnsolver import thermal as _th
 
+    board = None
     try:
         proj = loaded.extracted
         enabled = proj.enabled_copper_layer_ids()
@@ -2921,8 +2941,24 @@ def build_board_thermal_model(loaded, problem, per_net_layers,
                     else math.pi * (d * t - t * t))
             vias.append(_th.ThermalVia(site.x_mm, site.y_mm, min(top, bottom),
                                        max(top, bottom), area))
-        board = _th.build_thermal_board(
-            outline, layers, vias, heat_transfer_w_per_m2k)
+        if reuse is not None:
+            parts = [g for lid in enabled for g in copper_by_layer[lid]]
+            key = (
+                shapely.to_wkb(outline), float(heat_transfer_w_per_m2k),
+                tuple((len(copper_by_layer[lid]),
+                       float(by_id[lid].copper_thickness_mm),
+                       float(by_id[lid].dielectric_thickness_mm))
+                      for lid in enabled),
+                tuple((v.x_mm, v.y_mm, v.top, v.bottom, v.copper_area_mm2)
+                      for v in vias),
+            )
+            board, generation = _th.take_board(key, parts)
+            reuse.append((key, parts, generation))
+            if board is not None:
+                log.info("Reusing the board thermal model of the previous solve")
+        if board is None:
+            board = _th.build_thermal_board(
+                outline, layers, vias, heat_transfer_w_per_m2k)
         board.problem_layer_map = [
             pos.get(name_to_lid.get(lay.name), -1)
             if name_to_lid.get(lay.name) is not None else -1
@@ -2930,6 +2966,8 @@ def build_board_thermal_model(loaded, problem, per_net_layers,
         ]
         return board
     except Exception as exc:     # never let the thermal model sink a solve
+        if board is not None:
+            board.close()  # a borrowed model is not handed back half used
         log.warning("Board thermal model could not be built (%s); using the "
                     "local thermal model.", exc, exc_info=True)
         return None
@@ -2955,6 +2993,13 @@ def solve_problem_adaptive(
     :func:`build_problem`. The JSON-only check can omit sensitivity fields
     and display geometry. Heat spreading still uses the entire board."""
     boards: list = []
+    if not getattr(thermal_config, "enabled", False):
+        # Electro-thermal is off: a board model kept from an earlier solve
+        # (its factor can be gigabytes) has no further use.
+        import sys
+        kept = sys.modules.get("pdnsolver.thermal")
+        if kept is not None:
+            kept.free_board_cache()
     try:
         return _solve_problem_adaptive_impl(
             loaded, mesher_config,
@@ -2963,8 +3008,14 @@ def solve_problem_adaptive(
             per_net_layers=per_net_layers, report_only=report_only,
             _boards=boards)
     finally:
-        for b in boards:
-            b.close()
+        # Keep the model for the next solve of this design when memory
+        # allows, and free its factorisation otherwise.
+        from pdnsolver import solver as _pdn_solver
+        from pdnsolver import thermal as _th
+        for board, ticket in boards:
+            if ticket is None or not _th.return_board(
+                    *ticket[:2], board, ticket[2], _pdn_solver._available_memory):
+                board.close()
 
 
 def _solve_problem_adaptive_impl(
@@ -3029,20 +3080,22 @@ def _solve_problem_adaptive_impl(
             and getattr(thermal_config, "board", None) is None):
         if stage_callback is not None:
             stage_callback("Building the board thermal model…")
+        tickets: list = []
         board = build_board_thermal_model(
             loaded, problem, per_net_layers,
-            float(thermal_config.heat_transfer_w_per_m2k))
+            float(thermal_config.heat_transfer_w_per_m2k),
+            reuse=tickets if _boards is not None else None)
         if board is not None:
             if _boards is not None:
-                _boards.append(board)
+                _boards.append((board, tickets[0] if tickets else None))
             thermal_config = dataclasses.replace(thermal_config, board=board)
 
-    def _solve_once(msg: str):
+    def _solve_once(msg: str, fields: bool = True):
         if stage_callback is not None:
             stage_callback(msg)
         try:
             model = problem
-            if report_only and problem.sensitivity_targets:
+            if (report_only or not fields) and problem.sensitivity_targets:
                 # Copper ROI is a viewer operation, independent of the DC fields.
                 model = dataclasses.replace(problem, sensitivity_targets=())
             return _pdn_solver.solve(model, mesher_config=mesher_config,
@@ -3071,6 +3124,16 @@ def _solve_problem_adaptive_impl(
 
     solution = None
     converged = False
+    # Copper sensitivity fields only matter for the solve that is returned.
+    # Solving an unchanged isothermal problem again costs little (the mesh,
+    # the factor and the forward solution are reused), so the iterations run
+    # without the fields and the final problem is solved once more with
+    # them. The first iteration keeps them when this design's last run
+    # converged: it then usually converges at once and nothing is repeated.
+    defer_fields = (not report_only
+                    and not getattr(thermal_config, "enabled", False))
+    settled = bool(getattr(loaded.annotations, "adaptive_settled", False))
+    has_fields = True
     for iteration in range(_ADAPTIVE_GAIN_MAX_ITERATIONS):
         what = " + ".join(w for w, on in (("adaptive SMPS gain", use_adaptive),
                                           ("diodes", curves)) if on)
@@ -3081,7 +3144,10 @@ def _solve_problem_adaptive_impl(
         )
         # ``problem`` was built from the gains currently in ``loaded``, so
         # this solution is consistent with those gains.
-        solution = _solve_once(msg)
+        has_fields = (not defer_fields or (iteration == 0 and settled)
+                      or not (isinstance(problem, _pp.Problem)
+                              and problem.sensitivity_targets))
+        solution = _solve_once(msg, fields=has_fields)
         adaptive_info["iterations"] = iteration + 1
         # Diodes: their lines onto their curves at the currents just solved, patched
         # into ``problem`` for the next solve (their specs in ``loaded`` with them).
@@ -3201,6 +3267,11 @@ def _solve_problem_adaptive_impl(
                 build_problem(loaded, prebuilt)
             )
 
+    if not has_fields:
+        # ``problem`` is the one the last iteration solved: the same
+        # voltages, now with the sensitivity fields.
+        solution = _solve_once("Solving the copper sensitivity fields…")
+    loaded.annotations.adaptive_settled = converged
     adaptive_info["converged"] = converged
     adaptive_info["diodes_open"] = _diode_curve.off(loaded)
     _report_open_diodes(loaded, adaptive_info["diodes_open"])
@@ -5916,6 +5987,10 @@ def _split_prebuilt_per_net_layers(
     return active, done
 
 
+# Thousands of small networks, connections and resistors, all kept by the
+# result: a full collection partway through finds nothing to free and cost
+# 0.3 s on large boards. Restore the caller's GC state on exit.
+@paused_gc()
 def build_problem(
     loaded: LoadedProject,
     per_net_layers: list[GeometryLayer] | None = None,
@@ -7229,10 +7304,12 @@ def load_project(prjpcb_path: str | Path,
     log.info("Stage 2/2: parsing PDN_* annotations (pass 1: discover merges)")
     _stage("Reading the PDN settings", 1)
     _t = time.monotonic()
-    initial_annotations = parse_annotations(
-        extracted, enabled_layers=enabled, no_auto_bridge=no_auto_bridge,
-        auto_series_max_ohm=auto_series_max_ohm,
-        skip_designators=not_fitted or None)
+    from fypa.altium.annotations import sheet_netlist_cache
+    with sheet_netlist_cache(cache_dir):
+        initial_annotations = parse_annotations(
+            extracted, enabled_layers=enabled, no_auto_bridge=no_auto_bridge,
+            auto_series_max_ohm=auto_series_max_ohm,
+            skip_designators=not_fitted or None)
     log.info("Stage 2/2: annotations (pass 1) done in %.2fs",
              time.monotonic() - _t)
 

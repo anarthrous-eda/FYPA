@@ -64,6 +64,18 @@ def _isolate_qsettings(tmp_path_factory, monkeypatch):
     yield
 
 
+@pytest.fixture(autouse=True)
+def _isolate_project_caches(tmp_path_factory, monkeypatch):
+    """Keep extract, design-info and solve caches out of the repository and
+    apart between tests: a cache another test left would skip the very
+    extraction a test exercises."""
+    try:
+        from fypa import cli
+    except ImportError:  # solver-only environments
+        return
+    monkeypatch.setattr(cli, "_CACHE_DIR", tmp_path_factory.mktemp("fypa-cache"))
+
+
 def _strip_conductance(thickness_mm: float = DEFAULT_THICKNESS_MM) -> float:
     """Sheet conductance G = conductivity [S/mm] * thickness [mm]  ->  Siemens."""
     return COPPER_CONDUCTIVITY_S_PER_MM * thickness_mm

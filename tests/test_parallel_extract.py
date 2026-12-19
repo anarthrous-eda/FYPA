@@ -158,3 +158,119 @@ def test_board_stream_boundaries_propagate_cancellation():
     assert streams.exists("Tracks6/Data")
     with worker.cancellable_import(lambda: True), pytest.raises(CancelledError):
         streams.exists("Tracks6/Data")
+
+
+# --- Single-sheet netlists kept between loads --------------------------------
+
+SHEET = PROJECT.with_name("Main.SchDoc")
+
+
+@pytest.fixture
+def fresh_sheet_memory(monkeypatch):
+    from fypa.altium import annotations as A
+
+    A._sheet_memory.clear()
+    yield A
+    A._sheet_memory.clear()
+
+
+def _no_reader(monkeypatch):
+    import altium_monkey.altium_schdoc as schdoc
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("the sheet was read again")
+
+    monkeypatch.setattr(schdoc, "AltiumSchDoc", refuse)
+
+
+def test_sheet_netlist_is_reused_in_process_and_from_the_cache_folder(
+        fresh_sheet_memory, monkeypatch, tmp_path):
+    A = fresh_sheet_memory
+    with A.sheet_netlist_cache(tmp_path):
+        first = A._compile_sheet_netlist_at_path(str(SHEET))
+    assert first is not None
+    assert (tmp_path / A.SHEET_NETLIST_CACHE_NAME).exists()
+    # The same bytes and options: no read, the same object in this process.
+    with monkeypatch.context() as m:
+        _no_reader(m)
+        assert A._compile_sheet_netlist_at_path(str(SHEET)) is first
+        # A new process has only the cache folder.
+        A._sheet_memory.clear()
+        with A.sheet_netlist_cache(tmp_path):
+            again = A._compile_sheet_netlist_at_path(str(SHEET))
+    assert again.to_json() == first.to_json()
+
+
+def test_changed_sheet_bytes_are_compiled_again(fresh_sheet_memory, tmp_path):
+    A = fresh_sheet_memory
+    copy = tmp_path / "Main.SchDoc"
+    copy.write_bytes(SHEET.read_bytes())
+    from altium_monkey.altium_netlist_options import NetlistOptions
+
+    options = NetlistOptions()
+    key = A._sheet_netlist_key(str(copy), options)
+    copy.write_bytes(SHEET.read_bytes() + b"\0")
+    assert A._sheet_netlist_key(str(copy), options) != key
+    assert A._sheet_netlist_key(str(tmp_path / "missing.SchDoc"), options) is None
+
+
+def test_cache_file_keeps_only_the_entries_a_load_used(fresh_sheet_memory, tmp_path):
+    import pickle
+
+    from fypa.altium.extract import _code_identity
+
+    A = fresh_sheet_memory
+    path = tmp_path / A.SHEET_NETLIST_CACHE_NAME
+    with A.sheet_netlist_cache(tmp_path):
+        netlist = A._compile_sheet_netlist_at_path(str(SHEET))
+    with open(path, "rb") as f:
+        header = pickle.load(f)
+        stored = pickle.load(f)
+    stored[("stale sheet", "options")] = netlist
+    with open(path, "wb") as f:
+        pickle.dump(header, f)
+        pickle.dump(stored, f)
+    A._sheet_memory.clear()
+    with A.sheet_netlist_cache(tmp_path):
+        A._compile_sheet_netlist_at_path(str(SHEET))
+    with open(path, "rb") as f:
+        assert pickle.load(f) == (A._SHEET_NETLIST_SCHEMA, _code_identity())
+        assert ("stale sheet", "options") not in pickle.load(f)
+
+
+def test_foreign_or_damaged_cache_file_is_ignored(fresh_sheet_memory, tmp_path):
+    A = fresh_sheet_memory
+    path = tmp_path / A.SHEET_NETLIST_CACHE_NAME
+    for content in (b"not a pickle", __import__("pickle").dumps(("other", "code"))):
+        path.write_bytes(content)
+        A._sheet_memory.clear()
+        with A.sheet_netlist_cache(tmp_path):
+            assert A._compile_sheet_netlist_at_path(str(SHEET)) is not None
+    # The damaged file was replaced by a good one.
+    A._sheet_memory.clear()
+    store = A._SheetNetlistStore(path)
+    key = A._sheet_netlist_key(str(SHEET), __import__(
+        "altium_monkey.altium_netlist_options", fromlist=["NetlistOptions"]).NetlistOptions())
+    assert store.get(key) is not None
+
+
+def test_reader_preload_runs_once(monkeypatch):
+    import sys
+    import threading
+
+    started = []
+
+    class Recorder:
+        def __init__(self, target, name, daemon):
+            assert daemon
+            started.append(name)
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(threading, "Thread", Recorder)
+    monkeypatch.setattr(extract, "_preload_started", False)
+    monkeypatch.delitem(sys.modules, "altium_monkey", raising=False)
+    extract.preload_altium_reader()
+    extract.preload_altium_reader()
+    assert started == ["FYPA reader import"]

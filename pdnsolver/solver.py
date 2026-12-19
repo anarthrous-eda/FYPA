@@ -1124,6 +1124,15 @@ class ThermalConfig:
     # Under-relaxation on the temperature update. The coupling is mildly
     # positive-feedback, so damping keeps a hot spot from oscillating.
     relaxation: float = 0.7
+    # Anderson acceleration of the temperature update: the first step is
+    # taken in full and each later one also uses the last
+    # ``acceleration_depth`` iterates to extrapolate toward the fixed point,
+    # so the loop needs fewer electrical solves. It reaches the same fixed
+    # point and stops on the same criterion (the plain relaxed step would
+    # move less than ``tolerance_c``). When the mismatch grows the history is
+    # dropped and that step is the plain relaxed one. 0 turns it off and
+    # leaves the plain relaxed iteration throughout.
+    acceleration_depth: int = 2
     # Safety rail: a near-zero h, or a micro-sliver triangle carrying a
     # numerically enormous gradient, would otherwise drive the conductance
     # to zero and the matrix singular. Rises are clamped here and the clamp
@@ -1140,6 +1149,53 @@ class ThermalConfig:
     # ``board`` from the layout when this is set (the solver itself has no
     # stackup or outline to build it from).
     spreading: bool = True
+
+
+class _Anderson:
+    """Anderson acceleration of a damped fixed-point iteration ``x <- g(x)``.
+
+    :meth:`step` takes the iterate ``x`` and its mismatch ``f = g(x) - x``
+    and returns the next iterate: the full step ``x + f`` corrected by the
+    combination of the last ``depth`` differences that best cancels the
+    mismatch (least squares). The first step has no history and is the full
+    step. When the mismatch grew since the last step the history is
+    misleading: it is dropped and the damped step ``x + beta·f`` returned,
+    which is the plain relaxed iteration.
+    """
+
+    def __init__(self, depth: int, beta: float):
+        self.depth = int(depth)
+        self.beta = float(beta)
+        self._x: np.ndarray | None = None
+        self._f: np.ndarray | None = None
+        self._norm = math.inf
+        self._dx: list[np.ndarray] = []
+        self._df: list[np.ndarray] = []
+        self.restarts = 0
+
+    def step(self, x: np.ndarray, f: np.ndarray) -> np.ndarray:
+        norm = float(np.linalg.norm(f))
+        grew = self._f is not None and not norm < self._norm
+        if grew:
+            self._dx.clear()
+            self._df.clear()
+            self.restarts += 1
+        elif self._f is not None:
+            self._dx.append(x - self._x)
+            self._df.append(f - self._f)
+            del self._dx[:-self.depth], self._df[:-self.depth]
+        self._x, self._f, self._norm = x, f, norm
+        if grew:
+            return x + self.beta * f
+        new = x + f
+        if self._df:
+            dF = np.stack(self._df, axis=1)
+            # Normal equations: a handful of unknowns over every triangle.
+            gamma, *_ = np.linalg.lstsq(dF.T @ dF, dF.T @ f, rcond=1e-12)
+            if np.all(np.isfinite(gamma)):
+                new -= np.stack(self._dx, axis=1) @ gamma
+                new -= dF @ gamma
+        return new
 
 
 @dataclass
@@ -1571,6 +1627,7 @@ def _mesh_polygons_in_parallel(
     adaptive: tuple | None = None,
     shared_pool: "_SharedMeshPool | None" = None,
     piece_contexts: list[dict] | None = None,
+    adaptive_pieces: "set[int] | None" = None,
 ) -> list[tuple[np.ndarray, np.ndarray]]:
     """Mesh a batch of polygons concurrently via a ProcessPoolExecutor.
 
@@ -1595,7 +1652,9 @@ def _mesh_polygons_in_parallel(
 
     ``adaptive`` (when not None) switches every polygon to the
     variable-density two-pass mesher (:func:`mesh._triangulate_adaptive`);
-    ``switches`` is then unused.
+    ``switches`` is then unused. With ``adaptive_pieces`` only those piece
+    indices take it and every other piece is meshed uniformly from its
+    ``switches``.
 
     Returns the per-polygon ``(out_vertices, out_triangles)`` in input
     order. Raises :class:`mesh.MeshingException` (the first one observed)
@@ -1634,10 +1693,14 @@ def _mesh_polygons_in_parallel(
         log.error(enriched.format_user_message())
         return enriched
 
+    def _graded(idx: int) -> bool:
+        return adaptive is not None and (
+            adaptive_pieces is None or idx in adaptive_pieces)
+
     def _mesh_one(idx: int) -> tuple[np.ndarray, np.ndarray]:
         poly, sxy, sw = polys[idx], seed_xys[idx], switches[idx]
         try:
-            if adaptive is not None:
+            if _graded(idx):
                 return mesh._triangulate_adaptive(poly, sxy, adaptive)
             vertices, segments, holes = (
                 mesh._prepare_polygon_for_triangle_arrays(poly, sxy)
@@ -1707,7 +1770,7 @@ def _mesh_polygons_in_parallel(
                 try:
                     fut = probe.submit(
                         mesh.triangulate_worker, payloads[i], seed_xys[i],
-                        switches[i], adaptive,
+                        switches[i], adaptive if _graded(i) else None,
                     )
                     fut.result()
                 except mesh.MeshingException as exc:
@@ -1747,7 +1810,8 @@ def _mesh_polygons_in_parallel(
             batches.extend(order[split + i::groups] for i in range(groups))
             future_to_batch = {
                 pool.submit(mesh.triangulate_batch, [
-                    (i, payloads[i], seed_xys[i], switches[i]) for i in batch
+                    (i, payloads[i], seed_xys[i], switches[i], _graded(i))
+                    for i in batch
                 ], adaptive): batch for batch in batches
             }
         except RuntimeError as exc:
@@ -1816,6 +1880,30 @@ def _mesh_polygons_in_parallel(
             # in flight; cancel_futures=True drains the input queue.
             pool.shutdown(cancel_futures=True, wait=True)
     return results  # type: ignore[return-value]
+
+
+def _variable_density_pieces(polys: list, seed_xys: list, adaptive: tuple,
+                             min_saving: int) -> set[int]:
+    """Indices of the pieces worth the two-pass variable-density mesher:
+    those predicted to save at least ``min_saving`` triangles.
+
+    A piece too small to hold that many triangles at the configured size is
+    ruled out from its area alone, so only the few large pours are sampled
+    (:func:`mesh.variable_density_saving`)."""
+    _angle, maximum_size, factor, _lo, _hi = adaptive
+    if not polys or not (factor > 1.0):
+        return set()
+    size = maximum_size if maximum_size > 0 else 0.6
+    # Coarsening every triangle by the full factor saves this share of the
+    # uniform count, so a piece needs at least this area to reach the bar.
+    floor = (min_saving / (1.0 - 1.0 / (factor * factor))
+             * (math.sqrt(3.0) / 4.0) * size * size)
+    areas = shapely.area(np.asarray(polys, dtype=object))
+    chosen: set[int] = set()
+    for i in np.flatnonzero(areas >= floor).tolist():
+        if mesh.variable_density_saving(polys[i], seed_xys[i], adaptive) >= min_saving:
+            chosen.add(i)
+    return chosen
 
 
 def generate_meshes_for_problem(prob: problem.Problem,
@@ -1991,11 +2079,21 @@ def generate_meshes_for_problem(prob: problem.Problem,
         )
         for poly in polys_to_mesh
     ]
+    adaptive_pieces = None
+    if _adaptive is not None and _cfg.variable_density_min_saving > 0:
+        _t_pick = time.monotonic()
+        adaptive_pieces = _variable_density_pieces(
+            polys_to_mesh, seed_xys_to_mesh, _adaptive,
+            _cfg.variable_density_min_saving)
+        log.info("Variable density on %d of %d copper piece(s), chosen in %.2fs",
+                 len(adaptive_pieces), len(polys_to_mesh),
+                 time.monotonic() - _t_pick)
     arrays = _mesh_polygons_in_parallel(
         polys_to_mesh, seed_xys_to_mesh, switches,
         log_label="connected meshes", adaptive=_adaptive,
         shared_pool=shared_pool,
         piece_contexts=piece_contexts,
+        adaptive_pieces=adaptive_pieces,
     )
 
     meshes: list[mesh.Mesh] = []
@@ -2469,10 +2567,22 @@ def stamp_network_into_system(network: problem.Network,
                               rows: list,
                               cols: list,
                               vals: list,
-                              r: np.ndarray) -> None:
+                              r: np.ndarray,
+                              low_rank: list | None = None) -> None:
     """Append each network element's MNA stamp to the global COO row/col/val
     accumulators (in-place ``extend`` on the lists; ``r`` is a numpy array
     and is mutated directly).
+
+    With ``low_rank`` (a list), only the *symmetric* part of each stamp goes
+    into the accumulators and every unsymmetric entry is appended to the
+    list as one rank-one term ``u·wᵀ`` instead (see :class:`_LowRank`):
+
+    * a regulator's input draw and switch legs - the column of its current
+      variable ``i_v`` in the KCL rows of the input and leg nodes;
+    * a remote-sensed source's constraint row - the symmetric part reads the
+      output pins, the term moves the reading to the sense nodes.
+
+    The full system is the symmetric matrix plus the sum of those terms.
 
     Switched from ``scipy.sparse.lil_matrix.__setitem__`` per element to flat
     COO accumulation: every ``L[i, j] += v`` / ``L[i, j] = v`` in the
@@ -2510,6 +2620,9 @@ def stamp_network_into_system(network: problem.Network,
                 # row reads the sense nodes instead (the current still
                 # enters at p / n).
                 c_p, c_n = _sense_rows(node_indexer, i_p, i_n, sense_p, sense_n)
+                if low_rank is not None:
+                    _sense_term(low_rank, i_v, i_p, i_n, c_p, c_n)
+                    c_p, c_n = i_p, i_n
                 rows.extend((i_v, i_v, i_p, i_n))
                 cols.extend((c_p, c_n, i_v, i_v))
                 vals.extend((1.0, -1.0, 1.0, -1.0))
@@ -2533,9 +2646,16 @@ def stamp_network_into_system(network: problem.Network,
                                        sense_p, sense_n)
                 # The element delivers its ``share`` of i_v at v_p (1 but
                 # for a multi-phase stage, whose other phases are legs).
+                delivered = share
+                if low_rank is not None:
+                    _sense_term(low_rank, i_v, i_v_p, i_v_n, c_p, c_n)
+                    c_p, c_n = i_v_p, i_v_n
+                    # The symmetric part delivers all of i_v. The rest of
+                    # the share joins this column's rank-one term below.
+                    delivered = 1.0
                 rows.extend((i_v, i_v, i_v_p, i_v_n))
                 cols.extend((c_p, c_n, i_v, i_v))
-                vals.extend((1.0, -1.0, share, -share))
+                vals.extend((1.0, -1.0, delivered, -delivered))
                 r[i_v] += voltage
                 # Mirror the output current at the input pair with gain: the
                 # input side must DRAW gain·i_v from s_f and return it at s_t.
@@ -2549,9 +2669,16 @@ def stamp_network_into_system(network: problem.Network,
                 # the element is a conductor there and draws i_v, not gain·i_v;
                 # the conversion ratio is carried by the switch legs below.
                 draw = (gain if input_gain is None else input_gain) * share
-                rows.extend((i_s_f, i_s_t))
-                cols.extend((i_v, i_v))
-                vals.extend((-draw, draw))
+                # One column of i_v: each (from, to) pair below with its
+                # coefficient. As a rank-one term its pairs are fixed by the
+                # circuit and only their coefficients move with the gain.
+                draws = [(-draw, ((i_s_f, 1.0), (i_s_t, -1.0)))]
+                if share != delivered:
+                    draws.append((share - delivered, ((i_v_p, 1.0), (i_v_n, -1.0))))
+                if low_rank is None:
+                    rows.extend((i_s_f, i_s_t))
+                    cols.extend((i_v, i_v))
+                    vals.extend((-draw, draw))
                 # External-FET switch legs: coeff·i_v flows f→t, so f loses it
                 # and t receives it. The pair must sum to zero over i_v - two
                 # entries at the same (row, col) would cancel under the COO
@@ -2563,9 +2690,13 @@ def stamp_network_into_system(network: problem.Network,
                     i_t = node_indexer.node_to_global_index[leg_t]
                     if i_f == i_t:
                         continue
-                    rows.extend((i_f, i_t))
-                    cols.extend((i_v, i_v))
-                    vals.extend((-coeff, coeff))
+                    draws.append((-coeff, ((i_f, 1.0), (i_t, -1.0))))
+                    if low_rank is None:
+                        rows.extend((i_f, i_t))
+                        cols.extend((i_v, i_v))
+                        vals.extend((-coeff, coeff))
+                if low_rank is not None:
+                    low_rank.append((draws, [(1.0, ((i_v, 1.0),))]))
             case _:
                 raise NotImplementedError(f"Unsupported node type {element}")
 
@@ -2631,6 +2762,17 @@ def _lumped_heat_sources(networks, node_indexer, v, layer_index_of, pl_map):
                 _spread(net.connections, abs(p_in - p_out) / e.share)
     return (np.asarray(out_l, dtype=np.int64), np.asarray(out_x),
             np.asarray(out_y), np.asarray(out_w))
+
+
+def _sense_term(low_rank: list, i_v: int, i_p: int, i_n: int,
+                c_p: int, c_n: int) -> None:
+    """Record a remote-sensed constraint row as a rank-one term: the row of
+    ``i_v`` reads ``V(c_p) - V(c_n)`` where the symmetric stamp reads
+    ``V(i_p) - V(i_n)``."""
+    if (c_p, c_n) != (i_p, i_n):
+        low_rank.append(([(1.0, ((i_v, 1.0),))],
+                         [(1.0, ((c_p, 1.0), (c_n, -1.0),
+                                 (i_p, -1.0), (i_n, 1.0)))]))
 
 
 def _sense_rows(node_indexer, i_p: int, i_n: int, sense_p, sense_n
@@ -3645,7 +3787,8 @@ def _drop_gpu_cache(*, force: bool = False) -> None:
 
 
 def free_pardiso_cache() -> None:
-    """Release the cached factorisation, solver and adjoints.
+    """Release the cached factorisation, solver and adjoints, and the board
+    thermal model kept between electro-thermal solves.
 
     Bounds resident memory (a large factorisation can be gigabytes) and, called
     on solve-cancel, guarantees a solve that was hard-killed mid-factorisation
@@ -3653,14 +3796,20 @@ def free_pardiso_cache() -> None:
     next solve simply re-factorises from scratch."""
     _drop_gpu_cache()
     _free_cpu_factors()
+    _low_rank_failed.clear()
+    # Not imported for a solve that never ran the board thermal model.
+    board_model = sys.modules.get("pdnsolver.thermal")
+    if board_model is not None:
+        board_model.free_board_cache()
 
 
 def _free_cpu_factors():
     global _sym_solver, _sym_fingerprint, _sym_M, _adjoint_cache
-    global _unsym_cache, _pardiso_generation
+    global _unsym_cache, _pardiso_generation, _low_rank_cache
     with _sym_solver_lock:
         _pardiso_generation += 1
         _adjoint_cache = None
+        _low_rank_cache = None
         unsym, _unsym_cache = _unsym_cache, None
         solver, _sym_solver, _sym_fingerprint, _sym_M = (
             _sym_solver, None, None, None)
@@ -3791,12 +3940,17 @@ def force_reset_caches_after_terminate() -> None:
     Only safe once the worker is confirmed dead - no live thread may be inside a
     solve - which is exactly the post-``terminate()`` cancel path."""
     global _sym_solver, _sym_fingerprint, _sym_M, _sym_solver_lock, _adjoint_cache
-    global _unsym_cache, _pardiso_generation
+    global _unsym_cache, _pardiso_generation, _low_rank_cache
     global _mesh_assembly_cache, _mesh_assembly_lock, _layer_prefix
     _layer_prefix = None
     _drop_gpu_cache(force=True)
+    board_model = sys.modules.get("pdnsolver.thermal")
+    if board_model is not None:
+        board_model.forget_board_cache()
     _pardiso_generation += 1
     _unsym_cache = None
+    _low_rank_cache = None
+    _low_rank_failed.clear()
     _sym_solver = None
     _sym_fingerprint = None
     _sym_M = None
@@ -3931,6 +4085,17 @@ def _pardiso_refactor_numeric(solver, M: "scipy.sparse.csr_matrix") -> None:
     solver.remove_stored_factorization()
 
 
+# MKL solves one right-hand side with its parallel algorithm, and a block of
+# several by giving each thread whole columns to solve serially. A block
+# therefore costs two to four single solves before its first column is done.
+# Measured on 520,000 and 747,000 unknowns with eight threads: symmetric
+# 0.09 to 0.11 s for one and 0.23 to 0.29 s for two; unsymmetric 0.12 s for
+# one, 0.54 to 0.64 s for two and 1.0 to 1.3 s for twelve. Up to these many
+# columns are solved one call each.
+_SINGLE_SOLVE_MAX_SYM: int = 3
+_SINGLE_SOLVE_MAX_UNSYM: int = 6
+
+
 def _solve_factored(solver, A: "scipy.sparse.csr_matrix", r: np.ndarray,
                     *, transpose: bool = False) -> np.ndarray:
     """Run phase 33 on the same checked CSR matrix used in phase 12 or 13.
@@ -3943,6 +4108,13 @@ def _solve_factored(solver, A: "scipy.sparse.csr_matrix", r: np.ndarray,
     solver.set_phase(33)
     solver.set_iparm(12, 2 if transpose else 0)
     try:
+        if b.ndim == 2 and 1 < b.shape[1] <= (
+                _SINGLE_SOLVE_MAX_SYM if solver.mtype in (-2, 2)
+                else _SINGLE_SOLVE_MAX_UNSYM):
+            out = np.empty_like(b)
+            for j in range(b.shape[1]):
+                out[:, j] = solver._call_pardiso(A, b[:, j])
+            return out
         return solver._call_pardiso(A, b)
     finally:
         solver.set_iparm(12, 0)
@@ -3971,7 +4143,7 @@ def _check_pardiso_size(matrix) -> None:
 
 
 def _pardiso_solve_sym(
-    L_csc: "scipy.sparse.csc_matrix", r: np.ndarray,
+    L_csc: "scipy.sparse.csc_matrix", r: np.ndarray, fp: str | None = None,
 ) -> np.ndarray:
     """Symmetric-indefinite PARDISO solve (mtype -2), reusing the factorisation
     across identical-matrix re-solves.
@@ -4002,8 +4174,9 @@ def _pardiso_solve_sym(
     # matrix) this lets us skip rebuilding triu(L)+setdiag+sort_indices entirely
     # (hundreds of MB of extraction + a full index sort on a ~40M-nnz board) and
     # reuse the cached upper-triangular input instead.
-    global _sym_solver, _sym_fingerprint, _sym_M, _unsym_cache
-    fp = _csr_fingerprint(L_csc)
+    global _sym_solver, _sym_fingerprint, _sym_M, _unsym_cache, _low_rank_cache
+    if fp is None:
+        fp = _csr_fingerprint(L_csc)
     with _sym_solver_lock:
         if _unsym_cache is not None:
             _unsym_cache.free()
@@ -4015,6 +4188,8 @@ def _pardiso_solve_sym(
             _sym_M = None
         try:
             if fp != _sym_fingerprint or _sym_M is None:
+                # Solutions kept for the previous factor's matrix are stale.
+                _low_rank_cache = None
                 # First solve, or the matrix changed: build the upper-triangular
                 # PARDISO input (the full matrix crashes MKL; the diagonal must
                 # be structurally complete - missing Lagrange-row entries become
@@ -4043,7 +4218,271 @@ def _pardiso_solve_sym(
             _sym_solver = None
             _sym_fingerprint = None
             _sym_M = None
+            _low_rank_cache = None
             raise
+
+
+# --- One symmetric factor for an unsymmetric system -------------------------
+# A regulator's input draw and a remote-sensed source's constraint row are
+# the only unsymmetric stamps. Each is one rank-one term u·wᵀ, so the system
+# is L = S + U·Wᵀ with S the symmetric circuit (no input draw, every source
+# sensing its own output pins) and k = the number of terms. The Woodbury
+# identity then needs only S's factor:
+#
+#     L⁻¹ b = y - Z_u·C⁻¹·(Wᵀ y),   y = S⁻¹ b,  Z_u = S⁻¹ U,  C = I + Wᵀ Z_u
+#     L⁻ᵀ g = y - Z_w·C⁻ᵀ·(Uᵀ y),   y = S⁻¹ g,  Z_w = S⁻¹ W,  Cᵀ = I + Uᵀ Z_w
+#
+# The symmetric factor has half the entries of the LU, keeps its analysis
+# across value edits and thermal iterations, and serves forward and
+# transposed solves alike. U and W are combinations of a few fixed sparse
+# vectors ("atoms": a node pair e_a - e_b, or one unknown e_i) whose
+# coefficients carry the gains, so S⁻¹ of the atoms is solved once per
+# factor and a gain edit costs no sparse solve at all.
+#
+# 0 turns the reformulation off (PDNSOLVER_LOW_RANK_MAX): the system then
+# takes the unsymmetric LU as before. Above the limit the extra solves per
+# factor cost more than the symmetric factor saves.
+try:
+    _LOW_RANK_MAX: int = max(0, int(os.environ.get("PDNSOLVER_LOW_RANK_MAX", 8)))
+except (TypeError, ValueError):
+    _LOW_RANK_MAX = 8
+_LOW_RANK_METHOD = "pardiso-sym+lr"
+_LOW_RANK_CACHE_BYTES = 256 << 20
+# Systems the symmetric route failed for, so a repeat solve of the same
+# near-singular board goes straight to the unsymmetric factorisation instead
+# of factorising and correcting again first. Keyed by the symmetric part and
+# the terms; a few recent ones only.
+_low_rank_failed: "collections.OrderedDict[tuple[str, bytes], None]" = collections.OrderedDict()
+_LOW_RANK_FAILED_MAX = 8
+# Solutions for the matrix the symmetric solver holds, cleared with it:
+# {"fp": fingerprint of S, "u" / "w": (atoms, S⁻¹·atoms),
+#  "rhs": (digest of one right-hand side, S⁻¹·rhs)}.
+_low_rank_cache: dict | None = None
+
+
+def _atom_matrix(atoms: tuple, m: int) -> "scipy.sparse.csc_matrix":
+    """Sparse vectors as the columns of an ``m`` × ``len(atoms)`` matrix."""
+    rows = [i for atom in atoms for i, _ in atom]
+    vals = [w for atom in atoms for _, w in atom]
+    ptr = np.cumsum([0] + [len(atom) for atom in atoms])
+    return scipy.sparse.csc_matrix(
+        (np.asarray(vals, dtype=DTYPE), np.asarray(rows, dtype=np.int64), ptr),
+        shape=(m, len(atoms)))
+
+
+class _LowRank:
+    """The unsymmetric part of an MNA system: ``L = S + U·Wᵀ``.
+
+    Atoms are sparse vectors on the solved (contracted) system as sorted
+    ``(row, weight)`` tuples. ``cu`` (U atoms × k) and ``cw`` (W atoms × k)
+    give U and W as combinations of them. Build with :meth:`build` from the
+    terms :func:`stamp_network_into_system` records.
+    """
+
+    def __init__(self, u_atoms: tuple, w_atoms: tuple, cu: np.ndarray,
+                 cw: np.ndarray, m: int):
+        self.atoms = {"u": u_atoms, "w": w_atoms}
+        self.cu = cu
+        self.cw = cw
+        self.m = int(m)
+        self.Au = _atom_matrix(u_atoms, self.m)
+        self.Aw = _atom_matrix(w_atoms, self.m)
+
+    @property
+    def rank(self) -> int:
+        return self.cu.shape[1]
+
+    @cached_property
+    def digest(self) -> bytes:
+        h = hashlib.sha256(repr(self.atoms).encode("ascii"))
+        h.update(np.ascontiguousarray(self.cu))
+        h.update(np.ascontiguousarray(self.cw))
+        return h.digest()
+
+    @classmethod
+    def build(cls, terms: list, inverse: np.ndarray | None, m: int) -> "_LowRank | None":
+        """Map the recorded terms onto the contracted system. A term whose
+        u or w vanishes there (both ends of a draw on one pad) is dropped.
+        Returns ``None`` when nothing is left: the system is symmetric."""
+        def reduce(atom) -> tuple:
+            acc: dict[int, float] = {}
+            for i, weight in atom:
+                j = int(inverse[i]) if inverse is not None else int(i)
+                acc[j] = acc.get(j, 0.0) + weight
+            return tuple(sorted((j, w) for j, w in acc.items() if w != 0.0))
+
+        def side(parts) -> dict[tuple, float]:
+            out: dict[tuple, float] = {}
+            for coeff, atom in parts:
+                key = reduce(atom)
+                if key and coeff != 0.0:
+                    out[key] = out.get(key, 0.0) + float(coeff)
+            return {key: c for key, c in out.items() if c != 0.0}
+
+        kept = [(u, w) for u, w in ((side(u), side(w)) for u, w in terms) if u and w]
+        if not kept:
+            return None
+        index_u: dict[tuple, int] = {}
+        index_w: dict[tuple, int] = {}
+        for u, w in kept:
+            for key in u:
+                index_u.setdefault(key, len(index_u))
+            for key in w:
+                index_w.setdefault(key, len(index_w))
+        cu = np.zeros((len(index_u), len(kept)), dtype=DTYPE)
+        cw = np.zeros((len(index_w), len(kept)), dtype=DTYPE)
+        for k, (u, w) in enumerate(kept):
+            for key, c in u.items():
+                cu[index_u[key], k] = c
+            for key, c in w.items():
+                cw[index_w[key], k] = c
+        return cls(tuple(index_u), tuple(index_w), cu, cw, m)
+
+    def full_matrix(self, S: "scipy.sparse.csc_matrix") -> "scipy.sparse.csc_matrix":
+        """The assembled unsymmetric system, for the fallbacks that need it."""
+        core = scipy.sparse.csr_matrix(self.cu @ self.cw.T)
+        full = (S + self.Au @ core @ self.Aw.T).tocsc()
+        full.sum_duplicates()
+        full.sort_indices()
+        return full
+
+    def apply(self, S, X: np.ndarray, *, transpose: bool = False) -> np.ndarray:
+        """``L @ X`` (or ``Lᵀ @ X``) without assembling L."""
+        if transpose:
+            out = S.T @ X
+            out += self.Aw @ (self.cw @ (self.cu.T @ (self.Au.T @ X)))
+        else:
+            out = S @ X
+            out += self.Au @ (self.cu @ (self.cw.T @ (self.Aw.T @ X)))
+        return out
+
+    def _base(self, S, B: np.ndarray, fp: str, digest: bytes | None, side: str,
+              ) -> tuple[np.ndarray, np.ndarray]:
+        """``S⁻¹·atoms`` for one side and ``S⁻¹·B``, cached where it holds.
+
+        A forward solve needs the U atoms, a transposed one the W atoms.
+        ``digest`` names a single right-hand side worth keeping (a gain or
+        diode iteration solves the same one again). ``None`` keeps nothing.
+        """
+        global _low_rank_cache
+        atoms = self.atoms[side]
+        with _sym_solver_lock:
+            entry = _low_rank_cache
+            generation = _pardiso_generation
+        if entry is not None and entry["fp"] != fp:
+            entry = None
+        Z = Y = None
+        if entry is not None:
+            hit = entry.get(side)
+            if hit is not None and hit[0] == atoms:
+                Z = hit[1]
+            hit = entry.get("rhs")
+            if digest is not None and hit is not None and hit[0] == digest:
+                Y = hit[1]
+        if Z is not None and Y is not None:
+            return Z, Y
+        fresh = Z is None
+        block = B.reshape(self.m, -1)
+        dense = (self.Au if side == "u" else self.Aw).toarray(order="F")
+        if Y is not None:
+            rhs = dense
+        elif fresh:
+            rhs = np.asfortranarray(np.hstack((block, dense)))
+        else:
+            rhs = block  # PARDISO takes a column-major block as it is.
+        out = np.asarray(_pardiso_solve_sym(S, rhs, fp=fp),
+                         dtype=DTYPE).reshape(rhs.shape)
+        if fresh:
+            n_b = rhs.shape[1] - len(atoms)
+            # Column-major and private: each atom's solution is contiguous
+            # and the right-hand sides' block is not kept alive with it.
+            Z = np.asfortranarray(out[:, n_b:])
+            Z.flags.writeable = False
+            out = np.ascontiguousarray(out[:, :n_b])
+        new = Y is None
+        if new:
+            Y = out.reshape(B.shape)
+        update = dict(entry) if entry is not None else {"fp": fp}
+        if fresh:
+            update[side] = atoms, Z
+        if new and digest is not None:
+            Y.flags.writeable = False
+            update["rhs"] = digest, Y
+        elif not fresh:
+            return Z, Y  # Nothing new to keep.
+        size = sum(update[key][1].nbytes for key in ("u", "w", "rhs") if key in update)
+        if size <= _LOW_RANK_CACHE_BYTES and _available_memory() >= 2 << 30:
+            with _sym_solver_lock:
+                if _pardiso_generation == generation and _sym_fingerprint == fp:
+                    _low_rank_cache = update
+        return Z, Y
+
+    @staticmethod
+    def _factor(cap: np.ndarray) -> tuple:
+        cap[np.diag_indices_from(cap)] += 1.0
+        if not np.all(np.isfinite(cap)):
+            raise np.linalg.LinAlgError("non-finite capacitance matrix")
+        return scipy.linalg.lu_factor(cap, check_finite=False)
+
+    def solve(self, S, r: np.ndarray, fp: str, *, remember: bool = True) -> np.ndarray:
+        """``x`` with ``(S + U·Wᵀ)·x = r`` for one right-hand side."""
+        digest = hashlib.sha256(np.ascontiguousarray(r)).digest() if remember else None
+        Z, y = self._base(S, r, fp, digest, "u")
+        zu = Z @ self.cu
+        lu = self._factor(self.cw.T @ (self.Aw.T @ zu))  # C = I + Wᵀ·Z_u
+        t = scipy.linalg.lu_solve(lu, self.cw.T @ (self.Aw.T @ y), check_finite=False)
+        return y - zu @ t
+
+    def solve_transposed(self, S, G: np.ndarray, fp: str) -> np.ndarray:
+        """``Λ`` with ``(S + U·Wᵀ)ᵀ·Λ = G``, every column of ``G`` at once."""
+        Z, Y = self._base(S, G, fp, None, "w")
+        zw = Z @ self.cw
+        lu = self._factor(self.cu.T @ (self.Au.T @ zw))  # Cᵀ = I + Uᵀ·Z_w
+        t = scipy.linalg.lu_solve(lu, self.cu.T @ (self.Au.T @ Y), check_finite=False)
+        Y -= zw @ t
+        return Y
+
+
+def _solve_low_rank(S: "scipy.sparse.csc_matrix", r: np.ndarray, low_rank: _LowRank,
+                    ) -> tuple[np.ndarray, float] | None:
+    """Solve the unsymmetric system through its symmetric part, or ``None``.
+
+    The answer is checked against the original equations like every other
+    direct solve. One refinement step recovers digits the correction can
+    lose to cancellation. Still above tolerance (or a singular symmetric
+    part or correction) hands the system back for the unsymmetric LU, and
+    the same system later goes there directly (``_low_rank_failed``).
+    """
+    tol = max(_DIRECT_SOLVE_ABS_TOL_FLOOR,
+              _DIRECT_SOLVE_REL_TOL * float(np.linalg.norm(r)))
+    fp = _csr_fingerprint(S)
+    failed_key = (fp, low_rank.digest)
+    if failed_key in _low_rank_failed:
+        log.info("Symmetric factor with rank-%d correction failed for this system "
+                 "before - using the unsymmetric factorisation.", low_rank.rank)
+        return None
+    try:
+        _configure_mkl_threads()
+        x = low_rank.solve(S, r, fp)
+        defect = r - low_rank.apply(S, x)
+        norm = float(np.linalg.norm(defect))
+        if not norm <= tol:
+            x = x + low_rank.solve(S, defect, fp, remember=False)
+            norm = float(np.linalg.norm(r - low_rank.apply(S, x)))
+        if norm <= tol:
+            log.debug("Symmetric factor with rank-%d correction: residual=%.4g "
+                      "(<= tol=%.4g) - good.", low_rank.rank, norm, tol)
+            return x, norm
+        log.warning("Symmetric factor with rank-%d correction returned "
+                    "residual=%.4g (> tol=%.4g) - using the unsymmetric "
+                    "factorisation.", low_rank.rank, norm, tol)
+    except Exception as e:
+        log.warning("Symmetric factor with rank-%d correction raised (%s) - "
+                    "using the unsymmetric factorisation.", low_rank.rank, e)
+    _low_rank_failed[failed_key] = None
+    while len(_low_rank_failed) > _LOW_RANK_FAILED_MAX:
+        _low_rank_failed.popitem(last=False)
+    return None
 
 
 def _pardiso_solve_unsym(
@@ -4073,8 +4512,9 @@ class _HeldUnsymFactor:
     """Hold a forward LU through its adjoint batches and eligible RHS edits.
 
     The first solve uses the regular phase 13. Each later batch uses phase
-    33 on that LU, optionally transposed. For thermal solves we instead hold
-    the final Lᵀ across batches since L changes at every thermal iteration.
+    33 on that LU, optionally transposed. New values on the same sparsity
+    pattern (a resistance edit, a thermal iteration) are refactorised
+    numerically on the analysis already held, see :meth:`refactor`.
     """
 
     def __init__(self, A_csr: "scipy.sparse.csr_matrix"):
@@ -4082,6 +4522,29 @@ class _HeldUnsymFactor:
         self._solver = None
         self.fingerprint: str | None = None
         self.generation = _pardiso_generation
+        # True while the factor rests on an analysis made for other values.
+        self.refactored = False
+
+    def refactor(self, A_csr: "scipy.sparse.csr_matrix") -> bool:
+        """Refactorise numerically for new values on the analysed pattern.
+
+        The analysis is most of an unsymmetric factorisation. Unlike the
+        symmetric type, MKL's unsymmetric defaults compute a scaling and a
+        weighted matching from the *values* during analysis, so a factor
+        refreshed here can be less accurate than a fresh one. The caller's
+        residual check decides, and retries with a fresh analysis.
+        """
+        if self._solver is None or not _same_sparsity(A_csr, self.A):
+            return False
+        try:
+            _pardiso_refactor_numeric(self._solver, A_csr)
+        except Exception as e:
+            log.debug("PARDISO numeric refactorisation failed (%s) - "
+                      "analysing afresh.", e)
+            return False
+        self.A = A_csr
+        self.refactored = True
+        return True
 
     def solve(self, B: np.ndarray, *, transpose: bool = False) -> np.ndarray:
         if self._solver is None:
@@ -4094,6 +4557,7 @@ class _HeldUnsymFactor:
 
     def free(self) -> None:
         solver, self._solver = self._solver, None
+        self.refactored = False
         if solver is None:
             return
         try:
@@ -4126,7 +4590,8 @@ def _available_memory() -> int:
 
 
 def _take_forward_factor(L_csc: "scipy.sparse.csc_matrix") -> _HeldUnsymFactor:
-    """Borrow a matching LU exclusively. A changed matrix gets a fresh LU."""
+    """Borrow a matching LU exclusively. New values on the same pattern
+    refactorise numerically. A changed pattern gets a fresh LU."""
     global _unsym_cache
     fp = _csr_fingerprint(L_csc)
     with _sym_solver_lock:
@@ -4135,6 +4600,11 @@ def _take_forward_factor(L_csc: "scipy.sparse.csc_matrix") -> _HeldUnsymFactor:
     if held is not None:
         if held.fingerprint == fp:
             log.info("Reusing unsymmetric PARDISO factors for an identical matrix")
+            return held
+        if held.refactor(L_csc.tocsr()):
+            log.info("Reusing the unsymmetric PARDISO analysis for new values")
+            held.fingerprint = fp
+            held.generation = generation
             return held
         held.free()
     held = _HeldUnsymFactor(L_csc.tocsr())
@@ -4289,6 +4759,11 @@ def _solve_robust(
                 ("pardiso-sym", lambda: _pardiso_solve_sym(L_csc, r)))
         if forward_factor is not None:
             attempts.append(("pardiso", lambda: forward_factor.solve(r)))
+            if getattr(forward_factor, "refactored", False):
+                # The first attempt rests on scaling and matching computed
+                # for earlier values. A miss frees it, so this one analyses
+                # the present matrix afresh.
+                attempts.append(("pardiso", lambda: forward_factor.solve(r)))
         else:
             attempts.append(("pardiso", lambda: _pardiso_solve_unsym(L_csc, r)))
     if not _HAVE_PARDISO or L_csc.shape[0] <= _SUPERLU_RETRY_MAX_DOF:
@@ -4529,6 +5004,7 @@ def _solve_transposed_multi(
     factor: _HeldUnsymFactor | None = None,
     *,
     transpose_factor: bool = False,
+    low_rank: _LowRank | None = None,
 ) -> tuple[np.ndarray, bool]:
     """Solve ``Lᵀ·Λ = G`` for every column of ``G`` - the adjoint systems.
 
@@ -4541,6 +5017,10 @@ def _solve_transposed_multi(
     check directly. Columns missing the tolerance are re-solved one at a
     time through :func:`_solve_robust`'s fallback ladder. (The caller runs
     none of this when the forward solve itself missed tolerance.)
+
+    With ``low_rank``, ``L_csc`` is the symmetric part ``S`` of the system
+    ``L = S + U·Wᵀ`` and the columns are solved through S's factor (see
+    :class:`_LowRank`). They are still checked against ``Lᵀ``.
     """
     # Always check the original equations, independent of which factor was
     # supplied. L_csc.T is a CSR view, without an extra transposed copy.
@@ -4551,7 +5031,10 @@ def _solve_transposed_multi(
                      _DIRECT_SOLVE_REL_TOL * np.linalg.norm(G, axis=0))
     lam: np.ndarray | None = None
     try:
-        if factor is not None and not symmetric:
+        if low_rank is not None:
+            _configure_mkl_threads()
+            lam = low_rank.solve_transposed(L_csc, G, _csr_fingerprint(L_csc))
+        elif factor is not None and not symmetric:
             lam = factor.solve(G, transpose=transpose_factor)
         elif _HAVE_PARDISO:
             _configure_mkl_threads()
@@ -4569,7 +5052,8 @@ def _solve_transposed_multi(
         lam = np.asarray(lam, dtype=DTYPE).reshape(G.shape)
         # Same real L2 reductions as numpy.linalg.norm. Reuse the
         # matrix product instead of allocating two more dense blocks.
-        err = A @ lam
+        err = (A @ lam if low_rank is None
+               else low_rank.apply(L_csc, lam, transpose=True))
         err -= G
         np.multiply(err, err, out=err)
         resid = np.sqrt(np.add.reduce(err, axis=0))
@@ -4577,6 +5061,8 @@ def _solve_transposed_multi(
         bad = np.flatnonzero(~np.isfinite(resid) | (resid > tol))
     if len(bad) and factor is not None:
         factor.free()
+    if len(bad) and low_rank is not None:
+        A = low_rank.full_matrix(L_csc).T
     if len(bad) and A.format != "csc":
         A = A.tocsc()  # _solve_robust's ladder is written for CSC
     for j in bad:
@@ -4600,6 +5086,7 @@ def _adjoint_fields(
     cache: bool = False,
     trim: bool = False,
     gpu_result=None,
+    low_rank: _LowRank | None = None,
 ) -> _AdjointFields:
     """Return the verified per-mesh fields in target order.
 
@@ -4621,7 +5108,8 @@ def _adjoint_fields(
         key = (_csr_fingerprint(L_csc), symmetric, transpose_factor, columns,
                _ADJOINT_TRIM_REL if trim else None,
                digest(inverse) if inverse is not None else None, digest(offsets),
-               gpu_result is not None)
+               gpu_result is not None,
+               low_rank.digest if low_rank is not None else None)
     if entry is not None:
         hit = entry[0] == key
         if not hit or (n_bytes > _ADJOINT_SMALL_BYTES and _available_memory() < 2 << 30):
@@ -4650,6 +5138,7 @@ def _adjoint_fields(
         lam, verified = _solve_transposed_multi(
             L_csc, G, symmetric, row_describer=row_describer,
             factor=factor, transpose_factor=transpose_factor,
+            low_rank=low_rank,
         )
     else:
         verified = True
@@ -5127,9 +5616,24 @@ def solve(prob: problem.Problem,
 
     _t0 = time.monotonic()
     log.info("Processing networks")
+    run_thermal = thermal is not None and thermal.enabled and bool(meshes)
+    requested_gpu = os.getenv("FYPA_CUDSS") == "1"
+    # A few unsymmetric stamps (regulators, remote sense) are kept out of the
+    # matrix as rank-one terms so the symmetric factorisation still applies
+    # (see _LowRank). cuDSS factorises the unsymmetric system itself.
+    n_unsym = sum(
+        isinstance(e, problem.VoltageRegulator)
+        + (isinstance(e, (problem.VoltageSource, problem.VoltageRegulator))
+           and e.has_remote_sense)
+        for net in filtered_networks for e in net.elements)
+    terms: list | None = None
+    if (_HAVE_PARDISO and 0 < n_unsym <= _LOW_RANK_MAX
+            and not (requested_gpu and not run_thermal)):
+        terms = []
     for network in filtered_networks:
         stamp_network_into_system(
             network, node_indexer, net_rows, net_cols, net_vals, r,
+            low_rank=terms,
         )
     _record_stage(timings, "Network stamping", _t0)
 
@@ -5183,9 +5687,16 @@ def solve(prob: problem.Problem,
         _record_stage(timings, "Equipotential-patch contraction", _t0,
                       " (none)")
 
+    # With rank-one terms this is the symmetric part S of the system, and
+    # ``low_rank`` carries the rest. If the symmetric route is abandoned
+    # ``L_csc`` becomes the assembled unsymmetric system and ``low_rank``
+    # is cleared; ``unsym_terms`` keeps the terms for later reassembly.
     L_csc = _assemble_dc_matrix(
         assembly, net_rows, net_cols, net_vals, N, M, inverse, timings,
     )
+    low_rank = _LowRank.build(terms, inverse, M) if terms else None
+    unsym_terms = low_rank
+    base_csc = L_csc
 
     # --- Linear solve -----------------------------------------------------
     _t0 = time.monotonic()
@@ -5201,6 +5712,10 @@ def solve(prob: problem.Problem,
         or (isinstance(e, problem.VoltageSource) and e.has_remote_sense)
         for net in filtered_networks for e in net.elements
     )
+    if terms is not None and low_rank is None:
+        # Every unsymmetric term vanished on the contracted system (a zero
+        # gain, a sense point on its own output pad): it is symmetric.
+        matrix_is_symmetric = True
     # Direct sparse LU first - fast (~1 s on a 400K matrix) and exact when
     # the system is well-conditioned, which it almost always is. The MNA
     # matrix here is symmetric indefinite: Laplacian (PSD) + lumped Resistor
@@ -5260,8 +5775,22 @@ def solve(prob: problem.Problem,
             return "voltage-source current variable (MNA Lagrange row)"
         return "ground-reference variable (an isolated subsystem)"
 
-    def _initial_solve(factor: "_HeldUnsymFactor | None" = None, gpu=None):
-        if gpu is None:
+    def _try_low_rank(matrix) -> "tuple[np.ndarray, float] | None":
+        """Solve through the symmetric factor. A failure abandons that route
+        for the rest of this solve and releases the factor for the LU."""
+        nonlocal low_rank
+        solved = _solve_low_rank(matrix, r_solve, low_rank)
+        if solved is None:
+            low_rank = None
+            _free_cpu_factors()
+        return solved
+
+    def _initial_solve(factor: "_HeldUnsymFactor | None" = None, gpu=None,
+                       solved=None):
+        if solved is not None:
+            reduced, norm = solved
+            method, iters = _LOW_RANK_METHOD, 1
+        elif gpu is None:
             reduced, method, iters, norm = _solve_robust(
                 L_csc, r_solve, symmetric=matrix_is_symmetric,
                 row_describer=_describe_solver_row, forward_factor=factor,
@@ -5286,27 +5815,31 @@ def solve(prob: problem.Problem,
     thermal_iterations = 0
     thermal_converged = True
     clamped_any = False
+    # The LU of the last thermal iterate, kept for the transposed adjoints.
+    thermal_lu: _HeldUnsymFactor | None = None
     tri_rise: np.ndarray | None = None
     # The per-triangle conductance the final L_csc was assembled with (only
     # when the thermal loop ran; otherwise it is each mesh's layer value).
     final_tri_cond: np.ndarray | None = None
     max_rise_c = 0.0
-    run_thermal = thermal is not None and thermal.enabled and bool(meshes)
     # Do not carry a second native factorisation into a different solve.
     # The symmetric path evicts a previous LU under its own lock.
-    requested_gpu = os.getenv("FYPA_CUDSS") == "1"
     cudss_skipped = "thermal" if requested_gpu and run_thermal else ""
     if not requested_gpu or run_thermal:
         _drop_gpu_cache()
         if requested_gpu:
             log.info("Using CPU factors for the coupled electro-thermal solve.")
     if ((not _HAVE_PARDISO and not requested_gpu) or
-            (not matrix_is_symmetric and (_sym_solver is not None or run_thermal))):
+            (not matrix_is_symmetric and low_rank is None
+             and (_sym_solver is not None or run_thermal))):
         _free_cpu_factors()
     if run_thermal:
         # L changes in this loop. Never pass the initial LU to the final
         # adjoints. Isothermal solves instead run immediately before them.
-        v, solver_method, residual_norm = _initial_solve()
+        solved = _try_low_rank(L_csc) if low_rank is not None else None
+        if solved is None and unsym_terms is not None:
+            L_csc = unsym_terms.full_matrix(L_csc)
+        v, solver_method, residual_norm = _initial_solve(solved=solved)
         _t0 = time.monotonic()
         log.info("Starting coupled electro-thermal iteration")
         xys_all, tris_all, tri_mesh_ids = global_triangle_arrays(meshes, vindex)
@@ -5381,70 +5914,105 @@ def solve(prob: problem.Problem,
             if inverse is not None:
                 _et_rows = inverse[_et_rows]
                 _et_cols = inverse[_et_cols]
-            refill = _CscRefill(_et_rows, _et_cols, M, template=L_csc)
+            refill = _CscRefill(_et_rows, _et_cols, M, template=base_csc)
             del _et_rows, _et_cols
             net_vals_arr = np.asarray(net_vals, dtype=DTYPE)
+            _depth = int(getattr(thermal, "acceleration_depth", 0) or 0)
+            accel = (_Anderson(_depth, float(thermal.relaxation))
+                     if _depth > 0 else None)
 
-            for _it in range(int(thermal.max_iterations)):
-                # Power density from the *current* solution and the
-                # conductance that produced it.
-                cur_cond = base_tri_cond * (
-                    amb_factor / (1.0 + alpha * (amb + tri_rise - 20.0))
-                )
-                p_areal = triangle_power_density(
-                    xys_all, tris_all, cur_cond, v,
-                )
-                if board is not None:
-                    pt_l, pt_x, pt_y, pt_w = _lumped_heat_sources(
-                        filtered_networks, node_indexer, v, layer_index_of,
-                        _pl_map)
-                    raw_rise = rise_for(p_areal * tri_area, pt_l, pt_x, pt_y, pt_w)
-                else:
-                    raw_rise = p_areal * r_th
-                n_clamped = int(np.count_nonzero(raw_rise > thermal.max_rise_c))
-                if n_clamped:
-                    clamped_any = True
-                    np.clip(raw_rise, 0.0, thermal.max_rise_c, out=raw_rise)
-                new_rise = (
-                    thermal.relaxation * raw_rise
-                    + (1.0 - thermal.relaxation) * tri_rise
-                )
-                delta = float(np.max(np.abs(new_rise - tri_rise))) \
-                    if new_rise.size else 0.0
-                tri_rise = new_rise
-                thermal_iterations = _it + 1
-
-                # Re-assemble with the updated conductance and re-solve.
-                upd_cond = base_tri_cond * (
-                    amb_factor / (1.0 + alpha * (amb + tri_rise - 20.0))
-                )
-                L_t = refill.thermal_matrix(lap_geom, upd_cond, net_vals_arr)
-                v_solve, solver_method, _, residual_norm = \
-                    _solve_robust(
-                        L_t, r_solve, symmetric=matrix_is_symmetric,
-                        row_describer=_describe_solver_row,
+            try:
+                for _it in range(int(thermal.max_iterations)):
+                    # Power density from the *current* solution and the
+                    # conductance that produced it.
+                    cur_cond = base_tri_cond * (
+                        amb_factor / (1.0 + alpha * (amb + tri_rise - 20.0))
                     )
-                v = v_solve[inverse] if inverse is not None else v_solve
-                L_csc = L_t
-                final_tri_cond = upd_cond
+                    p_areal = triangle_power_density(
+                        xys_all, tris_all, cur_cond, v,
+                    )
+                    if board is not None:
+                        pt_l, pt_x, pt_y, pt_w = _lumped_heat_sources(
+                            filtered_networks, node_indexer, v, layer_index_of,
+                            _pl_map)
+                        raw_rise = rise_for(p_areal * tri_area, pt_l, pt_x, pt_y, pt_w)
+                    else:
+                        raw_rise = p_areal * r_th
+                    n_clamped = int(np.count_nonzero(raw_rise > thermal.max_rise_c))
+                    if n_clamped:
+                        clamped_any = True
+                        np.clip(raw_rise, 0.0, thermal.max_rise_c, out=raw_rise)
+                    new_rise = (
+                        thermal.relaxation * raw_rise
+                        + (1.0 - thermal.relaxation) * tri_rise
+                    )
+                    # How far the plain relaxed step moves: the convergence
+                    # measure, whichever step is then taken.
+                    delta = float(np.max(np.abs(new_rise - tri_rise))) \
+                        if new_rise.size else 0.0
+                    moved = delta
+                    if accel is not None and delta >= thermal.tolerance_c:
+                        new_rise = accel.step(tri_rise, raw_rise - tri_rise)
+                        np.clip(new_rise, 0.0, thermal.max_rise_c, out=new_rise)
+                        moved = float(np.max(np.abs(new_rise - tri_rise)))
+                    tri_rise = new_rise
+                    thermal_iterations = _it + 1
 
-                max_rise_c = float(np.max(tri_rise)) if tri_rise.size else 0.0
-                log.info(
-                    "  thermal iter %d: max rise %.2f K (moved %.3f K)",
-                    thermal_iterations, max_rise_c, delta,
-                )
-                if delta < thermal.tolerance_c:
-                    break
-            else:
-                thermal_converged = False
-                warnings.warn(
-                    f"Electro-thermal iteration did not converge in "
-                    f"{thermal.max_iterations} iterations (last change "
-                    f"{delta:.3f} K > tolerance {thermal.tolerance_c} K). "
-                    f"The reported temperature rise and IR drop are the last "
-                    f"iterate, not a converged answer.",
-                    SolverWarning, stacklevel=2,
-                )
+                    # Re-assemble with the updated conductance and re-solve.
+                    upd_cond = base_tri_cond * (
+                        amb_factor / (1.0 + alpha * (amb + tri_rise - 20.0))
+                    )
+                    L_t = refill.thermal_matrix(lap_geom, upd_cond, net_vals_arr)
+                    solved = _try_low_rank(L_t) if low_rank is not None else None
+                    if solved is not None:
+                        v_solve, residual_norm = solved
+                        solver_method = _LOW_RANK_METHOD
+                    else:
+                        if unsym_terms is not None:
+                            L_t = unsym_terms.full_matrix(L_t)
+                        if not matrix_is_symmetric and _HAVE_PARDISO:
+                            # One analysis for the whole loop: each iteration has
+                            # new values on the same pattern.
+                            _A_t = L_t.tocsr()
+                            if thermal_lu is None or not thermal_lu.refactor(_A_t):
+                                if thermal_lu is not None:
+                                    thermal_lu.free()
+                                thermal_lu = _HeldUnsymFactor(_A_t)
+                            del _A_t
+                        v_solve, solver_method, _, residual_norm = \
+                            _solve_robust(
+                                L_t, r_solve, symmetric=matrix_is_symmetric,
+                                row_describer=_describe_solver_row,
+                                forward_factor=thermal_lu,
+                            )
+                        if thermal_lu is not None and solver_method != "pardiso":
+                            thermal_lu.free()
+                            thermal_lu = None
+                    v = v_solve[inverse] if inverse is not None else v_solve
+                    L_csc = L_t
+                    final_tri_cond = upd_cond
+
+                    max_rise_c = float(np.max(tri_rise)) if tri_rise.size else 0.0
+                    log.info(
+                        "  thermal iter %d: max rise %.2f K (moved %.3f K)",
+                        thermal_iterations, max_rise_c, moved,
+                    )
+                    if delta < thermal.tolerance_c:
+                        break
+                else:
+                    thermal_converged = False
+                    warnings.warn(
+                        f"Electro-thermal iteration did not converge in "
+                        f"{thermal.max_iterations} iterations (last change "
+                        f"{delta:.3f} K > tolerance {thermal.tolerance_c} K). "
+                        f"The reported temperature rise and IR drop are the last "
+                        f"iterate, not a converged answer.",
+                        SolverWarning, stacklevel=2,
+                    )
+            except BaseException:
+                if thermal_lu is not None:
+                    thermal_lu.free()
+                raise
             if clamped_any:
                 warnings.warn(
                     f"Electro-thermal: one or more triangles hit the "
@@ -5487,7 +6055,10 @@ def solve(prob: problem.Problem,
     units = _adjoint_units(targets, inverse, groups, share=_ADJOINT_SHARE_TERMINALS)
     batch_size = max(1, int(_ADJOINT_BATCH))
     trim = _ADJOINT_TRIM_FIELDS
-    held: _HeldUnsymFactor | None = None
+    # After a thermal loop on the LU route the last iterate's factor is
+    # already here: its transpose serves the adjoints.
+    held: _HeldUnsymFactor | None = thermal_lu
+    held_forward = True
     gpu = None
     try:
         if requested_gpu and not run_thermal:
@@ -5504,17 +6075,25 @@ def solve(prob: problem.Problem,
                     _DIRECT_SOLVE_REL_TOL, _DIRECT_SOLVE_ABS_TOL_FLOOR)
         if gpu is not None and (_sym_solver is not None or _unsym_cache is not None):
             _free_cpu_factors()
+        solved = None
+        if not run_thermal and gpu is None and low_rank is not None:
+            solved = _try_low_rank(L_csc)
+            if solved is None:
+                L_csc = unsym_terms.full_matrix(L_csc)
         if (gpu is None and not matrix_is_symmetric and _HAVE_PARDISO
+                and low_rank is None and held is None
                 and (not run_thermal or len(units) > batch_size)):
             _configure_mkl_threads()
             try:
-                held = (_HeldUnsymFactor(L_csc.T) if run_thermal
-                        else _take_forward_factor(L_csc))
+                if run_thermal:
+                    held, held_forward = _HeldUnsymFactor(L_csc.T), False
+                else:
+                    held = _take_forward_factor(L_csc)
             except Exception as e:
                 log.warning("Could not hold PARDISO factor (%s) - "
                             "factorising per batch.", e)
         if not run_thermal:
-            v, solver_method, residual_norm = _initial_solve(held, gpu)
+            v, solver_method, residual_norm = _initial_solve(held, gpu, solved)
             if held is not None and solver_method != "pardiso":
                 held.free()
                 held = None
@@ -5547,7 +6126,8 @@ def solve(prob: problem.Problem,
                     sensitivity[key]["field_group"] = group_of[key]
             kept = total = 0
             cache_fields = n_batches == 1 and (
-                gpu is not None or solver_method in {"pardiso-sym", "pardiso"})
+                gpu is not None
+                or solver_method in {"pardiso-sym", "pardiso", _LOW_RANK_METHOD})
             for b0 in range(0, len(units), batch_size):
                 chunk = units[b0:b0 + batch_size]
                 columns = tuple(rhs for rhs, _keys in chunk)
@@ -5555,8 +6135,8 @@ def solve(prob: problem.Problem,
                     L_csc, columns, matrix_is_symmetric, inverse,
                     vindex.mesh_vertex_offsets, trim=trim,
                     row_describer=_describe_solver_row,
-                    factor=held, transpose_factor=not run_thermal,
-                    cache=cache_fields, gpu_result=gpu,
+                    factor=held, transpose_factor=held_forward,
+                    cache=cache_fields, gpu_result=gpu, low_rank=low_rank,
                 )
                 if gpu is not None and gpu.failed:
                     solver_method = ("cudss-sym+cpu-adjoint" if matrix_is_symmetric

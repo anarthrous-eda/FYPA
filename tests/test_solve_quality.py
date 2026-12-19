@@ -7,7 +7,7 @@ import pytest
 from shapely.geometry import box
 
 from fypa import cli
-from fypa.altium.loader import SolveSettings, load_project
+from fypa.altium.loader import ADAPTIVE_MESH_MIN_SAVING, SolveSettings, load_project
 from fypa.report import ReportSettings, build_report, report_to_json
 from fypa.report.html import render_html
 from pdnsolver.mesh import Mesher
@@ -18,8 +18,11 @@ def test_standard_keeps_manual_settings_and_presets_leave_them_intact():
     original = SolveSettings(mesh_min_angle_deg=22, mesh_max_size_mm=0.45, adaptive_mesh=True)
     accurate = replace(original, quality="accurate")
     draft = replace(original, quality="draft")
+    # Adaptive meshing grades only the pours worth it (see
+    # tests/test_variable_density_selection.py).
     assert original.mesher_config() == Mesher.Config(
-        minimum_angle=22, maximum_size=0.45, variable_size_maximum_factor=3)
+        minimum_angle=22, maximum_size=0.45, variable_size_maximum_factor=3,
+        variable_density_min_saving=ADAPTIVE_MESH_MIN_SAVING)
     assert accurate.mesher_config() == Mesher.Config(maximum_size=0.3)
     assert not draft.mesher_config().is_variable_density
     assert draft.mesher_config().polygon_size(box(0, 0, 100, 100)) == 1.2
@@ -39,7 +42,8 @@ def test_legacy_solution_keeps_manual_mesh():
         "minimum_angle_deg": 19, "maximum_size_mm": 0.4, "adaptive_mesh": True}})
     assert settings.quality == "standard"
     assert settings.mesher_config() == Mesher.Config(
-        minimum_angle=19, maximum_size=0.4, variable_size_maximum_factor=3)
+        minimum_angle=19, maximum_size=0.4, variable_size_maximum_factor=3,
+        variable_density_min_saving=ADAPTIVE_MESH_MIN_SAVING)
 
 
 def test_cli_quality_options(capsys):

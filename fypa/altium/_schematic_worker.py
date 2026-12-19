@@ -363,10 +363,7 @@ def schematic_task(project: Path, board: Path, *, need_header: bool):
             yield None
             return
 
-        received = False
-
         def result():
-            nonlocal received
             try:
                 while not receive.poll(0.1):
                     check_cancelled()
@@ -374,7 +371,6 @@ def schematic_task(project: Path, board: Path, *, need_header: bool):
                         raise EOFError("Schematic reader stopped")
                 check_cancelled()
                 message = receive.recv()
-                received = True
                 if isinstance(message, str):
                     raise RuntimeError(message)
                 fields, header, notices = message
@@ -394,9 +390,9 @@ def schematic_task(project: Path, board: Path, *, need_header: bool):
         finally:
             # A board error or GUI cancellation can leave the child parsing
             # or blocked in send(). It has no cache files or locks to release.
+            # After a delivered result it has nothing left to do but free a
+            # large schematic model, which took 0.3 to 0.9 s to wait for.
             receive.close()
-            if received:
-                child.join(timeout=2.0)
             if child.is_alive():
                 child.terminate()
             child.join()

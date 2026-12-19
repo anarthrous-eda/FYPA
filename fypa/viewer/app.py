@@ -68,6 +68,11 @@ def main(solution, warnings_list=None, metadata=None,
         app.setWindowIcon(icon)
     if solution is None:
         win = LauncherWindow()
+        # Import the Altium reader while the launcher waits for a choice.
+        from PySide6.QtCore import QTimer
+
+        from fypa.altium.extract import preload_altium_reader
+        QTimer.singleShot(0, preload_altium_reader)
         if gerber_import_target is not None:
             # Defer the dialog one event-loop tick so the launcher window
             # has a chance to lay out + show before the modal file picker

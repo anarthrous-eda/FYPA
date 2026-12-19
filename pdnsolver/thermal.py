@@ -36,6 +36,8 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
+import weakref
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import partial
@@ -207,6 +209,91 @@ class ThermalBoard:
         rise = np.zeros(u_tri.shape, dtype=np.float64)
         rise[ok] = t[u_tri[ok]]
         return rise
+
+
+# --- One board model kept between solves -------------------------------------
+# The conductance matrix depends only on the layout, the stackup and the
+# heat-transfer coefficient, so a second solve of the same design (a load
+# edit, a gain iteration, a sweep) can reuse the model and its factor instead
+# of rasterising the copper and factorising again: 3 to 4 s on a large board.
+#
+# A solve *borrows* the board (:func:`take_board`) and hands it back when it
+# is done (:func:`return_board`), so the cache never holds a factor a solve is
+# using. Freeing the cache in between (a cancelled solve) raises the
+# generation, and the board in flight is then closed instead of kept.
+_cache: tuple[tuple, list, ThermalBoard] | None = None
+_generation = 0
+_cache_lock = threading.Lock()
+_BOARD_SMALL_BYTES = 1 << 30
+# The grid is capped at MAX_UNKNOWNS_PARDISO, whose factor on a 16-layer
+# board measured 2.05 GiB.
+_BOARD_CACHE_BYTES = 3 << 30
+
+
+def _same_parts(refs: list, parts: list) -> bool:
+    # Geometries are immutable: the same objects are the same copper.
+    return len(refs) == len(parts) and all(
+        ref() is part for ref, part in zip(refs, parts, strict=True))
+
+
+def take_board(key: tuple, parts: list) -> tuple[ThermalBoard | None, int]:
+    """Borrow the kept board if it was built from ``key`` and these copper
+    geometries (compared by identity). Returns ``(board or None,
+    generation)``: pass the generation to :func:`return_board`. A board that
+    does not match is closed, since only one is kept."""
+    global _cache
+    with _cache_lock:
+        entry, _cache = _cache, None
+        generation = _generation
+    if entry is None:
+        return None, generation
+    if entry[0] == key and _same_parts(entry[1], parts):
+        return entry[2], generation
+    entry[2].close()
+    return None, generation
+
+
+def return_board(key: tuple, parts: list, board: ThermalBoard, generation: int,
+                 available_memory: Callable[[], int]) -> bool:
+    """Keep ``board`` for the next solve. Returns ``False`` when it was not
+    kept and the caller must close it: the cache was freed meanwhile, the
+    factor's size is unknown or too large, or free memory is short (at least
+    four times the factor, and 2 GiB, or 8 GiB for a factor above 1 GiB)."""
+    global _cache
+    size = board.info.get("factor_bytes")
+    if board._factor is None or not size or size > _BOARD_CACHE_BYTES:
+        return False
+    required = max(2 << 30 if size <= _BOARD_SMALL_BYTES else 8 << 30, 4 * size)
+    try:
+        if available_memory() < required:
+            return False
+        refs = [weakref.ref(part) for part in parts]
+    except Exception:
+        return False
+    with _cache_lock:
+        if _generation != generation or _cache is not None:
+            return False
+        _cache = key, refs, board
+    return True
+
+
+def free_board_cache() -> None:
+    """Close the kept board and stop a board in flight from being kept."""
+    global _cache, _generation
+    with _cache_lock:
+        entry, _cache = _cache, None
+        _generation += 1
+    if entry is not None:
+        entry[2].close()
+
+
+def forget_board_cache() -> None:
+    """Drop the kept board without calling into its native factor: for use
+    after a solve thread was killed and may have been inside it."""
+    global _cache, _generation, _cache_lock
+    _cache = None
+    _generation += 1
+    _cache_lock = threading.Lock()
 
 
 def _coverage(copper, x0, y0, dx, nx, ny) -> np.ndarray:
@@ -409,7 +496,9 @@ def build_thermal_board(
         _release=release,
         info={"cell_mm": dx, "cells_per_layer": n_in, "layers": n_l,
               "unknowns": n_unk, "vias": len(vias),
-              "copper_cover": copper_cover, "factor": method},
+              "copper_cover": copper_cover, "factor": method,
+              # 0 when the solver reports no size: such a board is not kept.
+              "factor_bytes": int(getattr(factor, "factor_bytes", 0))},
     )
     log.info("Thermal board: %d x %d cells of %.3g mm (%d on the board) x %d "
              "layer(s), %d plated barrel(s), %d unknowns (%s)", nx, ny, dx,
@@ -434,7 +523,8 @@ def _factorize_spd(A) -> tuple[Callable[[np.ndarray], np.ndarray],
     the upper triangle (2.6 s for 640k unknowns on a 16-layer board).
     SuperLU otherwise - whose fill on a layered 3-D grid grows fast, which
     is why :func:`build_thermal_board` coarsens the grid when PARDISO is
-    missing. Returns ``(solve(b), release(), method)``."""
+    missing. Returns ``(solve(b), release(), method)``. A PARDISO ``solve``
+    carries the factor's size as ``solve.factor_bytes``."""
     if _have_pardiso():
         try:
             import pypardiso
@@ -455,6 +545,13 @@ def _factorize_spd(A) -> tuple[Callable[[np.ndarray], np.ndarray],
 
             def _solve(b):
                 return ps.solve(upper, b)
+            try:
+                # oneMKL reports permanent symbolic and factor memory in KiB.
+                size = int(ps.iparm[15] + ps.iparm[16]) * 1024 + (
+                    upper.data.nbytes + upper.indices.nbytes + upper.indptr.nbytes)
+            except Exception:       # pragma: no cover - runtime specific
+                size = 0
+            setattr(_solve, "factor_bytes", max(size, 0))  # noqa: B010
             return _solve, release, "pardiso"
         except Exception as exc:    # pragma: no cover - MKL specific
             log.warning("Thermal board: PARDISO failed (%s); using SuperLU.",

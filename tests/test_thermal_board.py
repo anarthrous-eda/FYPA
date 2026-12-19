@@ -385,3 +385,158 @@ def test_invalid_thermal_via_does_not_silently_drop_heat_paths(x, y, area):
     via = TH.ThermalVia(x, y, 0, 1, area)
     with pytest.raises(ValueError, match="thermal via"):
         TH.build_thermal_board(shape, layers, [via], 20., cell_mm=1.)
+
+
+# --- The board model kept between solves ---------------------------------------
+
+@pytest.fixture
+def board_cache():
+    TH.free_board_cache()
+    yield
+    TH.free_board_cache()
+
+
+def _kept_board(events, size=1 << 20):
+    shape = box(0, 0, 4, 3)
+    board = TH.build_thermal_board(
+        shape, [TH.ThermalLayer(T_CU, shape)], [], H, cell_mm=1.0)
+    board.info["factor_bytes"] = size
+    release = board._release
+
+    def closing():
+        events.append("closed")
+        if release is not None:
+            release()
+
+    board._release = closing
+    return board
+
+
+def test_board_is_borrowed_and_returned_by_key_and_copper_identity(board_cache):
+    events = []
+    copper = [box(0, 0, 1, 1), box(1, 1, 2, 2)]
+    plenty = lambda: 64 << 30  # noqa: E731
+    board = _kept_board(events)
+    taken, generation = TH.take_board(("k",), copper)
+    assert taken is None
+    assert TH.return_board(("k",), copper, board, generation, plenty)
+
+    # The same key and the same geometry objects: borrowed, not rebuilt.
+    taken, generation = TH.take_board(("k",), copper)
+    assert taken is board and TH._cache is None and events == []
+    assert TH.return_board(("k",), copper, board, generation, plenty)
+
+    # Equal copper in new objects is different copper as far as this knows.
+    taken, generation = TH.take_board(("k",), [box(0, 0, 1, 1), box(1, 1, 2, 2)])
+    assert taken is None and events == ["closed"] and board._factor is None
+
+    other = _kept_board(events)
+    assert TH.return_board(("k",), copper, other, generation, plenty)
+    taken, _ = TH.take_board(("another key",), copper)
+    assert taken is None and events == ["closed", "closed"]
+
+
+def test_board_is_not_kept_when_memory_is_short_or_the_size_unknown(board_cache):
+    events = []
+    copper = [box(0, 0, 1, 1)]
+    _, generation = TH.take_board(("k",), copper)
+    small = _kept_board(events, size=100 << 20)
+    assert not TH.return_board(("k",), copper, small, generation, lambda: 1 << 30)
+    assert TH.return_board(("k",), copper, small, generation, lambda: 2 << 30)
+    TH.free_board_cache()
+    _, generation = TH.take_board(("k",), copper)
+
+    large = _kept_board(events, size=2 << 30)
+    assert not TH.return_board(("k",), copper, large, generation, lambda: 7 << 30)
+    assert TH.return_board(("k",), copper, large, generation, lambda: 8 << 30)
+    TH.free_board_cache()
+    _, generation = TH.take_board(("k",), copper)
+
+    for size in (0, None, TH._BOARD_CACHE_BYTES + 1):
+        unknown = _kept_board(events, size=size)
+        assert not TH.return_board(("k",), copper, unknown, generation, lambda: 64 << 30)
+        unknown.close()
+    assert TH._cache is None
+
+
+def test_freeing_the_cache_stops_a_board_in_flight_from_being_kept(board_cache):
+    events = []
+    copper = [box(0, 0, 1, 1)]
+    plenty = lambda: 64 << 30  # noqa: E731
+    board = _kept_board(events)
+    _, generation = TH.take_board(("k",), copper)
+    TH.free_board_cache()  # a cancelled solve
+    assert not TH.return_board(("k",), copper, board, generation, plenty)
+    assert TH._cache is None and events == []
+    board.close()
+
+    # After a killed solve thread the native factor is never called again.
+    kept = _kept_board(events)
+    _, generation = TH.take_board(("k",), copper)
+    assert TH.return_board(("k",), copper, kept, generation, plenty)
+    del events[:]
+    TH.forget_board_cache()
+    assert TH._cache is None and events == []
+    assert not TH.return_board(("k",), copper, kept, generation, plenty)
+    kept.close()
+
+
+def test_repeat_solve_reuses_the_board_model_and_matches(board_cache, monkeypatch, caplog):
+    """Loader level: the second solve of the same copper borrows the model,
+    gives the same answer, and an isothermal solve frees it."""
+    from pathlib import Path
+
+    from fypa.altium import loader
+    from pdnsolver import solver as S
+
+    monkeypatch.setattr(S, "_available_memory", lambda: 64 << 30)
+    loaded = loader.load_project(
+        Path("ExampleDesigns/KiCad_Sandbox/KiCad_Sandbox.kicad_pcb"))
+    settings = loader.SolveSettings()
+    settings.electrothermal = True
+    config = settings.mesher_config()
+    built = []
+    build = TH.build_thermal_board
+
+    def counting(*args, **kwargs):
+        built.append(1)
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(TH, "build_thermal_board", counting)
+    try:
+        first, _p, _v, _s, layers, _i = loader.solve_problem_adaptive(
+            loader.clone_loaded_for_edit(loaded), config,
+            thermal_config=settings.thermal_config())
+        assert built == [1] and TH._cache is not None
+        kept = TH._cache[2]
+        with caplog.at_level("INFO", logger="fypa.altium.loader"):
+            again, *_ = loader.solve_problem_adaptive(
+                loader.clone_loaded_for_edit(loaded), config,
+                thermal_config=settings.thermal_config(), per_net_layers=layers)
+        assert "Reusing the board thermal model" in caplog.text
+        assert built == [1] and TH._cache[2] is kept
+        assert first.solver_info.thermal_iterations == again.solver_info.thermal_iterations
+        # Rounding only: the warm solve refactorises where the cold one
+        # analysed afresh, and threaded factorisations differ run to run.
+        assert first.solver_info.max_temperature_rise_c == pytest.approx(
+            again.solver_info.max_temperature_rise_c, rel=1e-6)
+        for a, b in zip(first.layer_solutions, again.layer_solutions, strict=True):
+            for x, y in zip(a.potentials, b.potentials, strict=True):
+                np.testing.assert_allclose(x.values, y.values, rtol=0, atol=1e-6)
+
+        # A different coefficient is a different model.
+        settings.heat_transfer_w_per_m2k = 55.0
+        loader.solve_problem_adaptive(
+            loader.clone_loaded_for_edit(loaded), config,
+            thermal_config=settings.thermal_config(), per_net_layers=layers)
+        assert built == [1, 1] and TH._cache[2] is not kept and kept._factor is None
+
+        # Electro-thermal switched off: nothing is kept for it.
+        settings.electrothermal = False
+        loader.solve_problem_adaptive(
+            loader.clone_loaded_for_edit(loaded), config,
+            thermal_config=settings.thermal_config(), per_net_layers=layers)
+        assert TH._cache is None
+    finally:
+        S.free_pardiso_cache()
+        S.free_mesh_assembly_cache()

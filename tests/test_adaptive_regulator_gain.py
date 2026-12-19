@@ -213,3 +213,103 @@ def test_adaptive_gain_reports_gains_used_by_returned_solution():
     reported = next(iter(adaptive_info["gains"].values()))
     assert reported == used_gains[-1]
     assert loaded.annotations.directives[0].gain == used_gains[-1]
+
+
+def _run_with_fields(loaded, vin):
+    """The adaptive loop on a real Problem with one sensitivity target.
+    Returns whether each solve was asked for the sensitivity fields."""
+    from pdnsolver import problem as P
+
+    a, b = P.NodeID(), P.NodeID()
+    sink = P.CurrentSource(f=a, t=b, current=1.0)
+    real = P.Problem(layers=[], networks=[], sensitivity_targets=(("U9", sink),))
+    asked = []
+
+    def solve(model, **_kwargs):
+        asked.append(bool(model.sensitivity_targets))
+        return MagicMock()
+
+    with (
+        patch("fypa.altium.loader.build_problem", return_value=(real, [], {}, [])),
+        patch("fypa.altium.loader._retune_problem_regulator_gains", return_value=True),
+        patch("pdnsolver.solver.solve", side_effect=solve),
+        patch("fypa.altium.loader._measured_regulator_vin", side_effect=vin),
+    ):
+        *_, info = solve_problem_adaptive(
+            loaded, mesher_config=None, adaptive_regulator_gain=True)
+    return asked, info
+
+
+def test_sensitivity_fields_wait_for_the_final_solve():
+    """Iterations run without the copper sensitivity fields. The converged
+    problem is solved once more with them."""
+    loaded = SimpleNamespace(
+        extracted=SimpleNamespace(),
+        annotations=AnnotationResult(directives=[_adaptive_smps_regulator()]),
+    )
+    asked, info = _run_with_fields(loaded, lambda *a: 4.8)
+    assert info["converged"] is True and info["iterations"] == 2
+    assert asked == [False, False, True]
+
+    # This design's last run converged, so the first iteration keeps the
+    # fields and, converging at once, is the only solve.
+    asked, info = _run_with_fields(loaded, lambda *a: 4.8)
+    assert info["converged"] is True and info["iterations"] == 1
+    assert asked == [True]
+
+    # A change that needs another iteration: fields again only at the end.
+    asked, info = _run_with_fields(loaded, lambda *a: 4.2)
+    assert info["iterations"] == 2
+    assert asked == [True, False, True]
+
+
+def test_fields_are_solved_even_when_the_loop_does_not_converge():
+    loaded = SimpleNamespace(
+        extracted=SimpleNamespace(),
+        annotations=AnnotationResult(directives=[_adaptive_smps_regulator()]),
+    )
+    asked, info = _run_with_fields(loaded, lambda *a: None)
+    assert info["converged"] is False and info["iterations"] == 1
+    assert asked == [False, True]
+    # Not settled: the next run defers again.
+    asked, _ = _run_with_fields(loaded, lambda *a: None)
+    assert asked == [False, True]
+
+
+def test_thermal_and_report_only_runs_do_not_repeat_a_solve():
+    from pdnsolver import solver as S
+
+    loaded = SimpleNamespace(
+        extracted=SimpleNamespace(),
+        annotations=AnnotationResult(directives=[_adaptive_smps_regulator()]),
+    )
+    from pdnsolver import problem as P
+
+    a, b = P.NodeID(), P.NodeID()
+    real = P.Problem(layers=[], networks=[], sensitivity_targets=(
+        ("U9", P.CurrentSource(f=a, t=b, current=1.0)),))
+    asked = []
+
+    def solve(model, **_kwargs):
+        asked.append(bool(model.sensitivity_targets))
+        return MagicMock()
+
+    with (
+        patch("fypa.altium.loader.build_problem", return_value=(real, [], {}, [])),
+        patch("fypa.altium.loader._retune_problem_regulator_gains", return_value=True),
+        patch("pdnsolver.solver.solve", side_effect=solve),
+        patch("fypa.altium.loader._measured_regulator_vin", side_effect=lambda *a: 4.8),
+    ):
+        # Each thermal solve is a whole loop: keep the fields every time.
+        solve_problem_adaptive(
+            loaded, mesher_config=None, adaptive_regulator_gain=True,
+            thermal_config=S.ThermalConfig(enabled=True, spreading=False))
+        assert asked == [True, True]
+        # A numerical check never wants the fields, so nothing is repeated.
+        del asked[:]
+        loaded.annotations.directives = [_adaptive_smps_regulator()]
+        loaded.annotations.adaptive_settled = False
+        solve_problem_adaptive(
+            loaded, mesher_config=None, adaptive_regulator_gain=True,
+            report_only=True, per_net_layers=[])
+        assert asked == [False, False]

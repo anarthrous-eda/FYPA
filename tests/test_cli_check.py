@@ -66,9 +66,9 @@ def test_check_reports_solved_temperature_and_preserves_spreading(monkeypatch, l
     calls = []
     build = loader.build_board_thermal_model
 
-    def capture(loaded, problem, layers, heat_transfer):
+    def capture(loaded, problem, layers, heat_transfer, **kwargs):
         calls.append(len(layers))
-        return build(loaded, problem, layers, heat_transfer)
+        return build(loaded, problem, layers, heat_transfer, **kwargs)
 
     monkeypatch.setattr(loader, "build_board_thermal_model", capture)
     args = parser.parse_args(["check", BOARD, "--electrothermal", "--heat-transfer", "40"])
@@ -397,3 +397,25 @@ def test_scaling_requires_an_active_load_and_finite_currents():
     board.annotations.directives[:] = [replace(sink, solve_excluded=True)]
     with pytest.raises(ValueError, match="No active SINK"):
         loader.scaled_current_sinks(board, 1.0)
+
+
+
+def test_solve_and_check_use_the_extract_caches(monkeypatch, tmp_path):
+    seen = []
+
+    def capture(*args, **kwargs):
+        seen.append(kwargs)
+        raise RuntimeError("stop after the load arguments")
+
+    monkeypatch.setattr(cli, "load_project", capture)
+    project = Path("ExampleDesigns/Sandbox/Sandbox.PrjPcb")
+    parser = cli._build_parser()
+    for argv in (["check", str(project)], ["check", str(project), "--no-cache"],
+                 ["solve", str(project), str(tmp_path / "out.pkl")]):
+        with pytest.raises(RuntimeError, match="stop after"):
+            cli.do_solve(parser.parse_args(argv))
+    folder = cli._project_cache_dir(project, project.with_suffix(".PcbDoc").resolve())
+    assert [k["cache_dir"] for k in seen] == [folder] * 3
+    assert [k["read_cache"] for k in seen] == [True, False, True]
+    # KiCad designs are read without the Altium extract caches.
+    assert cli._extract_cache_dir(Path(BOARD), None) is None

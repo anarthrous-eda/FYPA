@@ -230,6 +230,7 @@ def test_adjoint_batches_share_one_factorisation(batch, monkeypatch, caplog):
     if not S._HAVE_PARDISO:
         pytest.skip("PARDISO not available")
     monkeypatch.setattr(S, "_ADJOINT_BATCH", batch)
+    monkeypatch.setattr(S, "_LOW_RANK_MAX", 0)  # the LU route
     S.free_pardiso_cache()
 
     def _no_held(*a, **k):
@@ -252,7 +253,8 @@ def test_adjoint_batches_share_one_factorisation(batch, monkeypatch, caplog):
     S.free_pardiso_cache()  # A bounded LU may stay resident for RHS edits.
 
     n_batches = 2 if batch == 1 else 1
-    assert phases == [(13, 0)] + [(33, 2)] * n_batches + [(-1, 0)]
+    # Two columns: a batch this small is solved one column per call.
+    assert phases == [(13, 0)] + [(33, 2)] * 2 + [(-1, 0)]
     progress = [r.getMessage() for r in caplog.records
                 if r.getMessage().startswith("Copper sensitivity: batch")]
     assert [m.split(" done")[0] for m in progress] == [
@@ -269,6 +271,7 @@ def test_failed_forward_solve_skips_sensitivity(monkeypatch):
     adjoint solves - they would be wrong in the same place and on a large
     board cost tens of minutes - and records why."""
     real = S._solve_robust
+    monkeypatch.setattr(S, "_LOW_RANK_MAX", 0)  # the route _solve_robust serves
 
     def _missed_tolerance(*a, **k):
         v, _method, iters, _res = real(*a, **k)

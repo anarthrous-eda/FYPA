@@ -2350,6 +2350,33 @@ def _extract_sch_sheet_symbols(design) -> tuple[RawSchSheetSymbol, ...]:
 
 # --- public entry -------------------------------------------------------------
 
+_preload_started = False
+
+
+def preload_altium_reader() -> None:
+    """Import the Altium reader on a background thread, once per process.
+
+    Its package import takes about 0.8 s, which an interactive session can
+    spend while the user is still choosing a design. A load that needs the
+    reader before this finishes waits for the same import, never repeats it.
+    """
+    global _preload_started
+    import sys
+    import threading
+
+    if _preload_started or "altium_monkey" in sys.modules:
+        return
+    _preload_started = True
+
+    def run() -> None:
+        try:
+            import altium_monkey  # noqa: F401
+        except Exception as exc:  # noqa: BLE001 - the load reports it
+            log.debug("Background import of the Altium reader failed: %s", exc)
+
+    threading.Thread(target=run, name="FYPA reader import", daemon=True).start()
+
+
 def list_pcbdoc_paths(prjpcb_path: str | Path) -> list[Path]:
     """Return every ``.PcbDoc`` referenced by ``prjpcb_path``, in project order.
 

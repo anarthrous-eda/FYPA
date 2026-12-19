@@ -1232,6 +1232,13 @@ class Mesher:
         # variable-density meshing - triangles in plane interiors may grow
         # up to this factor larger than the fine size near features.
         variable_size_maximum_factor: float = 1.0
+        # With variable density on, apply it only to copper pieces where it
+        # is predicted to save at least this many triangles (a large pour
+        # with open interior), and mesh every other piece uniformly, exactly
+        # as with variable density off. The two-pass mesher costs more than
+        # it saves on a piece that is all edges, pads and vias. 0 applies it
+        # to every piece.
+        variable_density_min_saving: int = 0
         distance_map_quantization: float = 1.0
         # Uniform sizing policy. A separate cap lets large planes coarsen
         # without sacrificing as much resolution on smaller copper pieces.
@@ -1271,6 +1278,9 @@ class Mesher:
 
             if self.variable_size_maximum_factor < 1.0:
                 raise ValueError(f"variable_size_maximum_factor must be >= 1.0, got {self.variable_size_maximum_factor}")
+
+            if self.variable_density_min_saving < 0:
+                raise ValueError("variable_density_min_saving must be non-negative")
 
             if self.distance_map_quantization <= 0:
                 raise ValueError(f"distance_map_quantization must be positive, got {self.distance_map_quantization}")
@@ -1799,19 +1809,81 @@ def _triangulate_adaptive(
     return out_v, out_t
 
 
+def variable_density_saving(
+    poly: shapely.geometry.Polygon,
+    seed_xy: np.ndarray | None,
+    adaptive: tuple,
+    samples: int = 4000,
+) -> float:
+    """Triangles the variable-density mesher is predicted to save on ``poly``
+    against a uniform mesh at the fine size.
+
+    The grading law of :func:`_triangulate_adaptive` is evaluated on a
+    regular lattice of points inside the polygon: each point stands for the
+    same area, and that area holds ``1 / target_area`` triangles at the size
+    its distance to the nearest feature (copper boundary or seed) allows. A
+    pour whose interior is all within a few elements of an edge, a pad or a
+    via therefore predicts no saving, however large it is.
+    """
+    _angle, maximum_size, factor, min_mult, max_mult = adaptive
+    area = float(poly.area)
+    if not (area > 0.0 and factor > 1.0):
+        return 0.0
+    fine = Mesher.polygon_adaptive_max_size(poly, maximum_size)
+    if not (fine > 0):
+        fine = maximum_size if maximum_size > 0 else 0.6
+    coarse = fine * factor
+    min_dist, max_dist = fine * max(min_mult, 0.0), fine * max(max_mult, 0.0)
+    unit = math.sqrt(3.0) / 4.0
+    uniform = area / (unit * fine * fine)
+
+    minx, miny, maxx, maxy = poly.bounds
+    box_area = max((maxx - minx) * (maxy - miny), 1e-12)
+    # Aim for ``samples`` lattice points inside the copper, not the box.
+    step = math.sqrt(box_area / max(samples * box_area / area, 1.0))
+    step = max(step, 1e-6)
+    xs = np.arange(minx + 0.5 * step, maxx, step)
+    ys = np.arange(miny + 0.5 * step, maxy, step)
+    if xs.size == 0 or ys.size == 0 or xs.size * ys.size > 64 * samples:
+        return 0.0
+    gx, gy = np.meshgrid(xs, ys)
+    shapely.prepare(poly)
+    inside = shapely.contains_xy(poly, gx, gy)
+    pts = np.column_stack((gx[inside], gy[inside]))
+    if len(pts) == 0:
+        return 0.0
+    dist = _boundary_distance(poly.boundary, pts)
+    if seed_xy is not None and len(seed_xy) > 0:
+        import scipy.spatial
+
+        kd = scipy.spatial.cKDTree(
+            np.ascontiguousarray(seed_xy, dtype=np.float64).reshape(-1, 2))
+        dist = np.minimum(dist, kd.query(pts)[0])
+    frac = np.clip((dist - min_dist) / max(max_dist - min_dist, 1e-9), 0.0, 1.0)
+    size = fine + frac * (coarse - fine)
+    graded = area * float(np.mean(1.0 / (unit * size * size)))
+    return max(uniform - graded, 0.0)
+
+
 def warm_mesh_worker() -> None:
     """Import this module and its native dependencies in a spawned worker."""
 
 
 def triangulate_batch(
-    jobs: list[tuple[int, bytes, np.ndarray | None, str]],
+    jobs: list[tuple],
     adaptive: tuple | None = None,
 ) -> list[tuple[np.ndarray, np.ndarray]]:
-    """Process a few small pieces per IPC call, retaining failure locations."""
+    """Process a few small pieces per IPC call, retaining failure locations.
+
+    Each job is ``(index, polygon WKB, seeds, switches)``, with an optional
+    fifth entry: ``False`` meshes that piece uniformly even when ``adaptive``
+    is given."""
     outputs = []
-    for index, poly, seeds, switches in jobs:
+    for index, poly, seeds, switches, *graded in jobs:
         try:
-            outputs.append(triangulate_worker(poly, seeds, switches, adaptive))
+            outputs.append(triangulate_worker(
+                poly, seeds, switches,
+                adaptive if not graded or graded[0] else None))
         except MeshingException as exc:
             exc.piece_index = index
             raise

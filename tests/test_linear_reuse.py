@@ -1,4 +1,9 @@
-"""Regression guards for factor reuse, exact adjoints and their fallbacks."""
+"""Regression guards for factor reuse, exact adjoints and their fallbacks.
+
+A regulator board normally solves through its symmetric part (see
+tests/test_low_rank.py). These tests pin the unsymmetric LU that remains the
+fallback, so they switch that route off.
+"""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -14,7 +19,8 @@ from tests.test_sensitivity import _board
 
 
 @pytest.fixture(autouse=True)
-def clear_cache():
+def clear_cache(monkeypatch):
+    monkeypatch.setattr(S, "_LOW_RANK_MAX", 0)
     S.free_pardiso_cache()
     yield
     S.free_pardiso_cache()
@@ -462,12 +468,14 @@ def test_lu_evicted_on_value_change_and_on_switch_to_symmetric_or_thermal(monkey
     S.solve(board)
     first = S._unsym_cache
     assert first is not None
+    key, native = first.fingerprint, first._solver
     edited, _ = _board(regulator=True, via_r=.0021)
     S.solve(edited)
+    # New values on the same pattern keep the analysis: the same native
+    # solver, refactorised, under the new matrix's key.
     second = S._unsym_cache
-    assert second is not None and second is not first
-    assert first._solver is None
-    assert second.fingerprint != first.fingerprint
+    assert second is first and second._solver is native
+    assert second.fingerprint != key
 
     S.solve(_board(regulator=False)[0])
     assert second._solver is None
@@ -581,3 +589,120 @@ def test_hard_cancel_discards_lu_without_calling_into_killed_native_solver(monke
     assert S._unsym_cache is None
     assert S._adjoint_cache is None
     assert S._sym_solver_lock is not old
+
+
+@pytest.fixture
+def unsym_phases(monkeypatch):
+    """Phases of every unsymmetric PARDISO call, releases left out."""
+    import pypardiso
+
+    seen = []
+    call = pypardiso.PyPardisoSolver._call_pardiso
+
+    def record(self, A, b):
+        if self.phase != -1:
+            assert self.mtype == 11
+            seen.append(self.phase)
+        return call(self, A, b)
+
+    monkeypatch.setattr(pypardiso.PyPardisoSolver, "_call_pardiso", record)
+    return seen
+
+
+@pytest.mark.skipif(not S._HAVE_PARDISO, reason="PARDISO unavailable")
+def test_value_edit_refactorises_the_lu_numerically(monkeypatch, unsym_phases, caplog):
+    monkeypatch.setattr(S, "_available_memory", lambda: 8 << 30)
+    S.solve(_board(regulator=True)[0])
+    assert unsym_phases[0] == 13 and set(unsym_phases[1:]) == {33}
+    del unsym_phases[:]
+    edited, _ = _board(regulator=True, via_r=.0021)
+    with caplog.at_level("INFO", logger="pdnsolver.solver"):
+        warm = S.solve(edited)
+    assert "Reusing the unsymmetric PARDISO analysis for new values" in caplog.text
+    assert unsym_phases[0] == 22 and set(unsym_phases[1:]) == {33}
+    assert warm.solver_info.method == "pardiso"
+    S.free_pardiso_cache()
+    fresh = S.solve(edited)
+    for key in fresh.sensitivity:
+        assert warm.sensitivity[key]["objective_v"] == pytest.approx(
+            fresh.sensitivity[key]["objective_v"], rel=1e-11)
+    for x, y in zip(warm.layer_solutions, fresh.layer_solutions, strict=True):
+        for a, b in zip(x.potentials, y.potentials, strict=True):
+            np.testing.assert_allclose(a.values, b.values, rtol=0, atol=1e-11)
+
+
+@pytest.mark.skipif(not S._HAVE_PARDISO, reason="PARDISO unavailable")
+def test_changed_pattern_gets_a_fresh_lu():
+    rng = np.random.default_rng(7)
+    n = 120
+    A = (sp.random(n, n, density=0.05, rng=rng) + sp.eye(n) * 6).tocsr()
+    A.sort_indices()
+    held = S._HeldUnsymFactor(A)
+    try:
+        r = rng.normal(size=n)
+        held.solve(r)
+        other = (A + sp.csr_matrix(([0.5], ([0], [n - 1])), shape=(n, n))).tocsr()
+        other.sort_indices()
+        assert other.nnz != A.nnz or not np.array_equal(other.indices, A.indices)
+        assert not held.refactor(other)
+        assert held.A is A and not held.refactored
+        scaled = A * 1.5
+        scaled.sort_indices()
+        assert held.refactor(scaled) and held.refactored
+        np.testing.assert_allclose(scaled @ held.solve(r), r, atol=1e-11)
+        held.free()
+        assert not held.refactored and not held.refactor(scaled)
+    finally:
+        held.free()
+
+
+@pytest.mark.skipif(not S._HAVE_PARDISO, reason="PARDISO unavailable")
+def test_refactored_lu_that_misses_tolerance_is_analysed_afresh(monkeypatch, caplog):
+    """Scaling and matching stay from the old values. If that costs the
+    tolerance, the same matrix is analysed again before anything slower."""
+    rng = np.random.default_rng(9)
+    n = 150
+    A = (sp.random(n, n, density=0.05, rng=rng) + sp.eye(n) * 7).tocsr()
+    A.sort_indices()
+    r = rng.normal(size=n)
+    held = S._HeldUnsymFactor(A)
+    try:
+        held.solve(r)
+        B = (A * 2.0).tocsr()
+        B.sort_indices()
+        assert held.refactor(B)
+        solve = held.solve
+        calls = []
+
+        def first_is_wrong(rhs, **kwargs):
+            calls.append(held.refactored)
+            x = solve(rhs, **kwargs)
+            return x * 1.5 if len(calls) == 1 else x
+
+        monkeypatch.setattr(held, "solve", first_is_wrong)
+        with caplog.at_level("WARNING", logger="pdnsolver.solver"):
+            x, method, _, norm = S._solve_robust(B.tocsc(), r, forward_factor=held)
+        # The stale factor, then a fresh analysis of the same matrix.
+        assert calls == [True, False]
+        assert method == "pardiso" and norm < 1e-9
+        np.testing.assert_allclose(B @ x, r, atol=1e-10)
+        assert held._solver is not None and not held.refactored
+    finally:
+        held.free()
+
+
+@pytest.mark.skipif(not S._HAVE_PARDISO, reason="PARDISO unavailable")
+def test_thermal_loop_keeps_one_lu_analysis_and_transposes_it(unsym_phases):
+    board, _ = _board(regulator=True)
+    thermal = S.ThermalConfig(enabled=True, heat_transfer_w_per_m2k=1e4,
+                              max_iterations=4, tolerance_c=1e-6)
+    with pytest.warns(S.SolverWarning, match="did not converge"):
+        sol = S.solve(board, thermal=thermal)
+    assert sol.solver_info.thermal_iterations == 4
+    assert sol.solver_info.method == "pardiso"
+    # The isothermal solve, the first iterate, then numeric refactorisations.
+    # The last iterate's factor also serves the transposed adjoints.
+    assert unsym_phases.count(13) == 2
+    assert unsym_phases.count(22) == 3
+    assert unsym_phases[-2:] == [33, 33]
+    assert S._unsym_cache is None

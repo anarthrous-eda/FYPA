@@ -209,3 +209,58 @@ def test_zero_heat_transfer_is_inert_rather_than_dividing_by_zero():
     _, r_cold = _solve_strip()
     assert sol.solver_info.max_temperature_rise_c == 0.0
     assert r == pytest.approx(r_cold, rel=1e-9)
+
+
+# --- Anderson acceleration of the temperature update ---------------------------
+
+def test_acceleration_reaches_the_same_fixed_point_in_fewer_solves():
+    """A strip hot enough to need several relaxed iterations: the accelerated
+    loop stops on the same criterion, sooner, at the same temperature."""
+    common = {"enabled": True, "heat_transfer_w_per_m2k": 20.0,
+              "max_iterations": 60, "tolerance_c": 1e-3}
+    plain, _ = _solve_strip(current_a=2.6, thermal=S.ThermalConfig(
+        acceleration_depth=0, **common))
+    fast, _ = _solve_strip(current_a=2.6, thermal=S.ThermalConfig(**common))
+    assert plain.solver_info.thermal_converged and fast.solver_info.thermal_converged
+    assert plain.solver_info.max_temperature_rise_c > 5.0
+    assert fast.solver_info.thermal_iterations < plain.solver_info.thermal_iterations
+    assert fast.solver_info.max_temperature_rise_c == pytest.approx(
+        plain.solver_info.max_temperature_rise_c, abs=5 * common["tolerance_c"])
+
+
+def test_acceleration_off_is_the_plain_relaxed_iteration():
+    """Depth 0 keeps the original update, whose first step from zero moves
+    0.7 of the way to the isothermal rise. The accelerated loop takes that
+    first step in full."""
+    one = {"enabled": True, "heat_transfer_w_per_m2k": 20.0,
+           "max_iterations": 1, "tolerance_c": 1e-9}
+    with pytest.warns(S.SolverWarning, match="did not converge"):
+        plain, _ = _solve_strip(thermal=S.ThermalConfig(acceleration_depth=0, **one))
+    with pytest.warns(S.SolverWarning, match="did not converge"):
+        full, _ = _solve_strip(thermal=S.ThermalConfig(**one))
+    assert S.ThermalConfig().relaxation == 0.7
+    assert plain.solver_info.max_temperature_rise_c == pytest.approx(
+        0.7 * full.solver_info.max_temperature_rise_c, rel=1e-9)
+
+
+def test_anderson_steps_and_restart():
+    """On a linear contraction the accelerated iterate lands on the fixed
+    point at once. A step that makes the mismatch grow drops the history
+    and falls back to the damped step."""
+    target = np.array([3.0, -1.0, 2.0])
+    g = lambda x: 0.4 * x + 0.6 * target  # noqa: E731
+    acc = S._Anderson(2, 0.7)
+    x = np.zeros(3)
+    x = acc.step(x, g(x) - x)                 # no history: the full step
+    np.testing.assert_allclose(x, g(np.zeros(3)))
+    x = acc.step(x, g(x) - x)                 # one difference: exact here
+    np.testing.assert_allclose(x, target, atol=1e-12)
+    assert acc.restarts == 0
+
+    acc = S._Anderson(2, 0.7)
+    x0 = np.zeros(3)
+    x1 = acc.step(x0, np.ones(3))
+    grown = 2.0 * np.ones(3)
+    x2 = acc.step(x1, grown)                  # the mismatch grew
+    assert acc.restarts == 1 and acc._df == []
+    np.testing.assert_allclose(x2, x1 + 0.7 * grown)

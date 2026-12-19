@@ -259,10 +259,14 @@ for SERIES bridge validation, and the steps above. See the user guide section
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import math
 import re
+import threading
+from collections import OrderedDict
 from collections.abc import Callable, Iterator
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -2834,8 +2838,124 @@ def _netlist_options_for_project(proj: ExtractedProject):
     return opts
 
 
+# --- Single-sheet netlists kept between loads -------------------------------
+# A child sheet's isolated netlist depends only on the sheet file's bytes,
+# the project's netlist options and the reader. ExtractedProject drops these
+# netlists from every pickle (see its __getstate__), so without this each
+# load, even one whose extract caches hit, read and compiled the sheet
+# again: 1.2 s on a large design. Keep recent ones in this process, and in
+# the cache folder of the load that compiled them.
+SHEET_NETLIST_CACHE_NAME = "sheet-netlists.pkl"
+# Bump when the compile below or the netlist objects change.
+_SHEET_NETLIST_SCHEMA = 1
+_SHEET_NETLIST_MEMORY = 16
+_sheet_memory: OrderedDict[tuple, object] = OrderedDict()
+_sheet_memory_lock = threading.Lock()
+
+
+class _SheetNetlistStore:
+    """The on-disk single-sheet netlists of one load's cache folder.
+
+    Read lazily on the first lookup. :meth:`save` rewrites the file with the
+    entries this load used, so entries for sheets since edited or removed
+    are dropped. A file from other code, or one that cannot be read, is
+    treated as empty."""
+
+    def __init__(self, path: Path | None):
+        self.path = path
+        self._stored: dict | None = None
+        self.used: dict[tuple, object] = {}
+        self.added = False
+
+    def _entries(self) -> dict:
+        if self._stored is None:
+            self._stored = {}
+            if self.path is not None and self.path.exists():
+                import pickle
+
+                from fypa.altium.extract import _code_identity
+                try:
+                    with open(self.path, "rb") as f:
+                        header = pickle.load(f)
+                        if header == (_SHEET_NETLIST_SCHEMA, _code_identity()):
+                            stored = pickle.load(f)
+                            if isinstance(stored, dict):
+                                self._stored = stored
+                except Exception as exc:  # noqa: BLE001 - a cache only
+                    log.debug("Sheet netlist cache %s unreadable (%s)", self.path, exc)
+        return self._stored
+
+    def get(self, key: tuple):
+        netlist = self._entries().get(key)
+        if netlist is not None:
+            self.used[key] = netlist
+        return netlist
+
+    def put(self, key: tuple, netlist) -> None:
+        self.used[key] = netlist
+        self.added = True
+
+    def save(self) -> None:
+        if self.path is None or self._stored is None:
+            return  # Nothing was looked up.
+        if not self.added and set(self.used) == set(self._stored):
+            return
+        import os
+        import pickle
+
+        from fypa.altium.extract import _code_identity
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with open(tmp, "wb") as f:
+                pickle.dump((_SHEET_NETLIST_SCHEMA, _code_identity()), f,
+                            protocol=pickle.HIGHEST_PROTOCOL)
+                pickle.dump(self.used, f, protocol=pickle.HIGHEST_PROTOCOL)
+            os.replace(tmp, self.path)
+        except Exception as exc:  # noqa: BLE001 - a cache only
+            log.warning("Couldn't write the sheet netlist cache %s (%s); ignoring.",
+                        self.path, exc)
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+
+
+_sheet_store: ContextVar[_SheetNetlistStore | None] = ContextVar(
+    "sheet_netlist_store", default=None)
+
+
+@contextlib.contextmanager
+def sheet_netlist_cache(cache_dir: str | Path | None):
+    """Keep single-sheet netlists compiled in this block in ``cache_dir``
+    (if given) for later loads, and use the ones kept there."""
+    store = _SheetNetlistStore(
+        Path(cache_dir) / SHEET_NETLIST_CACHE_NAME if cache_dir is not None else None)
+    token = _sheet_store.set(store)
+    try:
+        yield store
+    finally:
+        _sheet_store.reset(token)
+        store.save()
+
+
+def _sheet_netlist_key(path: str, options) -> tuple | None:
+    """The sheet's exact bytes and the compile's other inputs, or None."""
+    import hashlib
+    import pickle
+
+    try:
+        digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        settings = hashlib.sha256(
+            pickle.dumps(options, protocol=pickle.HIGHEST_PROTOCOL)).hexdigest()
+    except Exception:  # noqa: BLE001 - compile without the cache
+        return None
+    return digest, settings
+
+
 def _compile_sheet_netlist_at_path(path: str, proj: ExtractedProject | None = None):
-    """Compile an isolated netlist for one SchDoc file. Returns None on failure."""
+    """Compile an isolated netlist for one SchDoc file. Returns None on failure.
+
+    Reuses a netlist compiled earlier from identical sheet bytes and netlist
+    options, in this process or in the active :func:`sheet_netlist_cache`."""
     try:
         from altium_monkey.altium_netlist_compilation import compile_netlist
         from altium_monkey.altium_netlist_options import NetlistOptions
@@ -2846,8 +2966,30 @@ def _compile_sheet_netlist_at_path(path: str, proj: ExtractedProject | None = No
             if proj is not None
             else NetlistOptions()
         )
+        key = _sheet_netlist_key(path, options)
+        store = _sheet_store.get()
+        if key is not None:
+            with _sheet_memory_lock:
+                netlist = _sheet_memory.get(key)
+                if netlist is not None:
+                    _sheet_memory.move_to_end(key)
+            if netlist is None and store is not None:
+                netlist = store.get(key)
+            if netlist is not None:
+                if store is not None:
+                    store.used[key] = netlist
+                log.debug("Reusing the single-sheet netlist of %s", path)
+                return netlist
         sch = AltiumSchDoc(path)
-        return compile_netlist([sch], None, options)
+        netlist = compile_netlist([sch], None, options)
+        if key is not None:
+            with _sheet_memory_lock:
+                _sheet_memory[key] = netlist
+                while len(_sheet_memory) > _SHEET_NETLIST_MEMORY:
+                    _sheet_memory.popitem(last=False)
+            if store is not None:
+                store.put(key, netlist)
+        return netlist
     except Exception as exc:
         # One line per (sheet, error). Failures are intentionally not memoized
         # so a transient I/O error stays retryable, which means this runs once
