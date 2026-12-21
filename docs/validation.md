@@ -1,43 +1,117 @@
 # Validation
 
-How FYPA's answers compare with answers known independently. There are two
-kinds of evidence, and this page keeps them apart:
+How FYPA's answers compare with answers known independently, with the
+numbers, the sources, and the limits. Four kinds of evidence are kept apart
+on this page, because they prove different things:
 
-- **Against closed-form physics** (below, complete). Small boards whose
-  resistance or impedance is known exactly from a formula. These show the
-  solver does the mathematics correctly.
-- **Against measurement** (protocols below, results not yet recorded). A
-  real board on the bench. This is what shows the *model* is right: that
-  copper thickness, plating, capacitor models and the things FYPA leaves out
-  add up to what a meter reads.
+- **Closed form.** A small board whose answer follows from a formula. Shows
+  the solver does the mathematics correctly.
+- **Published value.** A figure from a paper, by other authors, for a
+  dimensioned shape (or one measured plane). Shows the same, against a
+  reference a reviewer will recognise.
+- **Independent code.** A different program on the same problem: FEMM (a
+  third-party finite element program) on one via in 3D and on shapes with
+  no formula, Altium's own Gerber output for the copper geometry, and a
+  separate 3D solve of one via. Shows that the copper and the
+  sheet-per-layer model are right.
+- **Measurement.** A real board on the bench. This is what shows the *model*
+  is right: that copper thickness, plating, capacitor models and the things
+  FYPA leaves out add up to what a meter reads. None has been made yet.
 
-Every figure in the closed-form tables is reproducible:
+Beside these, FYPA checks every solve of your own board for current and
+power balance ([A self-check on every solve](#a-self-check-on-every-solve)).
+That shows a solve agrees with itself. It does not show the mesh is fine
+enough, which is what the mesh sensitivity tool in the same section is for.
+
+"Default mesh" below always means FYPA's default solve setting (Standard
+quality, triangles up to 0.6 mm, finer on narrow copper). A "fine mesh" is
+named with its size.
+
+## Check it yourself
+
+Every figure on this page can be printed again. From a source checkout:
 
 ```sh
 uv run python tools/validation_numbers.py
 ```
 
-The same cases are asserted on every commit by the test suite
-([test_validation.py](../tests/test_validation.py),
+prints every table (the full tables, of which some rows are trimmed here).
+With only the packaged program, run
+
+```sh
+FYPA.exe validate --output validation-tables.md
+```
+
+(or `FYPA.py validate` from a checkout, which prints to the console). It
+solves the current density, via current and published-shape cases on your
+own machine, each at the default mesh and a fine one, then one check for
+each other feature (regulators, series parts, remote sense, electrothermal,
+What-If, worst case), writes the same tables, and ends with a line such as
+`156 checks, 0 outside their pass mark`. It takes about half a minute and
+exits with status 1 if any figure is outside its pass mark. For a hand check on a real board in the app, see
+[Check FYPA yourself in five minutes](user-guide/12-check-fypa-yourself.md)
+and the [Sandbox README](../ExampleDesigns/Sandbox/README.md).
+
+The same cases are asserted on every commit by the test suite:
+[test_validation.py](../tests/test_validation.py),
+[test_validation_current_density.py](../tests/test_validation_current_density.py),
+[test_validation_via_current.py](../tests/test_validation_via_current.py),
+[test_validation_shapes.py](../tests/test_validation_shapes.py),
+[test_validation_geometry.py](../tests/test_validation_geometry.py),
+[test_validation_sandbox_vias.py](../tests/test_validation_sandbox_vias.py),
+[test_selfcheck.py](../tests/test_selfcheck.py),
+[test_validation_coverage.py](../tests/test_validation_coverage.py),
 [test_sandbox_test_structures.py](../tests/test_sandbox_test_structures.py),
-[test_acpdn_engine.py](../tests/test_acpdn_engine.py)).
+[test_study_via_3d.py](../tests/test_study_via_3d.py),
+[test_study_femm.py](../tests/test_study_femm.py) and
+[test_acpdn_engine.py](../tests/test_acpdn_engine.py).
 
 ## Summary
 
-| Area | Reference | Worst error |
+The worst error in each cell that has evidence. "Not yet" means no
+evidence of that kind exists.
+
+| Result | Closed form | Published value | Independent code | Measurement |
+|---|---|---|---|---|
+| **Voltage drop** | 0.49 % at the default mesh on traces, bends, planes and vias. Two exceptions: two pads 1 mm apart, -2.30 % (-0.24 % at 0.15 mm), and the Motz point nearest the singular point, -4.01 % (-1.94 % at 0.15 mm) | Trefethen's polygons: 0.40 % at the default mesh, 0.26 % at 0.15 mm. van der Pauw: 0.00 % | FEMM, at the default mesh: via array -0.06 %, neck-down -1.30 %, thermal relief -1.40 % (-0.10 % and -0.66 % at 0.15 mm), hatched pour -1.07 % (it read 12.6 % low until the mesher learned to refine thin copper; see [Known limits](#known-limits)) | Novak's measured plane (DesignCon 2000): -1.67 % at the default mesh, +0.41 % at 0.15 mm. No bench result of our own |
+| **Current density** | At the default mesh, per triangle: 1.85 % in traces and far from features, 5.08 % within a few elements of a small pad, hole or corner. At 0.075 mm: 0.27 % and 2.27 %. A sharp inside corner has no finite value (see [Peak current density](#peak-current-density)) | Not yet | FEMM, at the default mesh: 0.00 % and -0.05 % in a neck, +0.06 % in a hatch track, -0.58 % and -2.80 % at two points in the wide part of a neck-down | Not yet |
+| **Via current** | 0.08 % at the default mesh, 0.06 % at 0.15 mm, on four arrangements. On the Altium Sandbox: series vias 1.0000 A of 1 A; a ring of six, an unequal pair and a ladder of eight within 0.10 % | Not yet | FEMM: nine vias in a plane, each within 0.06 %; the four spokes of a thermal relief within 0.67 %. One via in 3D (FEMM, and a solver written for the study, which agree within 0.42 %): FYPA's model within 0.9 % for half- and one-ounce copper, 2 to 7 % high on heavy copper and microvias | Not yet |
+| **Geometry** | - | - | Altium's own Gerbers for the Sandbox, Top and Bottom: 0.0031 % of area, worst edge 1.8 µm | - |
+| **Other features** | Regulators, series parts, diodes, remote sense, What-If, worst case and sensitivity: circuit identities to one part per million. Electrothermal rise +0.43 % | - | Worst case against solving every corner outright: 0.00 % | Not yet |
+| **AC (plane pair)** | Resonances 0.17 %; transfer impedance 3.5 % across 1 MHz to 2 GHz; spreading inductance 2.3 % | Not yet | Not yet | Not yet |
+
+## What accuracy to expect at the default mesh
+
+Drawn from the results below. The errors are those of the solver on a
+correctly drawn board; what a manufactured board adds is in
+[What accuracy to expect on a real board](#what-accuracy-to-expect-on-a-real-board).
+
+| Result | Default mesh | Finer mesh |
 |---|---|---|
-| DC: straight traces | `R = Rs · L / W` | 0.05 % |
-| DC: bends, planes, vias | Conformal map, method of images, log spreading | 0.9 % at the default mesh |
-| AC: plane-pair resonances | Rectangular cavity modes | 0.17 % (first six modes) |
-| AC: transfer impedance | Cavity double sum | 3.5 % across 1 MHz to 2 GHz |
-| AC: plane spreading inductance | Cavity double sum, two via-sized ports | 2.3 % at every accuracy setting |
-| Bench: DC drop, 4-wire | Measurement | Not yet measured |
-| Bench: impedance, 2-port VNA | Measurement | Not yet measured |
+| Voltage drop along traces, pours and planes | within 0.5 % (worst -0.49 %) | within 0.3 % at 0.15 mm |
+| Voltage between two pads less than two elements apart | about -2.3 % | -0.24 % at 0.15 mm |
+| Voltage across a narrow feature inside wider copper (a 5:1 neck-down, a thermal relief) | 1.3 to 1.4 % low | 0.1 to 0.7 % low at 0.15 mm |
+| Voltage across a hatched pour (0.2 mm tracks) | 1.1 % low | 1.3 % low at 0.15 mm, 0.9 % low at 0.04 mm. The worst is a manual 0.1 mm mesh, 2.8 % low (see [Known limits](#known-limits)) |
+| Current density in a trace or far from any feature (per triangle) | within 2 % (worst -1.85 %) | within 1 % at 0.075 mm (worst +0.27 %) |
+| Current density within a few elements of a small pad, hole or corner | within 6 % (worst -5.08 %) | within 3 % at 0.075 mm (worst -2.27 %) |
+| Current density on the heatmap (vertex average) | arc inner edge -0.48 %, peak beside a hole -1.15 % | -0.37 % and -0.04 % at 0.075 mm |
+| Current density at a sharp inside corner | no true value to reach: -20 % at 0.4 mm from the corner of a 4 mm trace | -2.27 % at 0.4 mm on a 0.075 mm mesh |
+| The report's peak current density (the mean over the hottest 0.05 mm² of a layer's copper) | 4.2 % under the true peak beside a 2 mm hole, 18 % beside a 0.5 mm hole. At a bend's inside corner, where the mesh is coarser than the area, 18 % under the mean it settles at | 2.8 % under the true peak beside the 2 mm hole at 0.075 mm; within 0.1 % of the mean it settles at, at the corner |
+| Current through a cut line (Current Cut) | exact | exact |
+| Current in each via | within 0.08 % | within 0.06 % at 0.15 mm |
+| Current in each spoke of a thermal relief | within 0.7 % | within 0.3 % at 0.15 mm |
 
-## DC against closed forms
+How a finer mesh changes it: current density is first order in the element
+size, so halving the mesh roughly halves its error (this is tested).
+Voltage converges faster. **Accurate** quality (0.3 mm) is the setting to
+re-check a critical value with. One caution: a pad's outline is placed
+every 0.1 mm whatever the mesh size, so going below 0.1 mm does not make a
+pad's edge more accurate (see [Known limits](#known-limits)).
 
-All cases use 1 oz copper (35 µm, 5.95 × 10⁷ S/m, `Rs` = 0.480 mΩ per
-square) and FYPA's default mesh unless a mesh size is given.
+## Voltage drop against closed forms
+
+All code-built cases use 1 oz copper (35 µm, 5.95 × 10⁷ S/m, `Rs` = 0.480
+mΩ per square) and the default mesh unless a mesh size is given.
 
 ### Traces
 
@@ -48,11 +122,18 @@ square) and FYPA's default mesh unless a mesh size is given.
 | Straight trace, 5 mm x 18 mm | 1.7289 mΩ | 1.7287 mΩ | +0.01 % |
 | Right-angle bend, 1 mm trace, default mesh | 11.3003 mΩ | 11.3127 mΩ | -0.11 % |
 | Right-angle bend, 1 mm trace, 0.1 mm mesh | 11.3124 mΩ | 11.3127 mΩ | -0.00 % |
+| Arc trace, 4 to 6 mm radius, default mesh | 2.2126 mΩ | 2.2141 mΩ | -0.07 % |
+| Arc trace, 4 to 6 mm radius, 0.075 mm mesh | 2.2239 mΩ | 2.2240 mΩ | -0.00 % |
+| 30° wedge (a straight taper), default mesh | 1.0247 mΩ | 1.0254 mΩ | -0.07 % |
+| 30° wedge (a straight taper), 0.075 mm mesh | 1.0092 mΩ | 1.0091 mΩ | +0.01 % |
 
 A straight trace is `Rs · L / W`. A right-angle bend adds 0.5587 squares
-(the conformal-map value for a corner). The inside corner is a field
-singularity, so it is the first thing a mesh gets wrong: about 0.03 squares
-low per bend at the default mesh, converging as the mesh is refined.
+(the conformal-map value for a corner, `1 - 2 ln 2 / π`). The inside corner
+is a field singularity, so it is the first thing a mesh gets wrong: about
+0.03 squares low per bend at the default mesh, converging as the mesh is
+refined. An arc is `R = Rs θ / ln(ro/ri)`, a wedge `R = (Rs/θ) ln(r2/r1)`.
+(The arc and wedge references move slightly with the mesh because the
+contacts are sampled at mesh points.)
 
 ### Planes and vias
 
@@ -60,14 +141,20 @@ low per bend at the default mesh, converging as the mesh is refined.
 |---|---|---|---|
 | Two round pads on a 50 mm disc plane, default mesh | 0.6102 mΩ | 0.6132 mΩ | -0.49 % |
 | Two round pads on a 50 mm disc plane, 0.2 mm mesh | 0.6123 mΩ | 0.6132 mΩ | -0.14 % |
-| Current spreading from a 0.3 mm via into a plane | 0.3134 mΩ | 0.3162 mΩ | -0.91 % |
-| Layer change through a row of 5 vias (1 oz to 2 oz) | 2.2552 mΩ | 2.2598 mΩ | -0.20 % |
+| Current spreading from a 0.3 mm via into a plane | 0.3160 mΩ | 0.3162 mΩ | -0.06 % |
+| Layer change through a row of 5 vias (1 oz to 2 oz) | 2.2552 mΩ | 2.2550 mΩ | +0.01 % |
 
 - **Two pads on a disc:** method of images for an insulated circular edge,
-  `R = (Rs/π) · ln((2D/a) · (R0² + D²) / (R0² − D²))`.
+  `R = (Rs/π) · ln((2D/a) · (R0² + D²) / (R0² - D²))`.
 - **Via spreading:** `R = Rs/(2π) · ln(R_out / r_drill)`.
-- **Via row:** the two strips, the barrels in parallel, and the constriction
-  into a periodic row of holes, `(Rs_top + Rs_bot) · ln(p / 2πr) / (2πN)`.
+- **Via row:** the two strips, the barrels in parallel, and the holes,
+  `(Rs_top + Rs_bot) · (c - δ/4) / N`. For holes of radius `r` at pitch `p`,
+  `c = ln(p / 2πr) / 2π` is the constriction of current converging on a
+  hole and `δ = 2π (r/p)²` is the length each hole's equipotential patch
+  takes off the strip (both to leading order; the test carries the next
+  terms). Until 19 Dec 2026 this reference kept only the logarithm, and
+  FYPA appeared to read 0.20 % low; the independent re-derivation below
+  found the missing term.
 
 The vias are built through the same code path a real design uses (drill
 circle, plating by via type, hop length between layer centres). The barrel
@@ -79,33 +166,860 @@ formula itself is in [via_resistance_model.md](via_resistance_model.md).
 project carrying rectangular pours fed with 1 A, so the drop in millivolts
 is the resistance in milliohms. This runs the whole pipeline: Altium import,
 geometry, mesh, solve. `Rs` here is the board's own top-layer value from its
-stackup, 0.4726 mΩ per square.
+stackup (35.56 µm), 0.4726 mΩ per square. Each pour is fed and loaded
+through a 0.5 mm round pad centred on its end edge.
 
 | Case | FYPA | `Rs · L / W` | Difference |
 |---|---|---|---|
-| `P1V_1W100L` (1 mm x 100 mm) | 47.1190 mV | 47.2630 mV | -0.30 % |
-| `P1V_1W50L` (1 mm x 50 mm) | 23.4874 mV | 23.6315 mV | -0.61 % |
-| `P1V_1W10L` (1 mm x 10 mm) | 4.5823 mV | 4.7263 mV | -3.05 % |
-| `P1V_10W100L` (10 mm x 100 mm) | 5.2730 mV | 4.7263 mV | +11.57 % |
+| `P1V_1W100L` (1 mm x 100 mm) | 47.1183 mV | 47.2630 mV | -0.31 % |
+| `P1V_1W50L` (1 mm x 50 mm) | 23.4868 mV | 23.6315 mV | -0.61 % |
+| `P1V_1W10L` (1 mm x 10 mm) | 4.5825 mV | 4.7263 mV | -3.04 % |
+| `P1V_10W100L` (10 mm x 100 mm) | 5.2729 mV | 4.7263 mV | +11.57 % |
 
 These differences are not solver error. `Rs · L / W` assumes current
 crosses the full width everywhere, which is untrue at the pads:
 
-- On the narrow pours each pad is an equipotential patch that shorts out its
-  own length, so the reading is low by a fixed 0.144 mV, which matters most
-  on the shortest pour.
-- On the 10 mm pour the current has to spread out from a 1 mm pad and
+- On the narrow pours each pad is an equipotential patch that shorts out
+  part of the length, so the reading is low by a fixed amount (about
+  0.145 mV), which matters most on the shortest pour.
+- On the 10 mm pour the current has to spread out from a small pad and
   converge again. That constriction resistance is real copper physics, and
   it is the reason to use a field solver instead of counting squares.
 
-Subtracting two pours of the same width cancels the end effects and leaves
-only the extra copper, which FYPA gets right to the last digit shown:
+Both effects have a closed form. A round pad of radius `a` centred on the
+end edge of a strip of width `W` adds `(1/π) ln(W / 2πa)` squares at each
+end (by reflection in the end edge, the field of a source in an infinite
+strip; exact as `a/W` goes to zero). That is +0.589 squares per end on the
+10 mm pour and -0.144 on the 1 mm pours. With it:
+
+| Case | FYPA | `Rs (L/W + 2 · (1/π) ln(W/2πa))` | Difference |
+|---|---|---|---|
+| `P1V_1W100L` | 47.1183 mV | 47.1271 mV | -0.02 % |
+| `P1V_1W50L` | 23.4868 mV | 23.4956 mV | -0.04 % |
+| `P1V_1W10L` | 4.5825 mV | 4.5904 mV | -0.17 % |
+| `P1V_10W100L` | 5.2729 mV | 5.2832 mV | -0.19 % |
+
+(The small residual on the 1 mm pours is about the same on each, 0.008 to
+0.009 mV: the
+pad's diameter is half the pour's width, where the formula's neglected
+terms start to show.) Subtracting two pours of the same width cancels the
+end effects altogether and leaves only the extra copper:
 
 | Case | FYPA | Closed form | Error |
 |---|---|---|---|
-| `P1V_1W100L` minus `P1V_1W50L` (50 squares) | 23.6315 mV | 23.6315 mV | 0.00 % |
-| `P1V_1W50L` minus `P1V_1W10L` (40 squares) | 18.9052 mV | 18.9052 mV | 0.00 % |
-| `P1V_1W100L` minus `P1V_1W10L` (90 squares) | 42.5367 mV | 42.5367 mV | 0.00 % |
+| `P1V_1W100L` minus `P1V_1W50L` (50 squares) | 23.6315 mV | 23.6315 mV | +0.00 % |
+| `P1V_1W50L` minus `P1V_1W10L` (40 squares) | 18.9043 mV | 18.9052 mV | -0.00 % |
+| `P1V_1W100L` minus `P1V_1W10L` (90 squares) | 42.5358 mV | 42.5367 mV | -0.00 % |
+
+Four more structures are drawn on the board in the area marked VALIDATION.
+Each has a rectangular pad as wide as its copper at each end and is solved
+on its own with an ideal return, so the report's drop is the structure's
+alone and needs no correction for a small pad.
+
+| Structure | Reference | FYPA | Difference |
+|---|---|---|---|
+| `P1V_HATCH`: hatched pour, 0.2 mm tracks on a 0.6 mm pitch | FEMM, 2.1825 mV | 2.1552 mV | -1.25 % |
+| `P1V_NECK`: 10 mm strip necked down to 2 mm | FEMM, 2.4506 mV | 2.4210 mV | -1.21 % |
+| `P1V_VDP`: van der Pauw square, voltage between the far corners | `Rs ln 2 / π` = 0.10428 mV | 0.10416 mV | -0.11 % |
+| `P1V_HOLE`: 2 mm hole in a 20 mm pour, drop from end to end | by hand, 1.3781 mV | 1.3797 mV | +0.12 % |
+| Same, current density 1.2 mm from the hole's edge | `(1 + a²/y²) J0` = 1.708 A/mm² | 1.711 A/mm² | +0.1 % |
+| Same, 0.06 mm from the hole's edge (one triangle) | 2.687 A/mm² | 2.557 A/mm² | -4.8 % |
+
+Three via structures sit in a second VALIDATION area, a 30 mm strip along
+the board's top edge (the board grew from 240 x 130 mm to 240 x 160 mm to
+take them). Each runs from a source pad on Top to a sink pad on Bottom (a
+part placed on the bottom side) and repeats a case of the [Via
+current](#via-current) section on the Altium board. The currents are read
+through the Vias table's own code
+([test_validation_sandbox_vias.py](../tests/test_validation_sandbox_vias.py));
+the pass mark is 0.5 % of the via's current, or 2 mA for a via under 2 %
+of the rail.
+
+| Structure | Reference | FYPA, default mesh | Difference |
+|---|---|---|---|
+| `P1V_VIA_RING`: six 0.3 mm vias on a ring, fed and collected at the centre | 1/6 A each, by symmetry | 0.16659 to 0.16675 A | -0.04 % to +0.05 % |
+| `P1V_VIA_PAIR`: 0.2 mm via in parallel with a 0.5 mm via, fed and collected by a ring pad at the rim | disc Green's function, 0.35517 A | 0.35483 A | -0.10 % |
+| Same, the 0.5 mm via | 0.64483 A | 0.64517 A | +0.05 % |
+| `P1V_VIA_LADDER`: eight 0.3 mm vias joining two overlapping 1 mm strips, end vias | resistor network, 0.42303 A | 0.42300 A | -0.01 % |
+| Same, second and seventh vias | 0.06513 A | 0.06515 A | +0.04 % |
+| Same, third and sixth vias | 0.01006 A | 0.01006 A | +0.01 % |
+| Same, middle two vias | 1.781 mA | 1.782 mA | +0.7 µA |
+
+In each structure the via currents sum to the 1 A load to 1e-8 A. The
+references share no code with FYPA, but two of their inputs are FYPA's own
+model: each via's barrel resistance (the hop resistance the solve used,
+from its plating and the stackup; 0.44 mΩ for a 0.3 mm via on this thin
+board) and each layer's sheet resistance (FYPA's conductivity over the
+stackup's copper thickness). The ring needs neither. On this 0.6 mm board
+the barrels are small beside the spreading into each hole, so the pair
+divides 0.355 / 0.645 A where the barrels alone would give 0.27 / 0.73 A.
+The pair's ring pads are Altium custom pads, a region with a round hole.
+
+The seven structures were written into the Altium files by
+[tools/sandbox_validation_structures.py](../tools/sandbox_validation_structures.py),
+which also grows the board; run on the design as committed before them, it
+gives the same files byte for byte. The hatch is in the form Altium stores
+one (a polygon and its tracks). None has been opened or re-poured in
+Altium. The existing copper is untouched: the internal planes keep out of
+the new strip (a split line on each plane along the old edge, and each
+plane's saved split plane covers the old area only), the Bottom pour keeps
+its outline, and every one of the 50 pieces of copper the board had before
+meshed identically after, with no voltage moving by more than 2e-12 V.
+
+The other structures on the board, with a hand calculation for each that
+has one, are in the [Sandbox README](../ExampleDesigns/Sandbox/README.md).
+
+## Voltage on shapes with published answers
+
+The references here are from the literature, not derived for FYPA:
+
+- **Polygonal resistors.** L. N. Trefethen, "Analysis and design of
+  polygonal resistors by conformal mapping", ZAMP 35 (1984) 692-704, gives
+  resistances in squares stated as accurate to 12 places, and the slit that
+  trims a square to exactly 2 squares.
+- **van der Pauw's theorem.** L. J. van der Pauw, Philips Research Reports
+  13 (1958) 1-9: for a sheet of any shape without holes and four small
+  contacts on its edge, `exp(-π R_AB,CD / Rs) + exp(-π R_BC,DA / Rs) = 1`.
+- **Two pads on a rectangular plane.** The Green's function of an insulated
+  rectangle as a cosine series (the DC limit of the cavity sum used for AC,
+  written again independently).
+- **Two round pads close together.** Exact in bipolar coordinates,
+  `R = (Rs/π) acosh(d / 2a)`. The same pair was measured by I. Novak,
+  "Measuring milliohms and picohenrys in power distribution networks",
+  DesignCon 2000: half-ounce plane, 15 mil via radius, centres 70 mil apart,
+  0.52 mΩ. Novak's reading was taken with a network analyser at low
+  frequency, not 4-wire DC, and the plane's extent is not given, so the
+  measured row has a 5 % mark.
+- **The Motz problem.** The standard test of a Laplace solver at a
+  singular point: a 2 x 1 rectangle with one end at 500, half of one long
+  edge at 0 and the rest insulated (the same field as a pad covering half of
+  a pour's edge). The reference is the series near the singular point with
+  the first five coefficients of Table 1 in arXiv:1006.3630.
+
+| Case | Default mesh | Reference | Error | 0.15 mm mesh | Reference | Error | Pass mark (default / fine) |
+|---|---|---|---|---|---|---|---|
+| L shape (Trefethen) | 4.5442 squares | 4.5587 squares | -0.32% | 4.5616 squares | 4.5587 squares | +0.06% | 1.0% / 1.0% |
+| Regular pentagon (Trefethen) | 1.1202 squares | 1.1158 squares | +0.40% | 1.1187 squares | 1.1158 squares | +0.26% | 1.0% / 1.0% |
+| Square trimmed by a slit to 2 squares (Trefethen) | 1.9987 squares | 2.0000 squares | -0.07% | 2.0017 squares | 2.0000 squares | +0.08% | 1.0% / 1.0% |
+| van der Pauw: square, contacts at the corners | 0.1059 mΩ | 0.1059 mΩ | +0.00% | 0.1060 mΩ | 0.1059 mΩ | +0.00% | 1.0% / 1.0% |
+| van der Pauw: irregular ten-sided shape, sheet resistance returned by the theorem | 0.4802 mΩ/sq | 0.4802 mΩ/sq | -0.00% | 0.4802 mΩ/sq | 0.4802 mΩ/sq | +0.00% | 1.0% / 1.0% |
+| Two 1 mm pads on a 50 mm x 30 mm plane | 0.7834 mΩ | 0.7862 mΩ | -0.36% | 0.7859 mΩ | 0.7862 mΩ | -0.05% | 1.0% / 1.0% |
+| Two 30 mil pads 70 mil apart, half-ounce plane | 0.5113 mΩ | 0.5234 mΩ | -2.30% | 0.5221 mΩ | 0.5234 mΩ | -0.24% | 3.0% / 1.0% |
+| The same pair against Novak's measurement | 0.5113 mΩ | 0.5200 mΩ | -1.67% | 0.5221 mΩ | 0.5200 mΩ | +0.41% | 5.0% / 5.0% |
+| Motz: potential 0.05 from the singular point at 0° | 88.4311 | 92.1298 | -4.01% | 90.3431 | 92.1298 | -1.94% | 5.0% / 3.0% |
+| Motz: potential 0.1 from the singular point at 60° | 111.8758 | 113.9939 | -1.86% | 109.8087 | 110.6084 | -0.72% | 5.0% / 3.0% |
+| Motz: potential 0.2 from the singular point at 90° | 124.6840 | 126.1871 | -1.19% | 120.5869 | 120.7798 | -0.16% | 2.0% / 1.0% |
+| Motz: potential 0.25 from the singular point at 135° | 66.8045 | 67.4001 | -0.88% | 68.6869 | 68.3876 | +0.44% | 2.0% / 1.0% |
+
+Two pads 1 mm apart are the weakest voltage result at the default mesh:
+the gap between them is less than two elements. A point's reference moves
+with the mesh where the figure is read at the nearest mesh point (the Motz
+rows).
+
+## Current density
+
+FYPA's current density is compared with closed forms on seven shapes.
+Every value is read the way the program reads it: the per-triangle value
+(what the design report's peak is taken from) at the triangle's centroid,
+and the heatmap's own value (each vertex the average of the triangles round
+it) at the vertex. The references:
+
+- **Straight trace:** `J = I / (W t)`. 1 A in 1 mm of 35 µm copper is
+  28.57 A/mm².
+- **Arc trace:** `J(r) = I / (t r ln(ro/ri))`, highest at the inner edge
+  (1.5 times the outer edge for a 4 to 6 mm arc).
+- **Spreading from a round pad into a disc, and a wedge:** radial flow,
+  `J(r) = I / (2π r t)` and `J(r) = I / (θ r t)`.
+- **Round hole in a wide pour:** potential flow past a cylinder,
+  `J = J0 (1 + a²/y²)` across the flow, twice the undisturbed `J0` beside
+  the hole, with the pour's edges as image holes (peak 2.017 x `J0` for a
+  2 mm hole in a 20 mm pour).
+- **Two layers in parallel:** 1 oz and 2 oz carry the same A/mm² and divide
+  the current 1 : 2.
+- **Right-angle bend:** the Schwarz-Christoffel map of a bend in a strip of
+  uniform width, which gives `J` along the diagonal from the inside corner
+  in closed form. `J` rises as `r^(-1/3)` towards the corner.
+- **The report's peak** (the mean over the hottest 0.05 mm² of copper, see
+  [Peak current density](#peak-current-density)) is compared with the true
+  peak beside the hole, and with the same mean taken over the exact field
+  of the hole and of the bend. These two means were worked out with the
+  measure and have not been through the second derivation below; the
+  bend's agrees with its own closed form near the corner (1.2 times the
+  density 0.146 mm from it) to 0.01 %.
+
+The hole, bend diagonal, ladder (below) and unequal-via references were
+derived for this work; the derivations are in the docstrings of
+[fypa/validation](../fypa/validation). They were then derived again from
+the problem statements alone, by a second reviewer who was not shown the
+first derivations or FYPA's results, and checked by that reviewer against
+separate numerical solves (multipole collocation, particular solutions,
+finite differences). The two sets agree:
+
+| Reference | This work | Independent |
+|---|---|---|
+| Round hole, `J/J0` at the hole's edge | 2.016627 | 2.016668 |
+| Round hole, `J/J0` 1.1, 1.5 and 3 radii out | 1.841643, 1.456516, 1.120707 | 1.841671, 1.456524, 1.120708 |
+| Bend, `J/J0` at 0.1, 0.25, 0.5 and 1 widths along the diagonal | 1.585016, 1.105478, 0.761425, 0.326055 | 1.585016, 1.105478, 0.761425, 0.326055 |
+| Bend, corner worth | 0.5587 squares | 0.558729 squares |
+| Ladder, vias 1 to 4 | 0.359670, 0.101153, 0.028981, 0.010197 A | 0.359669, 0.101153, 0.028981, 0.010197 A |
+| Unequal vias, 0.2 mm and 0.5 mm | 0.317165, 0.682835 A | 0.317179, 0.682821 A |
+| Two pads on a rectangle | 0.786234 mΩ | 0.786194 mΩ |
+| Two pads close together | 0.523389 mΩ | 0.523389 mΩ |
+| L shape | 4.55872841596 squares (Trefethen) | 4.558728 squares |
+| Motz, potential at the four points and the first coefficient | series with the published coefficients | same values; first coefficient 401.162454 |
+
+The second derivation changed three references by under 0.1 % each (a
+hole's own term in the unequal-via case, the next term of the
+constriction in the ladder, and the effect of a pad's size on the
+rectangle), and found that the via-row reference already on this page
+left out the strip-shortening term (see
+[Planes and vias](#planes-and-vias)).
+
+| Case | Default mesh | Reference | Error | 0.075 mm mesh | Reference | Error | Pass mark (default / fine) |
+|---|---|---|---|---|---|---|---|
+| Straight 1 mm trace, worst triangle | 28.5872 A/mm² | 28.5714 A/mm² | +0.06% | 28.5823 A/mm² | 28.5714 A/mm² | +0.04% | 2.0% / 1.0% |
+| Straight 1 mm trace, current through a cut | 1.0000 A | 1.0000 A | -0.00% | 1.0000 A | 1.0000 A | -0.00% | 0.1% / 0.1% |
+| Arc trace 4 to 6 mm radius, RMS error over the trace | 1.3090 % | 0.0000 % | +1.309 % | 0.2775 % | 0.0000 % | +0.278 % | 2 % / 0.5 % |
+| Arc trace, near the inner edge | 16.9066 A/mm² | 17.1423 A/mm² | -1.38% | 17.0165 A/mm² | 17.0240 A/mm² | -0.04% | 2.0% / 1.0% |
+| Arc trace, mid-width | 13.8121 A/mm² | 14.0726 A/mm² | -1.85% | 14.1502 A/mm² | 14.1227 A/mm² | +0.19% | 2.0% / 1.0% |
+| Arc trace, near the outer edge | 12.0886 A/mm² | 11.9507 A/mm² | +1.15% | 12.1121 A/mm² | 12.0797 A/mm² | +0.27% | 2.0% / 1.0% |
+| Arc trace, heatmap value on the inner edge | 17.5327 A/mm² | 17.6165 A/mm² | -0.48% | 17.5516 A/mm² | 17.6165 A/mm² | -0.37% | 2.0% / 1.0% |
+| Spreading from a 1 mm pad into a 20 mm disc, RMS error | 2.6224 % | 0.0000 % | +2.622 % | 0.3312 % | 0.0000 % | +0.331 % | 3 % / 0.5 % |
+| Spreading, 1 mm from the centre | 4.6815 A/mm² | 4.9319 A/mm² | -5.08% | 4.6329 A/mm² | 4.6038 A/mm² | +0.63% | 6.0% / 3.0% |
+| Spreading, 3 mm from the centre | 1.4822 A/mm² | 1.5378 A/mm² | -3.61% | 1.5129 A/mm² | 1.5222 A/mm² | -0.61% | 6.0% / 3.0% |
+| Spreading, 6 mm from the centre | 0.7430 A/mm² | 0.7594 A/mm² | -2.16% | 0.7558 A/mm² | 0.7549 A/mm² | +0.11% | 6.0% / 3.0% |
+| 30° wedge, 1 mm widening to 6 mm, RMS error | 1.6122 % | 0.0000 % | +1.612 % | 0.2148 % | 0.0000 % | +0.215 % | 2 % / 0.5 % |
+| Round 2 mm hole in a 20 mm pour, beside the hole, 0.1 radius out | 2.6080 A/mm² | 2.6589 A/mm² | -1.91% | 2.6610 A/mm² | 2.6287 A/mm² | +1.23% | 6.0% / 3.0% |
+| Round 2 mm hole in a 20 mm pour, beside the hole, half a radius out | 1.9278 A/mm² | 1.9898 A/mm² | -3.12% | 2.0803 A/mm² | 2.0971 A/mm² | -0.80% | 6.0% / 3.0% |
+| Round 2 mm hole in a 20 mm pour, beside the hole, one diameter out | 1.5797 A/mm² | 1.5876 A/mm² | -0.50% | 1.6008 A/mm² | 1.6016 A/mm² | -0.05% | 2.0% / 1.0% |
+| Round hole, in front of the hole (0.3 radius out) over the undisturbed density | 0.2882 x | 0.3244 x | -0.036 x | 0.4180 x | 0.4030 x | +0.015 x | 0.06 x / 0.03 x |
+| Round hole, peak on the heatmap over the undisturbed density | 1.9934 x | 2.0166 x | -1.15% | 2.0159 x | 2.0166 x | -0.04% | 2.0% / 1.0% |
+| Round hole, highest triangle over the undisturbed density | 2.0041 x | 2.0166 x | -0.62% | 2.0316 x | 2.0166 x | +0.74% | 6.0% / 3.0% |
+| Round hole, the report's peak (mean over the hottest 0.05 mm²) over the undisturbed density | 1.9329 x | 2.0166 x | -4.15% | 1.9596 x | 2.0166 x | -2.83% | 5.0% / 5.0% |
+| Round hole, the report's peak against the same mean of the exact field | 1.9329 x | 1.9521 x | -0.98% | 1.9596 x | 1.9521 x | +0.39% | 2.0% / 1.0% |
+| Two layers in parallel, 1 oz layer | 4.7619 A/mm² | 4.7619 A/mm² | +0.00% | 4.7619 A/mm² | 4.7619 A/mm² | +0.00% | 2.0% / 1.0% |
+| Two layers in parallel, 2 oz layer | 4.7619 A/mm² | 4.7619 A/mm² | -0.00% | 4.7619 A/mm² | 4.7619 A/mm² | -0.00% | 2.0% / 1.0% |
+| Two layers in parallel, current in the 1 oz layer | 0.3333 A | 0.3333 A | +0.00% | 0.3333 A | 0.3333 A | +0.00% | 0.1% / 0.1% |
+| Two layers in parallel, current in the 2 oz layer | 0.6667 A | 0.6667 A | -0.00% | 0.6667 A | 0.6667 A | -0.00% | 0.1% / 0.1% |
+| Right-angle bend in a 4 mm trace, 0.4 mm from the inside corner | 9.9167 A/mm² | 12.3829 A/mm² | -19.92% | 10.9325 A/mm² | 11.1868 A/mm² | -2.27% | none / 3.0% |
+| Right-angle bend in a 4 mm trace, 1 mm from the inside corner | 7.1781 A/mm² | 7.9295 A/mm² | -9.48% | 7.7529 A/mm² | 7.8335 A/mm² | -1.03% | none / 3.0% |
+| Right-angle bend in a 4 mm trace, 2 mm from the inside corner | 5.9950 A/mm² | 5.7245 A/mm² | +4.72% | 5.3656 A/mm² | 5.3990 A/mm² | -0.62% | 6.0% / 3.0% |
+| Right-angle bend in a 4 mm trace, 4 mm from the inside corner | 2.2245 A/mm² | 2.1622 A/mm² | +2.88% | 2.3020 A/mm² | 2.3269 A/mm² | -1.07% | 6.0% / 3.0% |
+| Right-angle bend, exponent of the rise towards the inside corner | - | - | - | -0.3429 | -0.3333 | -0.010 | - / 0.03 |
+| Right-angle bend, the report's peak (mean over the hottest 0.05 mm²) over the undisturbed density | 2.2305 x | 2.7207 x | -18.02% | 2.7228 x | 2.7207 x | +0.07% | none / 3.0% |
+
+What this shows:
+
+- **It is first order.** One triangle carries one value, so the error
+  halves when the element size halves. At the default mesh the
+  per-triangle value is within 2 % in traces and far from features, and
+  within 6 % within a few elements of a small pad, a hole or a corner; at
+  0.075 mm, 1 % and 3 %.
+- **The heatmap is better than a single triangle**, because each vertex
+  averages the triangles round it: -0.48 % on the arc's inner edge, and the
+  heatmap's peak beside the hole is 1.993 x at the default mesh and
+  2.016 x at 0.075 mm against 2.017 x.
+- **Current through a cut is exact** at any mesh: the Current Cut tool uses
+  the solve's own edge conductances.
+- **The two-layer case is exact**, so a mixed-weight stackup reads in true
+  A/mm² of each layer's own cross-section.
+- **The report's peak reads a finite peak within 5 % at both meshes**:
+  1.93 x and 1.96 x beside the hole against 2.02 x. What is left is the
+  area it averages over, not the mesh: against the same mean of the exact
+  field it is within 1 %. At the bend's inside corner, where there is no
+  finite peak, it reads the same mean of the exact field to 0.07 % at
+  0.075 mm.
+
+### Peak current density
+
+Three different numbers are easily confused:
+
+1. **The heatmap** (Current Density mode, hover with the probe) shows each
+   vertex's value, the average of the triangles round it.
+2. **The highest triangle** is one element's value. It is what the
+   per-triangle figures above are.
+3. **The report's peak** (design report, per layer and per rail, and the
+   `--j-limit` rule) is the **mean over the hottest 0.05 mm² of a layer's
+   copper**: the rail's hottest triangles on that layer, wherever they are,
+   until their areas add up to 0.05 mm². It is not the highest triangle.
+   0.05 mm² is about the area of a 0.25 mm drilled hole, or a patch 0.22 mm
+   square. The report marks the peak at the hottest triangle in that area.
+
+**Why a mean over an area.** The figure must not change because triangles
+were added somewhere else, and it must stay finite at a sharp corner, where
+the true density does not. A mean over a fixed area of copper does both: it
+stops changing once the triangles at the hot spot are smaller than the
+area. The report used to take the 99.9th percentile of a layer's triangles
+by count, which did neither well: a hot spot that is a small part of a
+large pour fell below the percentile, and further below as the mesh was
+refined. `tools/peak_measure.py` prints the comparison the measure was
+chosen on:
+
+| Measure | 2 mm hole (true 2.017 x), default mesh | 0.075 mm | Bend's inside corner, 0.15 mm | 0.075 mm | 0.0375 mm | Sandbox, largest move of a rail when every element is halved |
+|---|---|---|---|---|---|---|
+| Highest triangle | 2.004 x | 2.032 x | 3.623 x | 4.594 x | 5.618 x | +23.4 % |
+| 99.9th percentile of the triangles by count (the report before) | 1.963 x | 1.469 x | 1.873 x | 1.867 x | 1.904 x | -32.2 % |
+| Density exceeded over the hottest 0.1 % of the area | 1.461 x | 1.450 x | 1.911 x | 1.902 x | 1.900 x | +11.3 % |
+| Density exceeded over the hottest 0.05 mm² | 1.878 x | 1.911 x | 2.221 x | 2.296 x | 2.260 x | +4.2 % |
+| Mean over the hottest (5 copper thicknesses)² | 1.957 x | 1.985 x | 2.974 x | 2.958 x | 2.956 x | +6.9 % |
+| Mean over the hottest 0.02 mm² | 1.973 x | 2.003 x | 3.258 x | 3.189 x | 3.175 x | +8.5 % |
+| **Mean over the hottest 0.05 mm² (the report's peak)** | 1.933 x | 1.960 x | 2.693 x | 2.723 x | 2.722 x | +4.1 % |
+| Mean over the hottest 0.1 mm² | 1.892 x | 1.922 x | 2.428 x | 2.426 x | 2.426 x | +1.9 % |
+
+- **A finite peak is read within 5 %.** Beside the 2 mm hole the report
+  reads 1.93 x at the default mesh and 1.96 x at 0.075 mm against the true
+  2.017 x (-4.2 % and -2.8 %). The mean of the exact field over the same
+  area is 1.952 x, so the reading is low by design, 3.2 %, and the mesh
+  adds under 1 % either way. The old percentile read 1.96 x and 1.47 x.
+- **It settles at a sharp inside corner.** At the inside corner of a bend,
+  and at the corner of a rectangular pad, the true current density is
+  infinite: it rises as the inverse cube root of the distance `r` to the
+  corner (FYPA reproduces the exponent, -0.343 against -1/3), so the
+  highest triangle grows with every refinement, without limit. The mean of
+  `r^(-1/3)` over an area is finite: 1.2 times the density at
+  `r0 = sqrt(4 A / 3π)` from the corner, 0.146 mm for 0.05 mm². For the
+  bend in a 4 mm trace that is 2.721 times the undisturbed density, and
+  FYPA reads 2.693 x, 2.723 x and 2.722 x at 0.15, 0.075 and 0.0375 mm.
+  Real copper has a small radius at a corner, so treat this figure as a
+  measure of the crowding there, a number that can be compared between
+  designs and meshes, not as the density at a point.
+- **It is settled by the mesh on the Sandbox** to between -0.7 % and
+  +4.1 % per rail when every element is halved, where the old percentile
+  moved by -32 % to +7 % (see [Mesh sensitivity](#mesh-sensitivity)).
+
+**The area is a choice, and it costs something at each end.** A smaller
+area follows a small hot spot more closely but needs a finer mesh to
+settle; a larger one the reverse (the 0.02 and 0.1 mm² rows above). An
+area tied to the copper thickness would be four times smaller on half-ounce
+copper and four times larger on two-ounce, while the mesh and the size of a
+hole or via do not change with the copper weight, so a fixed area was used.
+What follows from 0.05 mm²:
+
+- **A hot spot smaller than the area reads lower than its highest point.**
+  Beside a 0.5 mm hole the report reads 1.64 x against a true 2.00 x
+  (18 % low; the mean of the exact field over the area is 1.68 x). On the
+  Sandbox's `P1V_VIA`, 1 A entering a 0.2 mm via from a 1 mm strip, the
+  highest triangle is 68.1 A/mm² and the report's peak 50.9 A/mm²: the
+  mean takes in copper up to 0.08 mm, two copper thicknesses, from the
+  via's wall. A via's own limit is its current, which the report checks
+  separately.
+- **Where the copper at the peak is meshed coarser than the area, the
+  figure is one triangle's value and reads low.** At the bend's corner the
+  default mesh has one 0.1 mm² triangle: 2.23 x against 2.72 x, 18 % low.
+  It rises to the figure above as the mesh is refined, and no further. The
+  report does not flag this.
+  The same holds, less strongly, wherever the mesh at the peak is only a
+  few triangles to the area. The Sandbox's four 1 mm test traces peak on
+  the edge of a 0.5 mm round pad, where the current crowds in and the
+  default mesh has triangles about 0.14 mm across: these are the rails
+  that move by 4 % when every element is halved. At a quarter of the size
+  (`--divide 4`, 16 million triangles) the largest movement of any rail
+  from the default mesh is 6 %.
+- **Several equal hot spots share the area.** The figure is the mean over
+  the hottest copper wherever it is, so beside ten identical vias it
+  averages over a tenth of the area at each and reads closer to the
+  highest triangle than beside one (the Sandbox's GND plane, where about a
+  dozen places are equally hot: 21.8 A/mm² against a highest triangle of
+  22.6 A/mm²).
+
+A triangle too small to hold any copper worth the name (the mesher can
+leave slivers 10⁻²⁷ mm² in area, whose gradient is round-off) carries no
+weight in the mean, so it can move neither the figure nor its marker.
+
+## Via current
+
+Each via's current is compared with a reference on four arrangements built
+in code. The vias are made by the same code a real design uses (drill
+circle, plating by via type, hop length between layer centres), and each
+via's current is read as the Vias tab reads it: the voltage across the hop
+over the hop's resistance.
+
+- **Six equal vias on a ring**, fed at the centre of one layer and
+  collected at the centre of the other: one sixth each, by symmetry. One
+  via is also read a second, independent way, as the current crossing a
+  closed cut round it in the copper; the two agree to six figures.
+- **Two unequal vias in parallel** (0.2 mm and 0.5 mm drill) between two
+  discs: the current divides by each path's resistance, barrel plus the
+  spreading into its hole on both layers (the disc's Green's function). The
+  barrels alone would give 0.269 / 0.731 A, so the spreading matters, and
+  FYPA gets 0.317 / 0.683 A.
+- **A ladder of eight vias** joining two overlapping strips fed at opposite
+  ends: each rung is the barrel plus the constriction into a hole in a strip,
+  and the ladder is then solved as a resistor network that shares no code
+  with FYPA. The end vias carry 0.36 A each, the middle pair 0.010 A:
+  adding vias in the middle of a long overlap does little.
+- **One via through three layers**, 1 A in at the top, 0.4 A taken off at
+  the middle layer: the hops carry 1 A and 0.6 A (Kirchhoff's current law).
+
+| Case | Default mesh | Reference | Error | 0.15 mm mesh | Reference | Error | Pass mark (default / fine) |
+|---|---|---|---|---|---|---|---|
+| Six vias on a ring, largest | 0.1667 A | 0.1667 A | +0.02% | 0.1667 A | 0.1667 A | +0.00% | 0.5% / 0.5% |
+| Six vias on a ring, smallest | 0.1666 A | 0.1667 A | -0.02% | 0.1666 A | 0.1667 A | -0.01% | 0.5% / 0.5% |
+| Six vias on a ring, one via read from a cut round it in the copper | 0.1666 A | 0.1666 A | -0.00% | 0.1666 A | 0.1666 A | +0.00% | 0.1% / 0.1% |
+| Unequal vias in parallel, 0.2 mm via | 0.3169 A | 0.3172 A | -0.08% | 0.3170 A | 0.3172 A | -0.04% | 0.5% / 0.5% |
+| Unequal vias in parallel, 0.5 mm via | 0.6831 A | 0.6828 A | +0.04% | 0.6830 A | 0.6828 A | +0.02% | 0.5% / 0.5% |
+| Ladder of 8 vias, via 1 | 0.3597 A | 0.3597 A | +0.02% | 0.3597 A | 0.3597 A | +0.02% | 0.5% / 0.5% |
+| Ladder of 8 vias, via 2 | 0.1011 A | 0.1012 A | -0.02% | 0.1011 A | 0.1012 A | -0.03% | 0.5% / 0.5% |
+| Ladder of 8 vias, via 3 | 0.0290 A | 0.0290 A | -0.08% | 0.0290 A | 0.0290 A | -0.05% | 0.5% / 0.5% |
+| Ladder of 8 vias, via 4 | 0.0102 A | 0.0102 A | -0.000 A | 0.0102 A | 0.0102 A | -0.000 A | 0.002 A / 0.002 A |
+| Ladder of 8 vias, via 5 | 0.0102 A | 0.0102 A | -0.000 A | 0.0102 A | 0.0102 A | -0.000 A | 0.002 A / 0.002 A |
+| Ladder of 8 vias, via 6 | 0.0290 A | 0.0290 A | -0.08% | 0.0290 A | 0.0290 A | -0.06% | 0.5% / 0.5% |
+| Ladder of 8 vias, via 7 | 0.1011 A | 0.1012 A | -0.02% | 0.1011 A | 0.1012 A | -0.03% | 0.5% / 0.5% |
+| Ladder of 8 vias, via 8 | 0.3597 A | 0.3597 A | +0.02% | 0.3597 A | 0.3597 A | +0.02% | 0.5% / 0.5% |
+| Via through three layers, upper hop | 1.0000 A | 1.0000 A | +0.00% | 1.0000 A | 1.0000 A | +0.00% | 0.1% / 0.1% |
+| Via through three layers, lower hop | 0.6000 A | 0.6000 A | +0.00% | 0.6000 A | 0.6000 A | +0.00% | 0.1% / 0.1% |
+
+In every case the via currents sum to the 1 A fed in, to 0.00 % (the sum
+rows are in the full tables). A via carrying under 2 % of the rail is judged
+against the rail current (2 mA), not against its own few milliamps.
+
+On the Sandbox, through the Vias table's own code: the two vias of
+`P1V_VIA` are in series and each shows 1.0000 A, and the via of `P1V_VIAS`
+that is the only way out of its pour shows 1.0000 A
+([test_validation_sandbox_vias.py](../tests/test_validation_sandbox_vias.py)).
+The ring of six, the unequal pair and the ladder above are also drawn on the
+Sandbox, Top to Bottom with a part on each side; there every via is within
+0.10 % of its reference at the default mesh (see [The Sandbox example
+design](#the-sandbox-example-design)).
+
+### One via in true 3D
+
+FYPA models a via as a lumped barrel between layer centres that lands on
+each copper sheet as an equipotential circle of the drill radius. To see
+what that costs, the same via was solved as a solid of revolution: two
+planes with real thickness, a plated hollow barrel, current in at one
+plane's rim and out at the other's. It was solved by two programs that
+share no code with FYPA or with each other:
+
+- **FEMM 4.2** (femm.info), a third-party finite element program in wide
+  use, with its axisymmetric current-flow solver. Its answers are stored
+  with its version and mesh sizes in
+  [studies/femm_reference.json](../studies/femm_reference.json);
+  [studies/femm_cases.py](../studies/femm_cases.py) is the script that made
+  them. Each via is solved at two element sizes, which agree within 0.14 %,
+  and the figure below is extrapolated one step further.
+- **A finite-volume solver written for this study**
+  ([studies/via_3d_axisymmetric.py](../studies/via_3d_axisymmetric.py)),
+  first checked on two exact cases (radial flow in a disc, +0.04 %; axial
+  flow in a tube, 0.000 %).
+
+The two agree within 0.42 % on every via, and within 0.11 % on an ordinary
+one.
+
+"FYPA's model" is the model's formula (barrel between layer centres plus
+logarithmic spreading from the drill radius on each sheet), which FYPA's own
+solve reproduces to under 1 % (the via spreading and via row rows above).
+Planes 5 mm in radius.
+
+| Copper | Drill | Plating | Dielectric | FEMM | Own 3D solve | Own against FEMM | FYPA's model | Model against FEMM |
+|---|---|---|---|---|---|---|---|---|
+| 17.5 µm | 0.3 mm | 25 µm | 1.5 mm | 2.2602 mΩ | 2.2617 mΩ | +0.07 % | 2.2528 mΩ | -0.33 % |
+| 35 µm | 0.3 mm | 25 µm | 1.5 mm | 1.7246 mΩ | 1.7257 mΩ | +0.06 % | 1.7304 mΩ | +0.34 % |
+| 70 µm | 0.3 mm | 25 µm | 1.5 mm | 1.4624 mΩ | 1.4640 mΩ | +0.11 % | 1.4897 mΩ | +1.87 % |
+| 105 µm | 0.3 mm | 25 µm | 1.5 mm | 1.3784 mΩ | 1.3807 mΩ | +0.17 % | 1.4276 mΩ | +3.57 % |
+| 140 µm | 0.3 mm | 25 µm | 1.5 mm | 1.3377 mΩ | 1.3410 mΩ | +0.25 % | 1.4102 mΩ | +5.41 % |
+| 35 µm | 0.2 mm | 25 µm | 1.5 mm | 2.4649 mΩ | 2.4667 mΩ | +0.07 % | 2.4749 mΩ | +0.41 % |
+| 35 µm | 0.5 mm | 25 µm | 1.5 mm | 1.1462 mΩ | 1.1469 mΩ | +0.06 % | 1.1494 mΩ | +0.28 % |
+| 35 µm | 0.3 mm | 18 µm | 1.5 mm | 2.1401 mΩ | 2.1414 mΩ | +0.06 % | 2.1538 mΩ | +0.64 % |
+| 35 µm | 0.3 mm | 25 µm | 0.2 mm | 0.7129 mΩ | 0.7141 mΩ | +0.18 % | 0.7188 mΩ | +0.84 % |
+| 70 µm | 0.3 mm | 25 µm | 0.2 mm | 0.4508 mΩ | 0.4525 mΩ | +0.36 % | 0.4781 mΩ | +6.04 % |
+| 35 µm | 0.1 mm | 12 µm | 0.1 mm | 1.2951 mΩ | 1.3005 mΩ | +0.42 % | 1.3878 mΩ | +7.16 % |
+
+Against FEMM the model is within 0.9 % for half-ounce and one-ounce copper
+at every drill, plating and dielectric tried (it reads 0.33 % low on
+half-ounce copper and up to 0.84 % high on one-ounce). For 2 oz and heavier
+copper, for 2 oz on a thin (0.2 mm) dielectric, and for a microvia, the
+model reads the via's resistance 2 to 7 % high: it counts half of each
+copper layer's thickness as barrel, and on a short hop that half is a large
+part of it. A drop through such vias is therefore over-stated a little; how
+current divides between like vias is not affected.
+
+## Shapes with no formula, against FEMM
+
+A neck-down, a thermal relief, a hatched pour and a via array have no
+closed form. For these FYPA is compared with FEMM's planar current-flow
+solver on the same copper with the same terminals
+([studies/femm_cases.py](../studies/femm_cases.py), asserted by
+[test_study_femm.py](../tests/test_study_femm.py)). All are one-ounce
+copper; resistances are in squares, currents and current densities per amp
+through the shape.
+
+What this does and does not show. FEMM also uses first-order triangles, and
+its mesh comes from the same mesh generator (Triangle), so it is an
+independent program, not an independent method. It checks FYPA's assembly,
+terminals, via coupling and current density on shapes no formula covers.
+FEMM was solved at two element sizes; the column "FEMM, coarser" is its own
+answer on elements twice the size, which shows how settled the reference
+is. FEMM is not needed to run the tests: its answers are stored. To solve
+them again, install FEMM 4.2 and run
+`uv run python studies/femm_cases.py --run-femm`.
+
+**Via array.** Nine vias (0.3 mm drill, 1 mm pitch) in a 20 x 12 mm plane
+fed from one edge, each joined through its barrel (0.99 mΩ) to one node
+below. FEMM gives the plane's conductance matrix between the feed edge and
+the nine drill circles (ten solves); the barrels are then added as a
+resistor network, which is exact for a linear problem. The vias share
+unequally: the three nearest the feed carry 0.12 to 0.13 A, the others 0.10
+to 0.11 A.
+
+| Figure | FEMM | FEMM, coarser | FYPA, default mesh | Error | FYPA, 0.15 mm | Error |
+|---|---|---|---|---|---|---|
+| Resistance, feed to the node below | 1.59898 squares | 1.59880 squares | 1.59801 squares | -0.06 % | 1.60045 squares | +0.09 % |
+| Via nearest the feed, row nearest the plane edge | 0.12730 A | 0.12730 A | 0.12725 A | -0.04 % | 0.12724 A | -0.04 % |
+| Via nearest the feed, middle row | 0.12159 A | 0.12159 A | 0.12158 A | -0.01 % | 0.12156 A | -0.02 % |
+| Via nearest the feed, row furthest from the plane edge | 0.13126 A | 0.13125 A | 0.13126 A | +0.01 % | 0.13119 A | -0.05 % |
+| Middle column, row nearest the plane edge | 0.10599 A | 0.10600 A | 0.10598 A | -0.00 % | 0.10601 A | +0.02 % |
+| Middle via | 0.09988 A | 0.09989 A | 0.09995 A | +0.06 % | 0.09995 A | +0.06 % |
+| Middle column, row furthest from the plane edge | 0.11003 A | 0.11003 A | 0.11005 A | +0.02 % | 0.11004 A | +0.00 % |
+| Via furthest from the feed, row nearest the plane edge | 0.10145 A | 0.10144 A | 0.10141 A | -0.03 % | 0.10146 A | +0.01 % |
+| Via furthest from the feed, middle row | 0.09675 A | 0.09674 A | 0.09677 A | +0.02 % | 0.09679 A | +0.05 % |
+| Via furthest from the feed, row furthest from the plane edge | 0.10576 A | 0.10576 A | 0.10575 A | -0.01 % | 0.10576 A | -0.00 % |
+
+Every via's current is within 0.06 % of FEMM's. Read a second way, as the
+current crossing a closed cut round each via (the Current Cut tool's
+arithmetic), FYPA gives the same nine figures to six places.
+
+**Thermal relief.** A 2 mm pad joined to a 20 x 12 mm plane by four 0.5 mm
+spokes across a 0.5 mm gap. The pad is off centre, so the spokes share
+unequally. Current enters at the pad's drill circle and leaves along one
+edge of the plane.
+
+| Figure | FEMM | FEMM, coarser | FYPA, default mesh | Error | FYPA, 0.15 mm | Error |
+|---|---|---|---|---|---|---|
+| Resistance, pad to plane edge | 1.77833 squares | 1.77731 squares | 1.75349 squares | -1.40 % | 1.76666 squares | -0.66 % |
+| Current in the spoke towards the far edge | 0.29972 A | 0.29942 A | 0.30157 A | +0.62 % | 0.30062 A | +0.30 % |
+| Current in the spoke away from it | 0.20666 A | 0.20630 A | 0.20528 A | -0.67 % | 0.20609 A | -0.28 % |
+| Current in the spoke towards the near side | 0.23950 A | 0.23934 A | 0.23972 A | +0.09 % | 0.23931 A | -0.08 % |
+| Current in the spoke towards the far side | 0.25388 A | 0.25319 A | 0.25343 A | -0.18 % | 0.25398 A | +0.04 % |
+
+**Neck-down.** A 10 mm strip narrowing to 2 mm for 5 mm, with square inside
+corners.
+
+| Figure | FEMM | FEMM, coarser | FYPA, default mesh | Error | FYPA, fine mesh | Error |
+|---|---|---|---|---|---|---|
+| Resistance, end to end | 5.28507 squares | 5.28331 squares | 5.21615 squares | -1.30 % | 5.27964 squares (0.15 mm) | -0.10 % |
+| Current density, middle of the neck | 14.2827 A/mm² | 14.2828 A/mm² | 14.2831 A/mm² | +0.00 % | 14.2827 A/mm² (0.075 mm) | -0.00 % |
+| Current density in the neck, 1 mm from its mouth | 14.1226 A/mm² | 14.1288 A/mm² | 14.1153 A/mm² | -0.05 % | 14.1183 A/mm² (0.075 mm) | -0.03 % |
+| Current density in the wide part, 2 mm before the neck | 4.7420 A/mm² | 4.7201 A/mm² | 4.7143 A/mm² | -0.58 % | 4.6944 A/mm² (0.075 mm) | -1.00 % |
+| Current density in the wide part's dead corner | 1.3203 A/mm² | 1.3075 A/mm² | 1.2833 A/mm² | -2.80 % | 1.3120 A/mm² (0.075 mm) | -0.62 % |
+
+Both programs give one current density per triangle, so a single point
+moves by up to 1 % between FEMM's own two meshes; the last two rows are no
+closer than that.
+
+**Hatched pour.** A strip of square hatch, 0.2 mm tracks on a 0.6 mm pitch,
+7.8 mm long and 4.8 mm wide, between two solid ends.
+
+| Figure | FEMM | FEMM, coarser | FYPA, default mesh | Error | FYPA, fine mesh | Error |
+|---|---|---|---|---|---|---|
+| Resistance, end to end | 5.25845 squares | 5.25271 squares | 5.20228 squares | -1.07 % | 5.18856 squares (0.15 mm) | -1.33 % |
+| Current density in the middle of a track | 17.8430 A/mm² | 17.8441 A/mm² | 17.8541 A/mm² | +0.06 % | 17.8706 A/mm² (0.075 mm) | +0.15 % |
+
+This case found a fault, since fixed. **FYPA read the resistance of this
+hatched pour 12.6 % low at the default mesh**, outside the 5 % pass mark.
+The cause was the mesh, not the model: FYPA chose the element size for a
+piece of copper from its outline alone, so the tracks of a hatch got one
+element across however narrow they were, and the way current crowds round
+the inside corners where tracks cross was not resolved. The error fell
+steadily as the whole mesh was refined, which is how it was known to be the
+mesh and nothing else.
+
+The mesher now refines thin copper beside sharp inside corners to five
+elements across, the rule a narrow track on its own already had
+([solve-performance.md](solve-performance.md#narrow-copper-inside-a-pour)),
+and the hatch reads 1.1 % low at the default mesh:
+
+| Largest element | 0.6 mm (default) | 0.3 mm (Accurate) | 0.15 mm | 0.1 mm | 0.075 mm | 0.05 mm | 0.04 mm | 0.03 mm | 0.02 mm |
+|---|---|---|---|---|---|---|---|---|---|
+| Error against FEMM, before | -12.63 % | -12.44 % | -4.94 % | -3.02 % | -2.13 % | -1.16 % | -0.86 % | -0.55 % | -0.27 % |
+| Error against FEMM, now | -1.07 % | -1.16 % | -1.33 % | -2.83 % | -2.13 % | -1.16 % | -0.86 % | -0.55 % | -0.27 % |
+
+The worst is now a mesh set by hand to about half the track width (0.1 mm
+here, 2.8 % low). It puts three or four elements across a track by itself,
+which the mesher takes as resolved, so it refines only parts of the hatch
+(0.1 mm) or none of it (0.075 mm and finer, where the two rows agree). At
+every size the error is on the low side. The current in each track is right
+at any mesh size, because the tracks share the current equally.
+
+The neck-down and the thermal relief still read 1.3 to 1.4 % low at the
+default mesh. They are not what this refinement is for: the neck is four
+elements wide already, and the relief's spokes are too short to count as
+thin copper; in both, the error is at the corners. See
+[Known limits](#known-limits).
+
+## Geometry against Altium's Gerbers
+
+The copper FYPA meshes is compared with the Gerbers Altium itself writes for
+the Sandbox board, layer by layer. The reference set and the exact board
+revision it came from are kept together in
+[tests/fixtures/sandbox_gerbers](../tests/fixtures/sandbox_gerbers), so the
+comparison always uses a matched pair:
+
+    uv run python tools/geometry_vs_gerber.py
+
+FYPA's copper for each net, as the solver meshes it, is unioned per layer
+and laid over the Gerber film. Both sides turn arcs into straight segments,
+so the pass marks are applied with both tessellated finely (chord error
+under 0.1 µm); what is left is real difference.
+
+| Layer | FYPA area | Gerber area | Difference | Worst edge |
+|---|---|---|---|---|
+| Top | 3325.9948 mm² | 3325.9635 mm² | 0.0031 % | 1.8 µm |
+| Bottom | 31192.0250 mm² | 31192.0246 mm² | 0.0000 % | 0.3 µm |
+
+Pass marks: under 0.1 % of the area, no edge more than 10 µm out. The
+residual sits only on curved edges (the 1.8 µm is the Gerber renderer's
+32-segment round end on a 2 mm track). A check that the measure is not blind:
+the same copper moved 15 µm sideways fails both marks by 15 µm.
+
+At FYPA's normal settings (arcs to a 25 µm chord, round features as
+32-segment circles) two polygonisations of the same arc differ by up to
+20 µm at an edge. Against the true shape this costs 0.1 % of the Top
+layer's area (mostly two 10 mm and 20 mm wide full-circle arcs) and moves an
+arc-heavy route's resistance by about 0.2 %, the same on every route.
+
+**The same board through the Gerber importer.** The resistance between the
+same two pad patches, on the copper of the Altium project and on the copper
+FYPA's Gerber importer builds from the same films (same solver, mesh and via
+model). Compare the two columns with each other; they are the comparison
+tool's own figures, not the drops read at the pad centres elsewhere on this
+page.
+
+| Structure | Altium route | Gerber route | Difference |
+|---|---|---|---|
+| `P1V_1W100L` | 47.1166 mΩ | 47.1166 mΩ | 0.000 % |
+| `P1V_1W50L` | 23.4851 mΩ | 23.4851 mΩ | 0.000 % |
+| `P1V_1W10L` | 4.5800 mΩ | 4.5800 mΩ | 0.000 % |
+| `P1V_10W100L` | 5.2718 mΩ | 5.2718 mΩ | +0.001 % |
+| `P1V_VIA`, two layers and two vias | 15.0173 mΩ | 15.0173 mΩ | 0.000 % |
+| `P1V_ARC` | 97.5691 mΩ | 97.5743 mΩ | +0.005 % |
+| GND pour, farthest pads | 1.6362 mΩ | 1.6362 mΩ | 0.000 % |
+
+Each via of `P1V_VIA` carries 1.0000 A on both routes. The remaining Sandbox
+structures (trace, region, fill, manual pour, single-net) agree to 0.001 %.
+
+**Board outline on copper films.** CAD tools can add the board outline to
+every plot (in Altium, the Board layer). On a copper film that stroke is not
+copper. The Gerber importer leaves out any stroke on a copper film that the
+outline film it was given also has (same ends and width), and says so in the
+Messages tab ("Ignored the board outline drawn on 2 copper films ...").
+Copper that only runs along the edge is kept, and with no outline film
+mapped nothing is left out. Before this rule the stroke became a 0.1 mm ring
+of copper round the board (74 mm² on the Sandbox's Top, 37 mm² outside the
+board joined to the GND pour on Bottom); with it, the importer's Bottom
+copper equals the Altium route's exactly and Top differs only by arc
+tessellation (0.005 %).
+
+**Not yet covered.** The reference Gerbers predate the Sandbox's internal
+planes and the via strip along its top edge, and were made without NC
+drill files, so the two planes (L2, L3), the via structures and drill-file
+vias on the Gerber route are not compared yet. The
+test skips with instructions when the example board no longer matches the
+fixture.
+
+## A self-check on every solve
+
+A closed-form case shows the solver is right on a shape with a known answer.
+It cannot show it is right on your board. Conservation laws go some of the
+way: current and power must balance on any board, at any mesh size. FYPA
+checks them after every solve (`fypa/selfcheck.py`) and prints the result in
+the design report under "Solve self-check" (appendix A) and in its JSON
+under `self_check`. A balance that does not close adds a warning to the
+report and to the Messages log.
+
+| Check | What must hold | Limit |
+|---|---|---|
+| Current in the copper | The solver's own conductance matrix times the solved voltages is the current entering the copper at each mesh vertex. It must be zero at every vertex that is not under a pad, in a via's drill circle or a point contact. On each separate piece of copper the current in through its pads and vias must equal the current out. | 1 µA per amp of load current |
+| Loads | The current the copper carries to a load's pads equals the load's set current. A load on several pads is checked on all of them together. | same |
+| Vias and series resistors | The current into one end equals the current out of the other, and both equal the voltage across the part over its resistance. Hops of one via that share a drill circle are checked together on that layer. | same |
+| Sources against loads | The solver's reference node carries no current, so the current out of the sources equals the current into the loads. | same |
+| Current density against the solve | The copper loss summed from the current density map (the integral of ρJ²) equals `V'KV` from the solver's own matrix. This ties the map to the terminal voltages. | 0.01 % of the copper loss |
+| Power into the copper | The power the pads and vias put into the copper equals that loss. | 0.01 % of the copper loss |
+| Sliver triangles | How many triangles reached the cotangent clamp, and their share of the copper area. Reported, not judged. | - |
+
+The matrix is rebuilt from the mesh with the weights the solve used, the
+sliver clamp included, and with each triangle's own conductance after an
+electrothermal solve. Which vertices are pads is worked out again with the
+solver's own code.
+
+**Not checked.** A voltage source or regulator: the solve does not keep its
+current. A resistor with an end on a node that has no copper (the links that
+tie the pads of a multi-pad terminal together). Any part on a pad that also
+carries a source, a regulator or such a link. Each is counted as "not
+checked" with its reason. A solution whose pads cannot be reproduced (one
+saved by an older version) is "not checked", never a warning.
+
+**What real solves give** (default mesh):
+
+| | Sandbox | KiCad Sandbox |
+|---|---|---|
+| Triangles | 1,136,169 | 12,443 |
+| Load current and the limit it sets | 19 A, 19 µA | 1 A, 1 µA |
+| Worst current at a vertex away from pads and vias | 7.0 pA | 24.5 pA |
+| Worst net current of one piece of copper | 0.08 nA | 0.65 nA |
+| Loads checked, worst mismatch | 19 of 19, 34.8 nA | 1 of 1, 13.3 nA |
+| Vias and series resistors checked, worst mismatch | 72 of 76, 73 pA | 2 of 2, 4.7 pA |
+| Not checked | 4 pad links to a node with no copper, 19 voltage sources | 1 voltage source |
+| Reference-node current | 74.8 nA | 27.3 nA |
+| Copper loss | 256.79 mW | 15.985 mW |
+| Loss from the current density map against `V'KV` | equal to 16 figures | equal to 16 figures |
+| Power into the copper against the loss | 8.5e-12 | 4.1e-11 |
+| Triangles at the clamp | 0 | 0 |
+| Time taken | 0.34 s | 0.004 s |
+
+The check also passes on every code-built validation board, on an
+electrothermal solve and on a board with a regulator
+([test_selfcheck.py](../tests/test_selfcheck.py)). The same tests show that
+it notices a fault: a 10 nV change at three vertices, a load current 0.1 %
+out, a via resistance 5 % out and a current density map 1 % out are each
+flagged. So is a map worked out with unheated copper after an
+electrothermal solve (6.2 % out on the via ladder at an 82 K rise), the
+fault this check found (see [Known limits](#known-limits)).
+
+**Round-off.** The balances close to the round-off of the arithmetic, not to
+zero, and that round-off is set by the rail voltage and the size of a pad,
+not by the load current. The KiCad Sandbox's 5 V pad of 1,030 vertices
+read 142 nA until 15 seed points one rounding step inside a copper edge
+were left out of its mesh (see [Known limits](#known-limits), item 4);
+it now reads 13.3 nA. On a board with a high voltage and almost no load current a figure can exceed
+1 µA per amp with nothing wrong. Each figure is allowed 64 times the
+round-off of its own equation on top of the limit, and the report says so
+when that allowance was needed.
+
+**Cost.** The check runs when a solve is packaged, not when the report is
+made: 0.34 s on the Sandbox (1.1 million triangles), against 1.5 to 3.2 s
+for its mesh and solve. Setting the environment variable `FYPA_SELFCHECK=0`
+turns it off; the report then says "not available".
+
+**Reciprocity** (test only). On a two-layer board with three vias the voltage
+at pad B from 1 A injected at pad A equals the voltage at A from 1 A at B:
+167.909299 µV both ways.
+
+### Mesh sensitivity
+
+Current and power balance exactly on a coarse mesh too, so the self-check
+does not measure discretisation error. `tools/mesh_sensitivity.py` does: it
+solves a design at the default mesh and again with every element half the
+size, and prints how far each load's voltage, each rail's largest via
+current, peak current density and copper loss moved.
+
+```sh
+uv run python tools/mesh_sensitivity.py [design] [--divide N]
+```
+
+| Sandbox | 0.6 mm elements | 0.3 mm elements | Moved |
+|---|---|---|---|
+| Triangles | 1,136,169 | 4,350,294 | |
+| Largest drop (J10 on P1V_ARC) | 99.4483 mV | 99.4554 mV | +0.007 % |
+| Drop that moved most (J32 on P1V_NECK) | 2.4210 mV | 2.4405 mV | +0.80 % |
+| Largest via current (P1V_VIA, P1V_VIAS) | 1.00000 A | 1.00000 A | 0.000 % |
+| Copper loss, all rails | 256.7944 mW | 256.9242 mW | +0.051 % |
+| Highest peak current density (P1V_ARC) | 136.5 A/mm² | 137.1 A/mm² | +0.4 % |
+| Peak current density that moved most (P1V_NECK) | 17.5 A/mm² | 20.6 A/mm² | +17.8 % |
+
+Voltage, via current and loss are settled at the default mesh: of the
+nineteen loads, sixteen move their drop by 0.27 % or less. Three test
+structures move more: P1V_NECK +0.80 % and P1V_HATCH +0.70 %, whose current
+turns sharp inside corners, and P1V_VIA_RING +0.50 %, fed through a 1 mm
+pad in the middle of a disc. The via currents of the three via
+structures move by 0.03 % or less, and no via that carries a real share of
+its rail moves by more; the one via current that moves further is a GND
+via carrying 0.38 mA, which moves by 0.05 mA (12 % of almost nothing).
+The report's peak current density moves by -0.7 % to +4.1 % on eighteen of
+the twenty rails: fourteen by 1.3 % or less, and the four 1 mm test traces
+by 3.9 to 4.1 %, their peak being on the edge of a small pad where the
+default mesh is coarse (see [Peak current density](#peak-current-density)).
+The other two are P1V_HATCH (+11.0 %) and P1V_NECK (+17.8 %): each peaks at
+a sharp inside corner meshed coarser than the 0.05 mm² the peak is averaged
+over, so the peak rises as the mesh resolves the corner (see
+[Known limits](#known-limits), items 2 and 3).
+
+Before the peak was made a mean over a fixed area it was the 99.9th
+percentile of a layer's triangles, and moved by -32 % to +7 % on the same
+two solves.
+
+The solve quality presets move it less than that, because Accurate (0.3 mm)
+keeps Standard's grading at pads and vias and its element count across
+narrow copper. Measured on the two public examples (`FYPA.py solve
+--quality ...`, then each rail's `peak_j_a_per_mm2` from `FYPA.py report`),
+the largest change of any rail's peak from Accurate:
+
+| Design | Standard | Draft |
+|---|---|---|
+| Sandbox | 0.2 % | 0.7 % |
+| KiCad Sandbox | 0.0 % | 0.2 % |
+
+Three of the Sandbox's twenty rails are left out of that row: P1V_NECK
+(-15.1 % at both presets), P1V_HATCH (-0.2 % and -8.7 %) and P1V_HOLE
+(-1.3 % and -2.4 %). The neck's and the hatch's peaks sit at sharp inside
+corners, whose peak keeps rising as the mesh is refined (see
+[Known limits](#known-limits), items 2 and 3). The three via structures move
+by less than the row's figures.
+
+## The rest of FYPA, one check each
+
+The sections above test the DC copper solve in depth. Every other feature
+gets one small check here, so that each has some evidence behind it. Where
+the feature lives in the loader (schematic parameters, regulator gain, PATH
+stages, worst case), the board is an Altium project built in code and goes
+through the same path a real design takes, from the PDN_* parameters to the
+Nodes table. Remote sense and the electrothermal strip are solver-level
+cases. The What-If rows solve the Sandbox. Currents are read with the
+Current Cut tool's arithmetic. `FYPA.py validate` prints these rows; the
+cases are in `fypa/validation/coverage.py` and are asserted by
+[test_validation_coverage.py](../tests/test_validation_coverage.py).
+
+| Feature | Check | Reference | FYPA | Error |
+|---|---|---|---|---|
+| Regulators | Buck 12 V to 5 V at 85 %, output | 5 V | 5.0000 V | 0.00 % |
+| Regulators | Buck input current, 1.505 A out | 5 × 1.505 / (12 × 0.85) = 0.7377 A | 0.7377 A | 0.00 % |
+| Regulators | Buck power out / power from the source | 0.85 | 0.8500 | 0.00 % |
+| Regulators | Same, adaptive gain, at the buck's own pins | 0.85 | 0.8505 | +0.05 % |
+| Regulators | LDO 3.3 V output | 3.3 V | 3.3000 V | 0.00 % |
+| Regulators | LDO input current = load + quiescent | 0.5 + 0.005 = 0.5050 A | 0.5050 A | 0.00 % |
+| Regulators | Inverter 5 V to -15 V, output | -15 V | -15.0000 V | 0.00 % |
+| Regulators | Inverter input current, 0.2 A load | 15 × 0.2 / (5 × 0.85) = 0.7059 A | 0.7059 A | 0.00 % |
+| Regulators | Two-phase buck 12 V to 1 V, 10 A: each inductor | I / 2 = 5 A | 5.0000 A | 0.00 % |
+| Regulators | Two-phase buck: each high-side FET | 1 / (12 × 0.9) × 10 / 2 = 0.4630 A | 0.4630 A | 0.00 % |
+| Series parts | 0.1 ohm part at 2 A, voltage across | I R = 0.2000 V | 0.2000 V | 0.00 % |
+| Diodes | Vf 0.45 V, R 0.05 ohm at 2 A | Vf + I R = 0.5500 V | 0.5500 V | 0.00 % |
+| Diodes | Datasheet curve at 2 A | log interpolation, 525.26 mV | 525.26 mV | 0.00 % |
+| Freewheel diode | Buck 24 V to 5 V, 2 A, diode current | (1 - 5/24) × 2 = 1.5833 A | 1.5833 A | 0.00 % |
+| Freewheel diode | Switch pin current | 5/24 × 2 = 0.4167 A | 0.4167 A | 0.00 % |
+| Remote sense | Source sensing at its 2 A load: load voltage | 5 V | 5.0000 V | 0.00 % |
+| Remote sense | Rise at the source pins | I × 2 Rs × 18 mm / 1 mm = 34.574 mV | 34.576 mV | +0.01 % |
+| Remote sense | Regulator sensing at its load: load voltage | 3.3 V | 3.3000 V | 0.00 % |
+| Electrothermal | 2 A strip, h = 20 W/(m² K): peak rise | closed-form fixed point, 26.51 K | 26.62 K | +0.43 % |
+| Electrothermal | Hot resistance | R20 (1 + alpha dT) = 26.246 mΩ | 26.246 mΩ | 0.00 % |
+| What-If | Sandbox Top copper 1 oz to 2 oz: strip drop ratio | t1 / t2 = 0.5 | 0.5000 | 0.00 % |
+| What-If | Board at 85 °C: strip drop ratio | 1 + 0.00393 × 65 = 1.2554 | 1.2554 | 0.00 % |
+| What-If | Board at 85 °C: via barrel ratio | 1.2554 | 1.2554 | 0.00 % |
+| What-If | Plating 25 to 35 µm: via barrel ratio | wall areas, pi t (2r - t): 0.7576 | 0.7576 | 0.00 % |
+| Worst case | 5 V ±5 %, load after a series part: lowest | lowest of 4 corners solved outright, 4.5812 V | 4.5812 V | 0.00 % |
+| Worst case | LDO input: lowest | 4 corners, 4.5791 V | 4.5791 V | 0.00 % |
+| Worst case | Load on the LDO (3.3 V ±2 %): lowest | 4 corners, 3.2371 V | 3.2371 V | 0.00 % |
+| Worst case | Load after the series part: highest | 4 corners at light load, 5.2500 V | 5.2500 V | 0.00 % |
+| Sensitivity | Copper value summed over the board, 1 A load | central difference of 2 outright solves, 25.006 mV | 25.006 mV | 0.00 % |
+| Sensitivity | Same, 0.5 A load | 5.0764 mV | 5.0764 mV | 0.00 % |
+
+The rows at 0.00 % are circuit identities: the model must hold them exactly,
+and they agree to better than one part per million. They show that each
+feature does what the user guide says it does and that the parameters reach
+the solve as written. They do not show that the model is right for a real
+part: a regulator's efficiency, a diode's curve and the cooling coefficient
+are inputs, and FYPA is only as good as those figures. The electrothermal
+row checks the local cooling model, not the board thermal model, and the
+worst-case rows check the linear model FYPA solves, in which a switching
+regulator draws a fixed multiple of its output current whatever its input
+voltage.
+
+Not covered by these rows: reading remote sense from schematic parameters
+(the case is built at solver level), the board-spreading thermal model, the
+sensitivity figure for resistors and vias, gate drivers, the motor inverter
+topology, buck-boost PATH stages and multi-channel regulators. The diode
+model (forward voltage plus series resistance, or a datasheet curve
+interpolated on a log scale) is checked against the model as written in the
+code; the user guide does not yet describe it.
 
 ## AC against closed forms
 
@@ -177,6 +1091,97 @@ with what is left out, in [pdn_impedance.md](pdn_impedance.md) and
 [cap_loop_inductance.md](cap_loop_inductance.md), and they are what the
 bench comparisons below are for.
 
+## What accuracy to expect on a real board
+
+FYPA solves the copper it is given. A manufactured board differs from the
+drawing by the fabricator's tolerances, and those, not the mathematics, set
+how closely a measurement will agree with FYPA. `tools/error_budget.py`
+solves the Sandbox once as drawn, then moves one input at a time across its
+published tolerance through the What-If machinery and reports the change.
+
+### Tolerances used
+
+The IPC figures are as quoted by fabricators; the standards themselves were
+not read.
+
+| Input | Range used | Source |
+|---|---|---|
+| Outer copper, finished (drawn 35.56 µm) | 33.4 µm (1/2 oz foil + plating, Class 2 min); 47.9 µm (1 oz foil + plating, Class 2 min) | IPC-6012E Table 3-15, as quoted by fabricators |
+| Inner copper (drawn 35.0 µm) | 24.9 µm (1 oz foil after processing, min) | IPC-6012E Table 3-14, as quoted by fabricators |
+| Via barrel plating (default 25 µm, Class 3 average) | 20 µm (Class 2 average min); 30 µm (assumed, no citable figure) | IPC-6012 Table 3-4 |
+| Copper resistivity (default 1.68 µΩ·cm) | 1.7241 µΩ·cm (IACS annealed); 2.0 µΩ·cm (assumed plated copper, unverified) | IPC-TM-650 2.5.14 |
+| Trace width | ±20 % of a 1 mm trace, the same ±0.2 mm on a 10 mm pour | IPC-A-600 acceptance limit, as quoted by a fabricator |
+| Board temperature (operating condition) | 25 °C, 70 °C; alpha 0.00393 /°C | IPC-TM-650 2.5.14 |
+
+### Change in FYPA's result, one input at a time (Sandbox, 1 A per structure)
+
+| Input | Value | How | 1 mm x 100 mm drop | 10 mm x 100 mm drop | Two-via path drop (P1V_VIAS) | One-via path drop (P1V_VIA) | Peak J | Via current share |
+|---|---|---|---|---|---|---|---|---|
+| Outer copper | 33.4 µm | solved | +6.5 % | +6.5 % | +3.7 % | +5.9 % | +6.5 % | -0.1 % |
+| Outer copper | 47.9 µm | solved | -25.8 % | -25.8 % | -14.6 % | -23.3 % | -25.8 % | +0.4 % |
+| Inner copper | 24.9 µm | solved | 0.0 % | 0.0 % | -1.4 % | -0.3 % | 0.0 % | 0.0 % |
+| Via plating | 20 µm | solved | 0.0 % | 0.0 % | +8.6 % | +1.9 % | 0.0 % | +0.2 % |
+| Via plating | 30 µm (unverified) | solved | 0.0 % | 0.0 % | -5.7 % | -1.3 % | 0.0 % | -0.2 % |
+| Resistivity | 1.7241 µΩ·cm | solved | +2.6 % | +2.6 % | +2.6 % | +2.6 % | 0.0 % | 0.0 % |
+| Resistivity | 2.0 µΩ·cm (unverified) | solved | +19.0 % | +19.0 % | +19.0 % | +19.0 % | 0.0 % | 0.0 % |
+| Trace width | -20 % / +20 % | analytic (R ~ 1/W) | +25.0 % / -16.7 % | +2.0 % / -2.0 % | - | - | - | - |
+| Temperature | 25 °C / 70 °C | solved | +2.0 % / +19.7 % | +2.0 % / +19.7 % | +2.0 % / +19.6 % | +2.0 % / +19.6 % | 0.0 % | 0.0 % |
+
+"Via current share" is the current in the P1V_VIAS via that carries part
+of the 1 A (0.489 A). The largest via current (1.000 A, a series path) does
+not change in any row. "Peak J" is the highest triangle on the board, on
+`P1V_ARC` at a joint between two arcs (not the report's peak, which is a
+mean over a small area); its absolute value depends on the mesh (see
+[Peak current density](#peak-current-density)), but its relative change
+here is meaningful.
+
+### Combined (fabrication inputs at their larger excursion; temperature excluded)
+
+| Stackup states | Statistic | 1 mm trace | 10 mm pour | Two-via path | One-via path | Peak J |
+|---|---|---|---|---|---|---|
+| Finished copper | root-sum-square | 26 % | 7 % | 10 % | 7 % | 6.5 % |
+| Finished copper | worst case | 34 % | 11 % | 16 % | 11 % | 6.5 % |
+| Foil weight only | root-sum-square | 36 % | 26 % | 17 % | 24 % | 26 % |
+| Foil weight only | worst case | 53 % | 30 % | 27 % | 28 % | 26 % |
+
+Verified tolerances only; including the two unverified rows raises the
+foil-weight RSS to 26-41 %.
+
+### What this means
+
+- **Enter finished copper thickness.** A stackup that says "1 oz" on a
+  plated outer layer can be 47.9 µm or more on the board, and FYPA will then
+  read about 25 % high on drop and current density. This is the largest
+  single effect.
+- **Narrow traces are set by etching.** At the 20 % width acceptance limit
+  a 1 mm trace's drop moves by up to 25 %; a 10 mm pour by 2 %. (The 20 %
+  is an acceptance limit, not typical etch loss, which fabricators put at a
+  few microns.)
+- **Via paths are set by barrel plating.** Class 2 instead of Class 3
+  plating adds 8.6 % to the two-via path.
+- **How current divides is robust.** Via current shares move by under 1 %
+  across every tolerance, because they depend on ratios of resistances.
+  Peak current density at a fixed load current depends only on the
+  thickness of the layer it sits on, not on resistivity or temperature.
+- **Temperature is not a tolerance.** Enter the operating temperature; 70 °C
+  adds about 20 % to every drop, and FYPA reproduces 1 + alpha (T - 20)
+  exactly.
+
+With finished copper entered and Class 3 plating, expect FYPA to agree with
+a measured board to within about 10 % on pours and via paths. On narrow
+traces, expect agreement within the fabricator's width tolerance.
+
+**What a measured board looks like elsewhere.** A published study measured
+a two-layer test board 4-wire and solved it in a commercial solver: the
+solver was within 0.1 to 5 % of measurement on plain traces and 14 to 26 %
+out on nets with many vias, and one net varied from 460.7 to 537.1 mV
+across five boards of the same design (E. Einarsson, MSc thesis, Chalmers
+University of Technology, 2025,
+<https://odr.chalmers.se/items/3a402a0e-92d7-4fe8-8d83-56270fd2f845>). The
+layout is published only as a figure, so it cannot be rebuilt as a test
+here; it is quoted for scale. Board-to-board spread of that size is why
+measured copper thickness matters more than the solver's last percent.
+
 ## Against measurement
 
 Not yet recorded. The protocols are written so anyone with the equipment
@@ -234,7 +1239,7 @@ The standard method for milliohm impedances.
    pair).
 2. Calibrate the VNA (SOLT) to the cable ends. Connect port 1 and port 2 to
    the two test points, both across the rail and its return.
-3. Measure S21 and convert: `Z = 25 · S21 / (1 − S21)` ohms.
+3. Measure S21 and convert: `Z = 25 · S21 / (1 - S21)` ohms.
 4. Below a few hundred kilohertz the cable shields form a ground loop that
    reads high. Use a common-mode transformer or an isolating amplifier on
    one port.
@@ -249,3 +1254,173 @@ The standard method for milliohm impedances.
 |---|---|---|---|---|
 | | Bare | | | |
 | | Populated | | | |
+
+## Known limits
+
+Faults and limits found during validation, stated plainly. Each says
+whether it gives a wrong number or stops the program.
+
+1. **Narrow copper inside a pour reads up to 3 % low** (it read 13 % low
+   when this was found). The mesher chooses the element size for a piece
+   of copper from its outline, so narrow copper inside a larger piece got
+   one element across: a hatched pour of 0.2 mm tracks read 12.6 % low
+   against FEMM (see
+   [Shapes with no formula](#shapes-with-no-formula-against-femm)). Fixed
+   for the copper that matters most: copper at most three elements wide,
+   beside a sharp inside corner, in a current path, is now refined to five
+   elements across, and that hatch reads 1.1 % low. What is left, each a
+   wrong number on the optimistic side (too little drop) with no warning
+   unless stated:
+   - A mesh set by hand to about half the width of the narrow copper is
+     refined only in parts: the same hatch reads 2.8 % low at 0.1 mm.
+   - Copper four or more elements wide, and passages too short to count as
+     thin, are not refined: the neck-down and the thermal relief still
+     read 1.3 to 1.4 % low.
+   - Thin copper with no sharp inside corner beside it (the web between
+     two round clearances) is not refined: a plane of round holes with
+     0.2 mm webs reads 1.1 % low against a 0.06 mm mesh of its own.
+   - A stub that leads nowhere and a short web with the same wide copper
+     at both ends are not refined.
+   - One copper piece may gain at most 2,000,000 elements this way (a 40 x
+     40 mm hatch of 0.2 mm tracks reaches that). Past it the copper is
+     meshed fewer elements wide and reads lower, 2.3 % at 2.7 across on the
+     test hatch. This one is reported: a warning in the solve log and the
+     finding "Narrow copper is meshed coarser than intended" in the report.
+   The refinement costs solve time where a board has such copper: up to
+   9 % on six boards, on one with a lattice of webs under a BGA
+   ([solve-performance.md](solve-performance.md#narrow-copper-inside-a-pour)).
+   Asserted by [test_mesh_thin_copper.py](../tests/test_mesh_thin_copper.py)
+   and [test_study_femm.py](../tests/test_study_femm.py).
+2. **The report's peak current density is a mean over the hottest
+   0.05 mm² of a layer's copper, not the highest point.** (Fixed: it was
+   the 99.9th percentile of a layer's triangles, which read 1.47 x beside a
+   hole whose true peak is 2.02 x and moved by -32 % to +7 % per rail on
+   the Sandbox when the element size was halved. It now reads 1.93 x and
+   1.96 x, and moves by -0.7 % to +4.1 %.) The `--j-limit` rule uses the
+   same figure. What is left, and the report gives no warning of any of
+   it:
+   - A hot spot smaller than the area reads lower than its highest point:
+     4 % low beside a 2 mm hole, 18 % beside a 0.5 mm hole, and on the
+     Sandbox 25 % under the highest triangle where 1 A enters a 0.2 mm via
+     from a 1 mm strip.
+   - Where the copper at the peak is meshed coarser than the area the
+     figure is one triangle's value: 18 % low at the inside corner of a
+     bend in a 4 mm trace at the default mesh. A finer mesh raises it to
+     the mean over the area and no further.
+
+   See [Peak current density](#peak-current-density).
+3. **A sharp inside corner has no finite peak.** On the heatmap, and in any
+   single triangle, the figure within two elements of a sharp corner (of a
+   trace or a pad) depends on the mesh and grows without limit as the mesh
+   is refined. This is the physics of a sharp corner, not a fault, but no
+   single number there is "right". The report's peak is finite there
+   because it is a mean over an area (1.2 times the density 0.146 mm from
+   the corner); it measures the crowding, not the density at a point.
+4. **A pad outline lying along a copper edge could stop the mesher.
+   Fixed.** It stopped the program (an access violation in the Triangle
+   library with no message, or a solve that never returned); it never gave
+   a wrong number. The cause was pad-outline seed points that rounding left
+   a hair inside the copper edge (within 1e-31 mm in the reproducer):
+   Triangle cannot split the edge finely enough beside such a point. With
+   six such points a mesh, 70 of 80 meshes failed; from five representable
+   steps inside the copper, none of 480 did. A seed point within a
+   picometre (1e-9 mm) of a copper edge is now left out before meshing, as
+   a point exactly on the edge always was. The pad stays attached through
+   the copper edge's own mesh vertices: the reproducer, an arc trace with
+   a pad across each end, reads 3.2227 mΩ against 3.2245 mΩ in closed form
+   (0.06 % low). The Altium Sandbox has no seed that close and its mesh is
+   unchanged. The KiCad Sandbox had 15 and had been meshing by luck:
+   without them its mesh has 12,443 triangles where it had 15,508, and the
+   5 V rail's drop (15.04735 mV) and the copper loss (15.9845 mW) are the
+   same. The check adds 8 ms (1.6 %) to the Sandbox's meshing time.
+   Asserted by
+   [test_mesher_pad_near_curved_edge.py](../tests/test_mesher_pad_near_curved_edge.py)
+   and [test_mesh_seed_on_edge.py](../tests/test_mesh_seed_on_edge.py).
+5. **Pad outlines are seeded every 0.1 mm whatever the mesh size.** A mesh
+   finer than 0.1 mm therefore does not follow a pad's edge any better, and
+   two pads close together read about 1 % high at 0.075 mm where 0.15 mm
+   gave -0.24 %. Tying the seed spacing to the mesh size fixes it (checked
+   by experiment: -0.08 %). Not changed yet. Wrong by about 1 %, only on
+   meshes finer than 0.1 mm.
+6. **Heavy copper and microvias: via resistance reads 2 to 7 % high.** The
+   via model counts half of each copper layer's thickness as barrel. Within
+   0.9 % of FEMM's 3D solve for half- and one-ounce copper; +1.87 % at 2 oz,
+   +5.41 % at 4 oz on a 1.5 mm dielectric, +6.04 % for 2 oz on 0.2 mm, and
+   +7.16 % for a 0.1 mm microvia (see [One via in true 3D](#one-via-in-true-3d)).
+   Drops through such vias are over-stated; current sharing between like
+   vias is not affected.
+7. **Gerber import of negative planes.** A negative plane film is flooded
+   over the artwork's bounding box plus 0.5 mm, not the board outline. A
+   wrong plane outline (too large) on a Gerber import with negative plane
+   films. Altium and KiCad imports are not affected.
+8. **The geometry check covers Top and Bottom only.** The only Altium
+   Gerbers available predate the Sandbox's two internal planes and have no
+   drill files.
+9. **After an electrothermal solve, loss and current density were
+   over-stated in heated copper. Fixed.** The voltages were solved with
+   the heated copper's conductance, but the saved power density (which the
+   current density map and the report's copper loss are taken from) was
+   worked out with the conductance of unheated copper. Each triangle read
+   high by the ratio of the two, about 0.4 % per kelvin of its own
+   temperature rise: on a test ladder with an 82 K peak rise the saved map
+   summed to 8.938 mW against 8.380 mW dissipated (+6.65 %) and its hottest
+   triangle read 32 % high. On the two Sandbox designs, which rise less
+   than 2 K with the board heat model, the copper loss read 0.44 % and
+   0.69 % high. The saved density is now each triangle's own
+   conductance times its voltage gradient squared, on a first solve and on
+   a re-solve from the cached mesh, and the current density is taken from
+   it with that same conductance. The ladder's map sums to 8.380 mW, the
+   power its pads and vias put in, to 13 figures. On a 2 A strip at a
+   27 K rise the heatmap, the Nodes table, the report, What-If and the
+   ParaView export all read `I / (W t)` = 28.571 A/mm² and a copper loss
+   equal to the power put in; all read 10.4 % high before. The temperatures
+   and the voltages did not move: the loop that finds them already used
+   the heated conductance at every step, and the ladder's are the same to
+   the last bit before and after. A solve without the electrothermal
+   option is unchanged. Found by the self-check, which now takes the saved
+   map as it stands and so warns if this comes back
+   ([test_electrothermal.py](../tests/test_electrothermal.py),
+   [test_selfcheck.py](../tests/test_selfcheck.py),
+   [test_thermal_board.py](../tests/test_thermal_board.py)). What is left:
+   - An electrothermal result saved by an earlier version keeps its old
+     map until it is solved again. Its copper loss still reads high by the
+     full ratio and its current density by the square root of it (5.1 %
+     for 10.4 % on that strip). Wrong number, no warning.
+   - The current arrows are sized from the unheated conductance, so an
+     arrow over hot copper is drawn slightly long beside one over cool
+     copper. Their direction is right, and no number is read from them.
+10. **A self-check warning may not reach Messages.** When the solve runs
+    in a separate process the warning line is not passed back to the
+    Messages log. The finding still appears in the design report.
+11. **The self-check is blunt on a large pad at a high voltage.** Its
+    round-off allowance is about 41 µA on the KiCad Sandbox's 5 V load
+    pad, so a smaller real imbalance there would pass. Voltage sources and
+    regulators are never checked.
+
+## Not yet validated
+
+- **No full 3D solver.** FEMM covers two dimensions and bodies of
+  revolution. A via that is not axisymmetric (beside a plane edge, two
+  vias close together, a via in a pad) is checked only through the sheet
+  model, not in 3D. A 3D code (Elmer) has not been run.
+- **No bench measurement.** There is no fabricated board. The protocols
+  above are ready.
+- **No per-via comparison with a commercial solver** on a real layout.
+- **The Sandbox's validation structures have not been opened in Altium.**
+  The seven structures (a hatched pour, a pour with a round hole, a
+  neck-down, a van der Pauw square, a ring of vias, an unequal via pair and
+  a via ladder) and the 30 mm the board grew by were written by a script
+  outside Altium. They have not been opened, re-poured or put through
+  Altium's design rule check, and Altium has made no Gerbers of them.
+- **Current density, voltage and via current against a published
+  measurement**, other than Novak's single plane resistance.
+- **AC:** the lumped level against the Intel PDN Tool, capacitor loop
+  inductance against an independent inductance solver, and any VNA
+  measurement.
+- **Regulators, series parts, remote sense, electrothermal, What-If,
+  worst case** have one check each
+  ([The rest of FYPA](#the-rest-of-fypa-one-check-each)), against hand
+  formulas. None is checked against a real part or a measurement, and
+  the list under that table says what the rows leave out.
+- **The self-check on copper with clamped sliver triangles.** Neither
+  Sandbox has any, so that path has not been seen on a real board.

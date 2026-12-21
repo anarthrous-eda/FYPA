@@ -264,12 +264,16 @@ def export_lean_solution(
         layer_drop_reference = (voltage_drop_references or {}).get(
             layer_idx, voltage_drop_reference)
         stem = sanitize_filename(layer_name, used_names)
+        # Per-triangle conductances, when the electro-thermal loop ran.
+        tri_conds = getattr(layer_solution, "tri_conductances", None) or []
         pieces = []
-        for xys, tris, pots, pd in components:
+        for mesh_i, (xys, tris, pots, pd) in enumerate(components):
             fields = per_vertex_fields(
                 tris, pots, pd, conductance,
                 copper_conductivity=layer_sigma,
                 voltage_drop_reference=layer_drop_reference,
+                tri_conductance=(tri_conds[mesh_i] if mesh_i < len(tri_conds)
+                                 else None),
             )
             pieces.append(_write_piece(xys, tris, fields))
 

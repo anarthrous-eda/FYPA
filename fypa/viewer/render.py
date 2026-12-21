@@ -22,6 +22,7 @@ from fypa.viewer.display import (
     _LOG_ELIGIBLE_MODES,
     _LOG_SCALE_DECADES,
     _MODES,
+    mode_power_density,
     _slider_data_max,
     _SPIKE_PRONE_MODES,
     _VIA_CURRENT_MODE,
@@ -759,11 +760,14 @@ class _RenderMixin:
         else:
             sigma = solve_copper_conductivity(
                 self.metadata, self.solution.problem.layers[layer_index].name)
+            ls = self.solution.layer_solutions[layer_index]
             vs_parts = [
-                np.asarray(derive_fn(tris_local, pot, pd, conductance, n,
-                                     sigma),
-                           dtype=np.float64)
-                for (tris_local, pot, pd, n) in geom["_kept"]
+                np.asarray(derive_fn(
+                    tris_local, pot,
+                    mode_power_density(derive_fn, ls, mesh_i, pd, conductance),
+                    conductance, n, sigma), dtype=np.float64)
+                for mesh_i, (tris_local, pot, pd, n) in zip(
+                    geom["_kept_mesh_idx"], geom["_kept"], strict=True)
             ]
         vs = (np.concatenate(vs_parts) if vs_parts
               else np.empty(0, dtype=np.float64))

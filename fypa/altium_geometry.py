@@ -40,12 +40,14 @@ Geometry rules
   itself is the inter-layer resistor the loader adds, landing on the drill
   circle.
 * **Plane layers** (``stackup.is_plane``) are flooded with their net's copper
-  over the board outline, less each through feature's flash as Altium's
-  plane film draws it from the drilled hole: an antipad, a thermal relief, or
-  nothing for a Direct connection (see :func:`_plane_sheet_polygon`). A
-  **split**
-  plane (``(Multiple Nets)``) is flooded region by region, each region on its
-  own net (see :func:`_plane_net_sheets`).
+  over the board outline inset by the pullback, less the layer's split lines
+  (tracks and arcs drawn on it), less each through feature's flash as
+  Altium's plane film draws it from the drilled hole: an antipad, a thermal
+  relief, or nothing for a Direct connection (see
+  :func:`_plane_sheet_polygon`). A **split** plane (``(Multiple Nets)``, or
+  one whose split planes leave part of it uncovered) is flooded area by area,
+  each area on the net of the split plane over it, and an area under none is
+  no copper (see :func:`_split_plane_regions`).
 """
 from __future__ import annotations
 
@@ -89,9 +91,19 @@ from fypa.altium.extract import (
 log = logging.getLogger(__name__)
 
 
-# Padne's convention: conductivity stored in S/mm so that
+# FYPA's default copper conductivity at 20 °C: 5.95e4 S/mm (5.95e7 S/m).
+# The one place the default is written. Everything a solve starts from is
+# derived from it: the command line's module constants (below, and
+# fypa.altium.loader.COPPER_RESISTIVITY_OHM_MM for via barrels), the
+# viewer's default resistivity (SolveSettings) and the validation
+# references. A new default belongs here and nowhere else.
+DEFAULT_COPPER_CONDUCTIVITY_S_PER_MM: float = 5.95e4
+
+# The conductivity the next solve uses. Padne's convention: conductivity
+# stored in S/mm so that
 #   surface_conductance [S] = thickness [mm] × conductivity [S/mm]
-COPPER_CONDUCTIVITY_S_PER_MM: float = 5.95e4
+# SolveSettings.apply_to_modules overwrites it with the design's own value.
+COPPER_CONDUCTIVITY_S_PER_MM: float = DEFAULT_COPPER_CONDUCTIVITY_S_PER_MM
 
 # Per-layer conductivity overrides (S/mm), keyed by Altium layer id. A layer
 # missing from the map uses COPPER_CONDUCTIVITY_S_PER_MM. Patched in by
@@ -1287,6 +1299,52 @@ def _hole_plane_connect(
             own("plane_clearance_mm", proj.plane_clearance_mm))
 
 
+# Altium saves a plane layer's edge primitives (the tracks and arcs along the
+# board outline, twice the pullback wide) under this polygon index. Its film
+# draws the pullback from the outline itself, so they clear nothing more.
+PLANE_OUTLINE_POLYGON_INDEX = 0xFFFE
+
+
+def _plane_layer_clears(proj: ExtractedProject, layer_id: int
+                        ) -> list[shapely.geometry.base.BaseGeometry]:
+    """What a plane layer's own split lines clear: the tracks and arcs drawn
+    on the plane layer, each a gap of its own width on Altium's negative
+    film. Keepouts and the board-edge primitives clear nothing."""
+    def keep(p) -> bool:
+        return (p.layer_id == layer_id and not p.is_keepout and p.width_mm > 0
+                and getattr(p, "polygon_index", NO_POLYGON)
+                != PLANE_OUTLINE_POLYGON_INDEX)
+
+    return (_batch_buffer_tracks([t for t in proj.tracks if keep(t)])
+            + _batch_buffer_arcs([a for a in proj.arcs if keep(a)]))
+
+
+def _plane_base(proj: ExtractedProject, stackup
+                ) -> shapely.geometry.base.BaseGeometry | None:
+    """A plane layer's film before any hole: the board outline inset by the
+    plane's pullback, less the layer's split lines. None when the project
+    carries no usable board outline."""
+    pts = proj.board_outline
+    if len(pts) < 3:
+        return None
+    try:
+        base: shapely.geometry.base.BaseGeometry = shapely.geometry.Polygon(
+            [(p.x, p.y) for p in pts])
+    except Exception as e:  # pragma: no cover - defensive
+        log.warning("Plane sheet skipped: board-outline Polygon ctor failed (%s)", e)
+        return None
+    if not base.is_empty and not is_valid(base):
+        base = shapely.make_valid(base)
+
+    pullback = float(getattr(stackup, "plane_pullback_mm", 0.0) or 0.0)
+    if pullback > 0.0:
+        base = base.buffer(-pullback, join_style="mitre")
+    clears = _plane_layer_clears(proj, stackup.layer_id)
+    if clears and not base.is_empty:
+        base = base.difference(shapely.ops.unary_union(clears))
+    return base
+
+
 def _plane_sheet_polygon(
     proj: ExtractedProject,
     stackup,
@@ -1313,21 +1371,9 @@ def _plane_sheet_polygon(
 
     Returns None when the project carries no usable board outline.
     """
-    pts = proj.board_outline
-    if len(pts) < 3:
+    base = _plane_base(proj, stackup)
+    if base is None:
         return None
-    try:
-        base: shapely.geometry.base.BaseGeometry = shapely.geometry.Polygon(
-            [(p.x, p.y) for p in pts])
-    except Exception as e:  # pragma: no cover - defensive
-        log.warning("Plane sheet skipped: board-outline Polygon ctor failed (%s)", e)
-        return None
-    if not base.is_empty and not is_valid(base):
-        base = shapely.make_valid(base)
-
-    pullback = float(getattr(stackup, "plane_pullback_mm", 0.0) or 0.0)
-    if pullback > 0.0:
-        base = base.buffer(-pullback, join_style="mitre")
     if region is not None:
         base = base.intersection(region)
     if base.is_empty:
@@ -1474,31 +1520,85 @@ def _plane_sheet_polygon(
 
 
 def _split_plane_records(proj: ExtractedProject, stackup) -> list:
-    """The split-plane regions of a plane layer that is really split: its
-    regions carry another net than the plane's own, or the plane's net name
-    is no net (``(Multiple Nets)``). A plane whose only region is its own
-    net is flooded whole, as before."""
-    recs = [sp for sp in getattr(proj, "split_planes", ())
+    """The split-plane regions saved on a plane layer."""
+    return [sp for sp in getattr(proj, "split_planes", ())
             if sp.layer_id == stackup.layer_id]
-    own = _net_index_by_name(proj, stackup.plane_net_name)
-    if not recs or {sp.net_index for sp in recs} == {own}:
-        return []
-    return recs
+
+
+# A film area this small (mm²) under a split plane is round-off, not cover.
+_SPLIT_COVER_MM2 = 1e-6
+
+# {id(proj): (proj, {layer_id: regions})} for the most recent project, as
+# _net_name_index_cache: _plane_nets asks for the same layer many times.
+_split_regions_cache: dict[
+    int, tuple[ExtractedProject,
+               dict[int, dict[int, shapely.geometry.base.BaseGeometry]]]] = {}
 
 
 def _split_plane_regions(
     proj: ExtractedProject, stackup,
 ) -> dict[int, shapely.geometry.base.BaseGeometry]:
     """Per-net copper area of a split plane layer, before anti-pads; empty
-    when the layer is not split.
+    when the layer is flooded whole on its own net.
 
-    A point belongs to the smallest split-plane polygon that contains it (an
-    island drawn inside a larger region is cut out of it, as Altium pours
-    it), so the polygons are claimed smallest first. The split lines are
-    already the gaps between neighbouring outlines."""
+    Altium's film is the board inset by the pullback, less the layer's split
+    lines; each separate area of it takes the net of the split plane saved
+    over it, and an area no split plane covers is no copper. The saved
+    outlines sit a little inside the film's edges (0.0968 mil inside the
+    pullback on one board), so they say which net an area carries, not where
+    its copper ends. An area that more than one split plane covers (a file
+    whose split lines are not saved) keeps the old reading: each net its own
+    outline, a point belonging to the smallest that contains it (an island
+    drawn inside a larger region is cut out of it). A layer whose every area
+    is its own net's is flooded whole."""
+    entry = _split_regions_cache.get(id(proj))
+    if entry is None or entry[0] is not proj:
+        entry = (proj, {})
+        _split_regions_cache.clear()          # keep only the current project
+        _split_regions_cache[id(proj)] = entry
+    found = entry[1].get(stackup.layer_id)
+    if found is None:
+        found = _split_plane_regions_uncached(proj, stackup)
+        entry[1][stackup.layer_id] = found
+    return found
+
+
+def _split_plane_regions_uncached(
+    proj: ExtractedProject, stackup,
+) -> dict[int, shapely.geometry.base.BaseGeometry]:
     recs = _split_plane_records(proj, stackup)
     if not recs:
         return {}
+    own = _net_index_by_name(proj, stackup.plane_net_name)
+    claimed = _claimed_split_regions(recs)
+    base = _plane_base(proj, stackup)
+    if base is None or base.is_empty:
+        # No film to divide: each region as saved, unless the plane is its
+        # own net's alone.
+        return {} if set(claimed) == {own} else claimed
+    pieces: dict[int, list[shapely.geometry.base.BaseGeometry]] = {}
+    whole = True
+    for area in _ensure_multipolygon(base).geoms:
+        cover = {net: area.intersection(geom).area for net, geom in claimed.items()}
+        nets = [net for net, a in cover.items() if a > _SPLIT_COVER_MM2]
+        if len(nets) == 1:
+            pieces.setdefault(nets[0], []).append(area)
+            whole = whole and nets[0] == own
+            continue
+        whole = False
+        for net in nets:
+            pieces.setdefault(net, []).append(area.intersection(claimed[net]))
+    if whole:
+        return {}
+    return {net: p[0] if len(p) == 1 else shapely.ops.unary_union(p)
+            for net, p in pieces.items()}
+
+
+def _claimed_split_regions(
+    recs: list,
+) -> dict[int, shapely.geometry.base.BaseGeometry]:
+    """Each net's split-plane outlines, a point belonging to the smallest
+    outline that contains it, so the polygons are claimed smallest first."""
     polys: list[tuple[float, int, shapely.geometry.base.BaseGeometry]] = []
     for sp in recs:
         if len(sp.outline) < 3:
@@ -1524,7 +1624,7 @@ def _split_plane_regions(
 def _plane_nets(proj: ExtractedProject, stackup) -> set[int]:
     """The nets a plane layer carries: its split regions' nets, or the one
     net its plane net name resolves to."""
-    split = {sp.net_index for sp in _split_plane_records(proj, stackup)}
+    split = set(_split_plane_regions(proj, stackup))
     if split:
         return split
     net = _net_index_by_name(proj, stackup.plane_net_name)
@@ -1539,8 +1639,9 @@ def _plane_net_sheets(
     wanted=None,
 ) -> dict[int, shapely.geometry.base.BaseGeometry]:
     """``{net_index: sheet}`` for one plane layer: the whole layer on its plane
-    net, or, for a split plane (``(Multiple Nets)``), one sheet per net from
-    its split-plane regions. ``wanted(net)`` (optional) skips nets the caller
+    net, or, for a split plane (``(Multiple Nets)``, or split planes that
+    leave part of the layer uncovered), one sheet per net from its
+    split-plane regions. ``wanted(net)`` (optional) skips nets the caller
     has no use for before any sheet is built.
 
     Read as one net, a split plane is no copper at all (``(Multiple Nets)`` is

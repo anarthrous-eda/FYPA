@@ -375,6 +375,9 @@ sensed load reads ~0 drop and the source pins read high - compare a
 locally-sensed source, whose pins hold `PDN_V` and whose load sees the
 drop. A sense line carries no current. Sense pads that land on no
 meshed copper fall back to local sense for that side, with a warning.
+A sense part with no pad on the source's net may sit behind SERIES parts
+(a sense resistor, ferrite or load switch): FYPA follows the rail through
+them - see [Remote sense](04-regulators.md#remote-sense) on regulators.
 Indexed channels use `PDNn_SENSE_DES` and so on. Without the schematic,
 set it on a component-bound SOURCE or REGULATOR in the Board editor
 (*Sense DES* / *Sense N DES* and their pin lists - see

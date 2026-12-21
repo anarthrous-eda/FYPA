@@ -207,6 +207,28 @@ the OUT pins rise by the output copper's drop. See
 [Remote sense](01-sources-and-sinks.md#remote-sense-pdn_sense_des).
 For a regulator whose FB divider taps the rail at the far end, name the
 divider's top resistor (and its pin on the OUT net) as the sense point.
+
+The sense point may sit **behind SERIES parts**: an LDO sensing at the far
+pin of a sense resistor, or past a ferrite or load switch. If the sense
+part has no pad on the OUT net, FYPA follows the output through every part
+annotated `PDN_ROLE=SERIES` (resistors, load switches and conducting
+diodes, one or several in a row) and senses where it lands. The solve then
+holds `PDN_V` at that pad exactly, and the OUT pins sit above it by the
+drop across the parts and the copper. The report names the sense part,
+and the command line's load summary lists the parts FYPA went through.
+The same works for the return sense through a low-side shunt.
+
+- Name the pin with `PDN_SENSE_PINS` when the sense part has pads on more
+  than one of those nets (a sense resistor itself has one pad each side).
+- The walk never crosses into the other output side or the regulator's
+  input, so a load's GND pad is not taken as its + sense point.
+- If no SERIES path joins the sense part to the OUT net, the regulator is
+  not solved and the error says so. Check that the part is on this rail,
+  and that every part between the output and the sense point has
+  `PDN_ROLE=SERIES` with its resistance.
+- This is for schematic parameters. A sense part in the Board editor or
+  on the Sources & Sinks tab must still have a pad on the OUT net.
+
 An editor regulator takes the same setting on the Board
 (Step 6c of [Section 2.3](02-sources-and-sinks-editor.md#23-attaching-a-source-or-sink-to-a-component))
 or on the [Sources & Sinks tab](05-viewer-tour.md#53-the-sources--sinks-tab).
@@ -466,6 +488,12 @@ FYPA keeps the same `VoltageRegulator` element, moves its ports to the
 **inductor cut**, and stamps MOSFET / shunt path currents as multiples of
 the regulator's output current. Without any `PATH` parts, behaviour is
 unchanged (internal FETs on the controller).
+
+A buck with an internal switch and a **diode** for its low side (a
+non-synchronous buck) needs no `PATH` parts either. Annotate the diode
+with `PDN_ROLE=FREEWHEEL` so that it, and not the switch pin, carries the
+off-time share of the inductor current: see
+[Section 3.5](03-series-elements.md#a-bucks-freewheel-diode-pdn_rolefreewheel).
 
 ### Controller (`REGULATOR`)
 

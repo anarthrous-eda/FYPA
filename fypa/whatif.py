@@ -370,13 +370,15 @@ def layer_vertex_field(solution, layer_index: int, derive_fn, sigma: float
     Concatenates the layer's meshes with the same skip rule the viewer uses
     (fewer than 3 vertices or no triangles), so a base layer's arrays line
     up vertex for vertex with the viewer's own."""
+    from fypa.viewer.display import mode_power_density
+
     ls = solution.layer_solutions[layer_index]
     conductance = solution.problem.layers[layer_index].conductance
     xy_parts, tri_parts, v_parts = [], [], []
     offset = 0
-    for xys, tris_local, pot, pd in zip(
+    for mesh_i, (xys, tris_local, pot, pd) in enumerate(zip(
         ls.vertex_xys, ls.triangles, ls.potentials, ls.power_densities,
-    ):
+    )):
         xys = np.asarray(xys)
         tris_local = np.asarray(tris_local)
         n = xys.shape[0]
@@ -384,9 +386,13 @@ def layer_vertex_field(solution, layer_index: int, derive_fn, sigma: float
             continue
         xy_parts.append(xys)
         tri_parts.append(tris_local + offset)
+        # As the heatmap does: Current Density takes each triangle's own
+        # conductance after an electro-thermal solve.
+        pd = mode_power_density(derive_fn, ls, mesh_i,
+                                None if pd is None else np.asarray(pd),
+                                conductance)
         v_parts.append(np.asarray(
-            derive_fn(tris_local, np.asarray(pot),
-                      None if pd is None else np.asarray(pd),
+            derive_fn(tris_local, np.asarray(pot), pd,
                       conductance, n, sigma), dtype=np.float64))
         offset += n
     if not xy_parts:

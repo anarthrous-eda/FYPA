@@ -13,6 +13,8 @@ Definitions used throughout the report
   an ideal return (single-net directive) is referenced to its source return.
 * **Drop** - setpoint minus the voltage at the load, so it includes both the
   supply and the return path; the return path's share is reported alongside.
+* **Peak current density** - the mean over the hottest 0.05 mm² of a layer's
+  copper (:func:`peak_density`), not the highest triangle.
 """
 from __future__ import annotations
 
@@ -28,11 +30,14 @@ from fypa.altium_geometry import (
     solve_copper_conductivity,
     volume_current_density,
 )
+from fypa.lean_solution import current_density_power
 from fypa.rail_currents import RailCurrents
 from fypa.rail_groups import compute_rail_groups
 from fypa.report import checks
 from fypa.report.model import (
     PASS,
+    PEAK_AREA_MM2,
+    PEAK_J_BASIS,
     SEVERITY_ORDER,
     DecouplingResult,
     LayerResult,
@@ -60,53 +65,135 @@ from fypa.solution_sampling import (
 
 log = logging.getLogger(__name__)
 
-# Peak current density is read at this percentile of the per-face values, the
-# same clip the viewer's colour scale uses: the raw maximum sits on a
-# pinned-voltage vertex (an FEM singularity) and would overstate the peak.
-_PEAK_PERCENTILE = 99.9
+# The local temperature estimate for a solve saved without a temperature
+# field reads the copper loss at this percentile of the per-face values.
+_HEAT_PERCENTILE = 99.9
 
 _SUPPLY_TERMS = {"SINK": ("P", "N"), "REGULATOR": ("IN_P", "IN_N")}
 
 
-def _peak_density(values: np.ndarray) -> float:
-    if values.size >= 100:
-        return float(np.percentile(values, _PEAK_PERCENTILE))
-    return float(values.max())
+def hottest_area(values: np.ndarray, areas: np.ndarray,
+                 area_mm2: float = PEAK_AREA_MM2
+                 ) -> tuple[np.ndarray, np.ndarray]:
+    """The hottest triangles whose areas add up to ``area_mm2``.
+
+    Returns their indices, hottest first, and the area counted for each:
+    its own, except the last, which is counted only as far as it is needed
+    to reach ``area_mm2``. Copper smaller than ``area_mm2`` is returned
+    whole. A value that is not finite counts as zero.
+    """
+    n = int(values.size)
+    k = min(n, 512)
+    while True:
+        idx = (np.argpartition(values, n - k)[n - k:] if k < n
+               else np.arange(n))
+        if not np.isfinite(values[idx]).all():
+            # Non-finite values sort to the top, so any would show up here.
+            values = np.where(np.isfinite(values), values, 0.0)
+            continue
+        idx = idx[np.argsort(-values[idx], kind="stable")]
+        cum = np.cumsum(areas[idx])
+        if k >= n or cum[-1] >= area_mm2:
+            break
+        k = min(n, k * 8)
+    stop = int(np.searchsorted(cum, area_mm2)) + 1
+    if stop > idx.size:
+        return idx, areas[idx].astype(np.float64)
+    idx = idx[:stop]
+    counted = areas[idx].astype(np.float64)
+    counted[-1] -= cum[stop - 1] - area_mm2
+    return idx, counted
 
 
-def _check_peak_density(parts, densities, peak, marker):
-    """Audit the percentile without changing the saved field or its marker.
+def peak_density(values: np.ndarray, areas: np.ndarray,
+                 area_mm2: float = PEAK_AREA_MM2) -> float:
+    """The report's peak current density: the mean of the per-triangle
+    ``values`` over the hottest ``area_mm2`` of copper, wherever on the
+    layer that copper is.
+
+    It is tied to an area of copper, not to a count of triangles, so it
+    stops changing once the triangles at the hot spot are smaller than that
+    area:
+
+    * Beside a finite peak (a hole, a via, the inside of an arc) it reads
+      the peak, a little low: 4 % low beside a 2 mm hole.
+    * At a sharp inside corner, where the density rises without limit as
+      the inverse cube root of the distance ``r`` to the corner, it settles
+      at 1.2 times the density at ``r = sqrt(4 area / 3π)`` (0.146 mm for
+      0.05 mm²), where the highest triangle grows with every refinement.
+    * A triangle too small to hold any copper worth the name (a sliver left
+      by the mesher, whose gradient is round-off) carries no weight.
+
+    Where one triangle is larger than the area, this is that triangle's
+    value. See "Peak current density" in docs/validation.md.
+    """
+    if values.size == 0:
+        return 0.0
+    idx, counted = hottest_area(values, areas, area_mm2)
+    return _mean_over(values, idx, counted)
+
+
+def _mean_over(values: np.ndarray, idx: np.ndarray, counted: np.ndarray
+               ) -> float:
+    total = float(counted.sum())
+    hot = np.where(np.isfinite(values[idx]), values[idx], 0.0)
+    if total <= 0.0:
+        # No area to weight by (degenerate triangles only).
+        return float(hot.max()) if hot.size else 0.0
+    return float(np.dot(hot, counted) / total)
+
+
+def _flat_faces(parts, faces: np.ndarray | None = None) -> np.ndarray:
+    """True for each triangle whose three corner voltages are equal, over
+    all of a layer's triangles in ``parts`` order, or over the triangles
+    ``faces`` (indices into that order) only."""
+    out = np.zeros(sum(len(p[1]) for p in parts) if faces is None
+                   else faces.size, dtype=bool)
+    offset = 0
+    for _, tri, pot, *_ in parts:
+        n = len(tri)
+        if faces is None:
+            a, b, c = pot[tri].T
+            out[offset:offset + n] = (a == b) & (a == c)
+        else:
+            here = np.flatnonzero((faces >= offset) & (faces < offset + n))
+            if here.size:
+                a, b, c = pot[tri[faces[here] - offset]].T
+                out[here] = (a == b) & (a == c)
+        offset += n
+    return out
+
+
+def _check_peak_density(parts, densities, areas, peak, hot=None):
+    """Audit the peak without changing the saved field.
 
     The linear voltage interpolant is constant when all three corner
     voltages are equal. The historical gradient formula can nevertheless
     produce large spurious currents by cancellation on very small faces.
-    Only faces at or above the lower percentile bracket can move the result.
+    Only faces in the hottest area (``hot``, when the caller has it) can
+    move the result, and one that holds next to no area cannot move it far.
     """
     if not peak > 0:
         return peak
-    lower = densities[marker]
-    offset = 0
-    for _, tri, pot, *_ in parts:
-        section = densities[offset:offset + len(tri)]
-        offset += len(tri)
-        high = np.flatnonzero((section >= lower) & (section > 0))
-        if high.size:
-            a, b, c = pot[tri[high]].T
-            if np.any((a == b) & (a == c)):
-                break
-    else:
+    idx = hottest_area(densities, areas)[0] if hot is None else hot
+    if not np.any(_flat_faces(parts, idx) & (densities[idx] > 0)):
         return peak
-
-    # A suspect maximum alone proves little. Recompute the same statistic
-    # over the same faces, including all zero-gradient triangles at zero.
+    # Recompute the same statistic with every zero-gradient triangle at zero.
     checked = densities.copy()
-    offset = 0
-    for _, tri, pot, *_ in parts:
-        section = checked[offset:offset + len(tri)]
-        offset += len(tri)
-        a, b, c = pot[tri].T
-        section[(a == b) & (a == c)] = 0.0
-    return _peak_density(checked)
+    checked[_flat_faces(parts)] = 0.0
+    return peak_density(checked, areas)
+
+
+def _peak_marker(values: np.ndarray, idx: np.ndarray, counted: np.ndarray
+                 ) -> int:
+    """The triangle the peak is marked at: the hottest in the hottest area,
+    once the first hundredth of that area is passed. A sliver whose value is
+    round-off holds far less than that, so it cannot take the marker."""
+    if idx.size == 0:
+        return 0
+    cum = np.cumsum(counted)
+    at = int(np.searchsorted(cum, 0.01 * cum[-1]))
+    return int(idx[min(at, idx.size - 1)])
 
 
 def build_report(
@@ -179,9 +266,13 @@ def build_report(
         except Exception:
             fypa_version = "?"
 
+    from fypa.selfcheck import for_report as self_check_for_report
     from fypa.solve_quality import quality_note
     mesher = metadata.get("mesher_config") or {}
     quality = str(mesher.get("quality", "standard" if mesher else ""))
+    # The conservation check that ran when the solve was packaged (or "not
+    # available" for a solve saved without one).
+    self_check = self_check_for_report(solution)
     report = Report(
         project_name=str(metadata.get("project_name") or "Untitled"),
         prjpcb_path=str(metadata.get("prjpcb_path") or ""),
@@ -191,7 +282,8 @@ def build_report(
         settings=settings,
         rails=rails,
         design_findings=checks.design_findings(metadata, solution,
-                                               solve_stale),
+                                               solve_stale, self_check),
+        self_check=self_check,
         solve_stale=solve_stale,
         source_kind=source_kind,
         analyses=_analyses_label(rails, metadata),
@@ -477,9 +569,9 @@ class _Context:
         loss = 0.0
         v_min = (math.inf, None)
         v_max = (-math.inf, None)
-        j_faces, j_xy = [], []
-        for xys, tri, pot, pd in zip(ls.vertex_xys, ls.triangles,
-                                     ls.potentials, ls.power_densities):
+        j_faces, j_xy, j_area = [], [], []
+        for mesh_i, (xys, tri, pot, pd) in enumerate(zip(
+                ls.vertex_xys, ls.triangles, ls.potentials, ls.power_densities)):
             xys = np.asarray(xys)
             tri = np.asarray(tri)
             pot = np.asarray(pot, dtype=np.float64)
@@ -500,22 +592,28 @@ class _Context:
             pd_arr = (np.asarray(pd, dtype=np.float64) if pd is not None
                       else np.zeros(tri.shape[0]))
             loss += float(np.nansum(pd_arr * area))
-            j_faces.append(np.sqrt(np.maximum(pd_arr * cond, 0.0)) * j_scale)
+            # Each triangle's own conductance after an electro-thermal solve.
+            j = np.sqrt(np.maximum(
+                current_density_power(ls, mesh_i, pd_arr, cond) * cond, 0.0)) * j_scale
+            j_faces.append(j)
             j_xy.append(p.mean(axis=1))
-            parts.append((xys, tri, pot, pd_arr, cond, j_scale))
+            j_area.append(area)
+            parts.append((xys, tri, pot, pd_arr, j))
         if not parts:
             self._layer_cache[key] = None
             return None
         j_all = np.concatenate(j_faces)
         xy_all = np.concatenate(j_xy)
-        peak = _peak_density(j_all)
-        under = np.flatnonzero(j_all <= peak)
-        i_pk = int(under[np.argmax(j_all[under])]) if under.size else 0
+        area_all = np.concatenate(j_area)
+        hot, counted = hottest_area(j_all, area_all)
+        peak = _mean_over(j_all, hot, counted)
+        i_pk = _peak_marker(j_all, hot, counted)
         stats = {
             "parts": parts, "loss": loss, "v_min": v_min[0],
             "v_min_xy": v_min[1], "v_max": v_max[0], "v_max_xy": v_max[1],
             "peak_j": peak,
-            "checked_peak_j": _check_peak_density(parts, j_all, peak, i_pk),
+            "checked_peak_j": _check_peak_density(parts, j_all, area_all,
+                                                  peak, hot),
             "peak_j_xy": (float(xy_all[i_pk, 0]), float(xy_all[i_pk, 1])),
         }
         self._layer_cache[key] = stats
@@ -864,7 +962,7 @@ class _Context:
                 continue
             pds = np.concatenate([p[3] for p in st["parts"]])
             if pds.size:
-                pk = (float(np.percentile(pds, _PEAK_PERCENTILE))
+                pk = (float(np.percentile(pds, _HEAT_PERCENTILE))
                       if pds.size >= 100 else float(pds.max()))
                 peak_pd = max(peak_pd, pk)
         # Local lumped model, as in the solve: ΔT = p · 1e6 / h
@@ -913,7 +1011,7 @@ class _Context:
                 if phys != drop_layer:
                     continue
                 st = self.layer_stats(phys, net)
-                for xys, tri, pot, _pd, _c, _js in (st or {}).get("parts", []):
+                for xys, tri, pot, _pd, _j in (st or {}).get("parts", []):
                     # ``setpoint`` is a size; the drop is towards 0 V.
                     drop = setpoint - rail.polarity * (pot - src_ret)
                     parts.append((xys, tri, drop[tri].mean(axis=1)))
@@ -946,10 +1044,8 @@ class _Context:
             if phys != top.layer:
                 continue
             st = self.layer_stats(phys, net)
-            for xys, tri, _pot, pd, cond, j_scale in (st or {}).get(
-                    "parts", []):
-                parts.append((xys, tri,
-                              np.sqrt(np.maximum(pd * cond, 0.0)) * j_scale))
+            for xys, tri, _pot, _pd, j in (st or {}).get("parts", []):
+                parts.append((xys, tri, j))
         marker = None
         if top.peak_j_xy:
             marker = (top.peak_j_xy[0], top.peak_j_xy[1],
@@ -960,7 +1056,7 @@ class _Context:
             vmax=top.peak_j_a_per_mm2, marker=marker)
         rail.captions["j_map"] = (
             f"Current density on {top.layer}. The scale is clipped at the "
-            f"{_PEAK_PERCENTILE:g}th percentile so pin singularities don't "
+            f"layer's peak ({PEAK_J_BASIS}) so pin singularities don't "
             "hide the rest of the copper.")
 
 
@@ -1055,6 +1151,7 @@ def _setup_rows(metadata: dict, solution, settings: ReportSettings,
                  "pin. Drop = setpoint minus that voltage, so it includes the "
                  "return path. Load current = sum of the rail's sinks plus "
                  "the estimated input current of any regulator it feeds. "
+                 f"Peak |J| = {PEAK_J_BASIS}, not the highest triangle. "
                  "Worst case = the solved voltage moved by the supply's "
                  "range: down by nominal minus minimum; up to the setpoint "
                  "plus maximum minus nominal (the rail lightly loaded). An "

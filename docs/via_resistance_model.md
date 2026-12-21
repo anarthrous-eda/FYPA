@@ -158,7 +158,7 @@ resistivity is within an order of magnitude of copper.
 | `L_hop` - hop length             | Distance between layer **centres** in the Altium stackup                     | No directly, but follows from stackup edits in the viewer   |
 | `t` - plating thickness          | Properties → Board → *Via plating* per via type (see [Plating by via type](#plating-by-via-type)) | **Yes**                                      |
 | `ρ_cu(T)` - copper resistivity   | Derived from `ρ₂₀`, `α`, `T`: `ρ(T) = ρ₂₀ * (1 + α*(T − 20))`               | **Yes** - via the three fields below                        |
-| `ρ₂₀` - resistivity at 20 °C     | Properties → Board → *Copper resistivity (at 20 °C)* (default 1.68 µΩ·cm)          | **Yes**                                                     |
+| `ρ₂₀` - resistivity at 20 °C     | Properties → Board → *Copper resistivity (at 20 °C)* (default 1.68067 µΩ·cm, which is 5.95 × 10⁷ S/m) | **Yes**                                                     |
 | `α` - temperature coefficient    | Properties → Board → *Copper temperature coefficient α* (default 0.00393 /°C)      | **Yes**                                                     |
 | `T` - board temperature          | Properties → Board → Thermal → *Board temperature* (default 20 °C)                           | **Yes**                                                     |
 | Fallback `R` (per hop)           | Properties → Analysis → Model → *Fallback via resistance* (default 1.0 mΩ)                    | **Yes**                                                     |
@@ -364,7 +364,7 @@ does not trigger an immediate re-solve; press **Re-run Solver** to apply.
 | Setting                                | Default          | Affects                                                              |
 |----------------------------------------|------------------|----------------------------------------------------------------------|
 | Board temperature                      | 20 °C            | `ρ_cu(T)` → both via R and copper sheet conductivity                 |
-| Copper resistivity (at 20 °C)          | 1.68 µΩ·cm       | `ρ₂₀` reference                                                       |
+| Copper resistivity (at 20 °C)          | 1.68067 µΩ·cm    | `ρ₂₀` reference (5.95 × 10⁷ S/m)                                      |
 | Copper temperature coefficient α       | 0.00393 /°C      | Slope of `ρ(T)` vs temperature                                       |
 | Via plating: through / PTH             | 0.025 mm         | `t` of through vias and component plated holes                       |
 | Via plating: blind                     | 0.025 mm         | `t` of blind vias                                                    |

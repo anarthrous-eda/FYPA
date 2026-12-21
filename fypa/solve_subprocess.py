@@ -329,16 +329,31 @@ def result_root() -> str | None:
 
 def _fallback_result_dirs(first: str | None) -> list[str]:
     """Other folders to try when ``first`` (the result file's folder) can't
-    take it: FYPA's own folder and the system temp folder, whichever ``first``
-    is not in."""
-    out = []
-    first_n = os.path.normcase(os.path.abspath(first)) if first else ""
+    take it: FYPA's own folder and the system temp folder, without the one
+    ``first`` was made in.
+
+    Only that one is left out. Where one of the two lies inside the other
+    (FYPA's folder under the temp folder: a cache folder in /tmp, a sandboxed
+    profile) ``first`` is inside both, and leaving both out would leave no
+    file to fall back to. The inner one is then the folder already tried and
+    the outer one is still offered."""
+    def norm(path: str) -> str:
+        # No trailing separator, so a drive root compares like any folder.
+        return os.path.normcase(os.path.abspath(path)).rstrip(os.sep)
+
+    dirs: list[str] = []
     for d in (default_result_root(), tempfile.gettempdir()):
-        d_n = os.path.normcase(os.path.abspath(d))
-        if first_n and (first_n == d_n or first_n.startswith(d_n + os.sep)):
-            continue
-        out.append(d)
-    return out
+        if norm(d) not in map(norm, dirs):
+            dirs.append(d)
+    if not first:
+        return dirs
+    first_n = norm(first)
+    holding = [norm(d) for d in dirs
+               if first_n == norm(d) or first_n.startswith(norm(d) + os.sep)]
+    if not holding:
+        return dirs
+    tried = max(holding, key=len)        # the innermost: where first was made
+    return [d for d in dirs if norm(d) != tried]
 
 
 def _write_result_file(path: str, lean, metadata) -> None:

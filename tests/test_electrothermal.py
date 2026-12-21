@@ -264,3 +264,158 @@ def test_anderson_steps_and_restart():
     x2 = acc.step(x1, grown)                  # the mismatch grew
     assert acc.restarts == 1 and acc._df == []
     np.testing.assert_allclose(x2, x1 + 0.7 * grown)
+
+
+# --- What is saved with an electro-thermal solve --------------------------------
+#
+# The loop ends with one conductance per triangle, the heated copper's, and
+# the voltages are solved with it. The saved power density, and everything
+# read from it, has to be that copper's too. Worked out with the layer's
+# unheated conductance it reads high by 1 + alpha * rise: 10 % on this strip.
+
+_HEATED = {"enabled": True, "heat_transfer_w_per_m2k": 20.0,
+           "alpha_per_c": ALPHA, "max_iterations": 40, "tolerance_c": 1e-4}
+
+
+def _triangles(sol):
+    """Every triangle of a one-layer solve: ``(area, |grad V|^2, saved power
+    density, saved conductance, saved rise, potentials)``. The gradient is
+    taken here from voltage differences, not with the solver's kernel."""
+    (ls,) = sol.layer_solutions
+    area, grad_sq, power, cond, rise, volts = [], [], [], [], [], []
+    for i, msh in enumerate(ls.meshes):
+        xy = np.asarray(msh._source_xys, np.float64)
+        tris = np.asarray(msh._source_tris, np.int64)
+        v = np.asarray(ls.potentials[i].values, np.float64)
+        ax, ay = (xy[tris[:, 0]] - xy[tris[:, 2]]).T
+        bx, by = (xy[tris[:, 1]] - xy[tris[:, 2]]).T
+        da, db = v[tris[:, 0]] - v[tris[:, 2]], v[tris[:, 1]] - v[tris[:, 2]]
+        det = ax * by - bx * ay
+        area.append(0.5 * np.abs(det))
+        grad_sq.append(((by * da - ay * db) ** 2 + (ax * db - bx * da) ** 2) / det ** 2)
+        power.append(np.asarray(ls.power_densities[i].values, np.float64))
+        cond.append(np.asarray(ls.tri_conductances[i], np.float64))
+        rise.append(np.asarray(ls.temperature_rises[i].values, np.float64))
+        volts.append(v)
+    return tuple(np.concatenate(part) for part in (area, grad_sq, power, cond, rise, volts))
+
+
+def _assert_saved_fields_are_the_heated_coppers(sol, current_a, sheet_s):
+    area, grad_sq, power, cond, rise, volts = _triangles(sol)
+    assert rise.max() > 5.0
+    # The conductance the solve ended with: the layer's at each triangle's
+    # own temperature (the ambient is the 20 C reference).
+    np.testing.assert_allclose(cond, sheet_s / (1.0 + ALPHA * rise), rtol=1e-12)
+    # Triangle by triangle the saved density is that conductance times
+    # |grad V|^2 ...
+    np.testing.assert_allclose(power, cond * grad_sq, rtol=1e-10, atol=0.0)
+    # ... so its sum is the power the source puts in.
+    power_in = current_a * float(volts.max() - volts.min())
+    assert float(np.sum(power * area)) == pytest.approx(power_in, rel=1e-9)
+    # The unheated conductance would not balance.
+    assert float(np.sum(sheet_s * grad_sq * area)) > 1.03 * power_in
+
+
+def test_saved_power_density_is_the_heated_coppers(caplog, monkeypatch):
+    """On a first solve, on a value-only re-solve (mesh and Laplacian from
+    the cache) and on a re-solve with another copper weight (mesh from the
+    cache, Laplacian rebuilt)."""
+    import sys
+
+    cfg = S.ThermalConfig(**_HEATED)
+    S.free_mesh_assembly_cache()
+    with caplog.at_level("INFO", logger="pdnsolver.solver"):
+        first, _ = _solve_strip(thermal=cfg)
+        assert "Reusing" not in caplog.text
+        _assert_saved_fields_are_the_heated_coppers(first, CURRENT_A, _CU)
+
+        again, _ = _solve_strip(current_a=1.5, thermal=cfg)
+        assert "value-only re-solve" in caplog.text
+        _assert_saved_fields_are_the_heated_coppers(again, 1.5, _CU)
+
+        monkeypatch.setattr(sys.modules[__name__], "_CU", 1.5 * _CU)
+        thicker, _ = _solve_strip(thermal=cfg)
+        assert "rebuilding Laplacian" in caplog.text
+        _assert_saved_fields_are_the_heated_coppers(thicker, CURRENT_A, _CU)
+    S.free_mesh_assembly_cache()
+
+
+def test_isothermal_solve_saves_the_layers_own_conductance():
+    """No per-triangle conductance, and the density is the layer's times
+    |grad V|^2: the electro-thermal branch is not taken."""
+    S.free_mesh_assembly_cache()
+    sol, _ = _solve_strip()
+    (ls,) = sol.layer_solutions
+    assert ls.tri_conductances == []
+    for i, msh in enumerate(ls.meshes):
+        expected = S._power_density_kernel(
+            np.asarray(msh._source_xys), np.asarray(msh._source_tris),
+            np.asarray(ls.potentials[i].values), _CU)
+        assert ls.power_densities[i].values.tobytes() == expected.tobytes()
+
+
+def test_readers_of_the_saved_map_see_the_heated_copper():
+    """A set current along a uniform strip: the current density is I / (W t)
+    whatever the temperature, and the copper loss is the power put in. Read
+    through the heatmap's values, the Nodes table, the report's layer
+    figures, What-If's loss and the ParaView fields."""
+    from fypa import whatif
+    from fypa.lean_solution import current_density_power, to_lean_solution
+    from fypa.report.collect import _Context
+    from fypa.report.model import ReportSettings
+    from fypa.solution_sampling import SolutionSampler, compute_node_rows
+    from fypa.viewer.display import _current_density_per_vertex
+    from pdnsolver.vtu_fields import per_vertex_fields
+
+    S.free_mesh_assembly_cache()
+    sol, _ = _solve_strip(thermal=S.ThermalConfig(**_HEATED))
+    assert sol.solver_info.max_temperature_rise_c > 20.0
+    lean = to_lean_solution(sol)
+    (ls,) = lean.layer_solutions
+    xy, tris, v = ls.vertex_xys[0], ls.triangles[0], ls.potentials[0]
+    exact_j = CURRENT_A / (WIDTH_MM * THICKNESS_MM)          # 28.57 A/mm^2
+    power_in = CURRENT_A * float(v.max() - v.min())
+    # Clear of the end pads, where the copper is cooler and carries nothing.
+    mid = (xy[:, 0] > 20.0) & (xy[:, 0] < 80.0)
+    # The conductivity the solve used, whatever a test before this left set.
+    metadata = {
+        "stackup": [{"name": "strip", "layer_id": 1}],
+        "physics_constants": {"copper_conductivity_S_per_mm": SIGMA_S_PER_MM},
+        "directives": [{"role": "SINK", "designator": "U1", "terminals": {"P": {
+            "pins": [{"layer_id": 1, "net": "", "pad": "1"}]}}}],
+    }
+    centre = int(np.argmin(np.hypot(xy[:, 0] - LENGTH_MM / 2, xy[:, 1] - WIDTH_MM / 2)))
+    pin = metadata["directives"][0]["terminals"]["P"]["pins"][0]
+    pin["x_mm"], pin["y_mm"] = float(xy[centre, 0]), float(xy[centre, 1])
+
+    # The heatmap (What-If's difference view builds its values the same way).
+    _xy, _tris, heat = whatif.layer_vertex_field(
+        lean, 0, _current_density_per_vertex, SIGMA_S_PER_MM)
+    np.testing.assert_allclose(heat[mid], exact_j, rtol=1e-6)
+    # The Nodes table.
+    sampler = SolutionSampler(lean, metadata)
+    (row,) = compute_node_rows(sampler, {})
+    assert row["current_density"] == pytest.approx(exact_j, rel=1e-6)
+    # The report: copper loss, and the per-triangle figures behind its peak.
+    ctx = _Context(sampler, metadata, [], {}, {}, {}, ReportSettings())
+    stats = ctx.layer_stats("strip", "")
+    assert stats["loss"] == pytest.approx(power_in, rel=1e-9)
+    ((txy, ttri, _pot, _pd, face_j),) = stats["parts"]
+    cx = txy[ttri].mean(axis=1)[:, 0]
+    np.testing.assert_allclose(face_j[(cx > 20.0) & (cx < 80.0)], exact_j, rtol=1e-6)
+    # What-If's copper loss.
+    assert whatif.total_copper_loss_w(lean) == pytest.approx(power_in, rel=1e-9)
+    # The ParaView export's fields.
+    fields = per_vertex_fields(
+        tris, v, ls.power_densities[0], _CU, copper_conductivity=SIGMA_S_PER_MM,
+        tri_conductance=ls.tri_conductances[0])
+    np.testing.assert_allclose(fields["current_density"][mid], exact_j, rtol=1e-6)
+    np.testing.assert_allclose(fields["sheet_current_density"][mid],
+                               CURRENT_A / WIDTH_MM, rtol=1e-6)
+
+    # Any other solve has no per-triangle conductance: the readers are handed
+    # the saved density itself.
+    S.free_mesh_assembly_cache()
+    plain = to_lean_solution(_solve_strip()[0]).layer_solutions[0]
+    saved = plain.power_densities[0]
+    assert current_density_power(plain, 0, saved, _CU) is saved

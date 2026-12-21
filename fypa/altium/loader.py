@@ -56,6 +56,7 @@ from fypa.altium.extract import (
 )
 import dataclasses
 from fypa.altium_geometry import (
+    DEFAULT_COPPER_CONDUCTIVITY_S_PER_MM,
     GeometryLayer,
     _batch_pad_outer_shapes,
     _is_multilayer_copper,
@@ -134,10 +135,19 @@ def plating_summary(phys: dict) -> str:
             f"micro {_um('plating_microvia_mm')} µm")
 
 
-# Same conductivity used by the plane-sheet model (5.95e4 S/mm == 5.95e7 S/m
-# for annealed copper). Resistivity in ohm·mm so that L_hop [mm] / A [mm^2]
-# yields R in ohms directly.
-COPPER_RESISTIVITY_OHM_MM: float = 1.0 / 5.95e4
+# Same conductivity used by the plane-sheet model: both come from
+# fypa.altium_geometry.DEFAULT_COPPER_CONDUCTIVITY_S_PER_MM (5.95e4 S/mm ==
+# 5.95e7 S/m). Resistivity in ohm·mm so that L_hop [mm] / A [mm^2] yields R
+# in ohms directly. SolveSettings.apply_to_modules overwrites it.
+COPPER_RESISTIVITY_OHM_MM: float = 1.0 / DEFAULT_COPPER_CONDUCTIVITY_S_PER_MM
+
+# The same default as the viewer shows it, a resistivity at 20 °C in µΩ·cm:
+# 1e5 / 5.95e4 = 1.680672... (1 Ω·mm = 1e5 µΩ·cm). A SolveSettings left at
+# its defaults therefore gives back exactly the conductivity above, so a
+# command line solve (which leaves the module constants alone) and a viewer
+# solve (which applies its SolveSettings) start from the same copper.
+DEFAULT_COPPER_RESISTIVITY_20C_MICROOHM_CM: float = (
+    1.0e5 / DEFAULT_COPPER_CONDUCTIVITY_S_PER_MM)
 
 # Fallback per-hop resistance used only when the via geometry is missing
 # (drill diameter == 0, no stackup z-data, plating fills the hole, etc.).
@@ -281,9 +291,12 @@ class SolveSettings:
     every layer.
     """
 
-    # Copper electrical model
+    # Copper electrical model. The default resistivity is FYPA's default
+    # conductivity (5.95e7 S/m) written as a resistivity, about 1.68067
+    # µΩ·cm, so the defaults give exactly that conductivity.
     temperature_c: float = 20.0
-    copper_resistivity_20c_microohm_cm: float = 1.68
+    copper_resistivity_20c_microohm_cm: float = (
+        DEFAULT_COPPER_RESISTIVITY_20C_MICROOHM_CM)
     copper_temp_coefficient_per_c: float = 0.00393
     # Per-layer resistivity overrides at 20 °C (µΩ·cm), keyed by Altium
     # layer id. A layer missing from the map uses the board-wide value above.
@@ -5987,6 +6000,61 @@ def _split_prebuilt_per_net_layers(
     return active, done
 
 
+def _regulators_fed_through_series(directives, nets) -> list[tuple[str, str]]:
+    """``(regulator designator, input net)`` for every REGULATOR whose input
+    net also has a SERIES element on it (a ferrite bead, a fuse, an
+    inductor's DCR), once per regulator and net.
+
+    The regulator's input current then flows through that element as well as
+    the loads on the net, which :func:`build_problem` warns about: the
+    element drops more than its annotated loads alone would predict.
+
+    An external-FET or multi-phase stage is not such a case. Its PATH parts
+    reach the solve as SERIES elements too (the high-side FETs, a boost's
+    inductor, a shunt in the inductor chain: see
+    :func:`fypa.altium.smps_stage.finalize_smps_stages`), and the element
+    itself is moved onto the output-side part, with IN_P on that part's
+    switch-node pad. Read literally, every such stage has "IN_P on a net fed
+    through a SERIES element": its own switch node, fed through its own
+    high-side FET. So:
+
+    * a SERIES element with a pad on a regulator's switch node (SW1, SW2 or
+      a phase net) is part of that regulator's stage and is left out, and
+    * a stage's input is where the user put it, its VIN-side pads
+      (``vin_sense_p``), not the switch node the element was moved to.
+
+    A SERIES element between the supply and such a stage's VIN is still
+    reported.
+    """
+    def net_name(idx: int) -> str:
+        return nets[idx].name if 0 <= idx < len(nets) else "?"
+
+    regulators = [d for d in directives if isinstance(d, RegulatorSpec)]
+    switch_nodes = {
+        name.strip().upper()
+        for d in regulators
+        for name in (d.sw1_net, d.sw2_net, *d.phase_nets) if name}
+    # The nets on either side of each SERIES element: nothing here says
+    # which side is fed from which.
+    series_nets: set[str] = set()
+    for d in directives:
+        if not isinstance(d, ResistorSpec):
+            continue
+        on = {net_name(pin.net_index) for pin in (*d.p.pins, *d.n.pins)}
+        if any(name.strip().upper() in switch_nodes for name in on):
+            continue
+        series_nets |= on
+    found: list[tuple[str, str]] = []
+    for d in regulators:
+        in_p = d.in_p
+        if d.cut_resistance is not None and d.vin_sense_p is not None:
+            in_p = d.vin_sense_p
+        for in_net in dict.fromkeys(net_name(pin.net_index) for pin in in_p.pins):
+            if in_net in series_nets:
+                found.append((d.designator, in_net))
+    return found
+
+
 # Thousands of small networks, connections and resistors, all kept by the
 # result: a full collection partway through finds nothing to free and cost
 # 0.3 s on large boards. Restore the caller's GC state on exit.
@@ -6516,34 +6584,20 @@ def build_problem(
     # and is NOT counted in "Total active sink current", so the SERIES
     # element will show a much larger voltage drop than the annotated sinks
     # alone would predict - which can make the whole downstream rail look
-    # wrong. This is correct FEM behaviour but surprises most users.
-    _nets = loaded.extracted.nets
-    def _net_name_s(idx: int) -> str:
-        return _nets[idx].name if 0 <= idx < len(_nets) else "?"
-    # Collect nets that are the "output" side of any SERIES directive.
-    series_output_nets: set[str] = set()
-    for d in loaded.annotations.directives:
-        if isinstance(d, ResistorSpec):
-            for pin in d.p.pins:
-                series_output_nets.add(_net_name_s(pin.net_index))
-            for pin in d.n.pins:
-                series_output_nets.add(_net_name_s(pin.net_index))
-    # Flag any REGULATOR whose IN_P net is also a SERIES output net.
-    for d in loaded.annotations.directives:
-        if not isinstance(d, RegulatorSpec):
-            continue
-        for pin in d.in_p.pins:
-            in_net = _net_name_s(pin.net_index)
-            if in_net in series_output_nets:
-                log.warning(
-                    "REGULATOR %s: IN_P is on net %r, which is also fed "
-                    "through a SERIES element. The regulator's input current "
-                    "flows back through that SERIES element and is NOT counted "
-                    "in 'Total active sink current'. If the SERIES element "
-                    "shows an unexpectedly large voltage drop, the regulator "
-                    "input current is the cause.",
-                    d.designator, in_net,
-                )
+    # wrong. This is correct FEM behaviour but surprises most users. (The
+    # FETs and inductors of an external-FET or multi-phase stage are part of
+    # the regulator, not a feed to it, and are not reported.)
+    for reg_designator, in_net in _regulators_fed_through_series(
+            loaded.annotations.directives, loaded.extracted.nets):
+        log.warning(
+            "REGULATOR %s: IN_P is on net %r, which is also fed "
+            "through a SERIES element. The regulator's input current "
+            "flows back through that SERIES element and is NOT counted "
+            "in 'Total active sink current'. If the SERIES element "
+            "shows an unexpectedly large voltage drop, the regulator "
+            "input current is the cause.",
+            reg_designator, in_net,
+        )
 
     # Re-emit physical bridges from auto-absorbed low-Ω SERIES directives.
     # The user's R2-style "0Ω jumper between two named-but-physically-

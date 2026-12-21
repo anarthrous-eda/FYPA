@@ -18,6 +18,8 @@ from fypa.report.model import (
     DETAIL_LEVELS,
     FAIL,
     PASS,
+    PEAK_AREA_MM2,
+    PEAK_J_BASIS,
     SECTIONS,
     UNCHECKED,
     WARN,
@@ -26,6 +28,7 @@ from fypa.report.model import (
     RailReport,
     Report,
 )
+from fypa.selfcheck import report_rows as self_check_rows
 
 _CHIP_CLASS = {FAIL: "fail", WARN: "warn", PASS: "pass", UNCHECKED: "na"}
 _CHIP_WORD = {FAIL: "FAIL", WARN: "WARN", PASS: "PASS", UNCHECKED: "UNCHECKED"}
@@ -83,6 +86,18 @@ def fmt_xy(xy) -> str:
 
 def fmt_j(j: float | None) -> str:
     return "-" if j is None else f"{j:.3g} A/mm²"
+
+
+# What the report's peak current density is, for the notes under the summary
+# and the copper layer tables. The PDF prints the same sentences.
+PEAK_J_SUMMARY_NOTE = f"Peak |J| is {PEAK_J_BASIS}, not the highest triangle."
+PEAK_J_LAYER_NOTE = (
+    "Peak |J| is the mean current density over the hottest "
+    f"{PEAK_AREA_MM2:g} mm² of the rail's copper on the layer (about the "
+    "area of a 0.25 mm hole), not the highest triangle, so a hot spot "
+    "smaller than that reads lower than its highest point.")
+# Under the headline number on a rail's page.
+PEAK_J_TILE_NOTE = f"mean over hottest {PEAK_AREA_MM2:g} mm²"
 
 
 def layer_peak_note(rail: RailReport) -> str:
@@ -266,7 +281,7 @@ def _summary(r: Report) -> str:
                'then by nominal voltage. Grey “no limit” and “not analysed” '
                'cells were not checked against anything, so they are not '
                'passes. Drop is measured from the setpoint and includes the '
-               'return path.</p>')
+               f'return path. {esc(PEAK_J_SUMMARY_NOTE)}</p>')
     out.append(_issue_list(r))
     return "\n".join(out)
 
@@ -505,7 +520,7 @@ def kpi_tiles(rail: RailReport) -> list[tuple[str, str, str, str]]:
                          else f" · {fmt_hz(dec.worst_f_hz)}")))
     elif rail.peak_j_a_per_mm2 is not None:
         tiles.append((WARN if "current-density" in codes else "", "Peak |J|",
-                      fmt_j(rail.peak_j_a_per_mm2), "current density"))
+                      fmt_j(rail.peak_j_a_per_mm2), PEAK_J_TILE_NOTE))
     return tiles
 
 
@@ -681,8 +696,7 @@ def _sec_layers(rail: RailReport, r: Report) -> str:
             '<th class="num">Loss</th><th class="num">Share</th></tr></thead>'
             f'<tbody>{rows}</tbody></table></div>'
             '<p class="note">V spread is the highest minus the lowest voltage '
-            'on the layer\'s rail copper. Peak |J| uses the 99.9th percentile '
-            'of face values, or the maximum below 100 faces.</p>'
+            f'on the layer\'s rail copper. {esc(PEAK_J_LAYER_NOTE)}</p>'
             + (f'<p class="note"><strong>{esc(note)}</strong></p>' if note else ''))
 
 
@@ -808,6 +822,11 @@ def _appendix(r: Report) -> str:
     out.append("<table><tbody>" + "".join(
         f'<tr><td style="width:190px">{esc(k)}</td><td>{esc(v)}</td></tr>'
         for k, v in rows) + "</tbody></table>")
+    if r.self_check is not None:
+        out.append('<h3 id="self-check">Solve self-check</h3>')
+        out.append("<table><tbody>" + "".join(
+            f'<tr><td style="width:190px">{esc(k)}</td><td>{esc(v)}</td></tr>'
+            for k, v in self_check_rows(r.self_check)) + "</tbody></table>")
     if r.stackup_rows:
         out.append("<h3>Stackup</h3>")
         out.append('<div class="scroll"><table><thead><tr><th>Layer</th>'

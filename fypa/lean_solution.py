@@ -95,6 +95,32 @@ class LeanSolution:
     sensitivity: dict = field(default_factory=dict)
 
 
+def current_density_power(layer_solution, mesh_i: int, power_density,
+                          conductance: float):
+    """The per-face density to take a mesh's current density from.
+
+    Every reader works the sheet current density out as ``sqrt(p * G)`` with
+    the layer's sheet conductance ``G``. That holds while every triangle has
+    that conductance. After an electro-thermal solve triangle ``k`` has its
+    own, lower, ``g_k`` (``tri_conductances``) and dissipates
+    ``p_k = g_k |grad V|^2``, so its sheet current density is
+    ``g_k |grad V| = sqrt(p_k * g_k)``. This returns ``p_k * g_k / G``, which
+    the readers' ``sqrt(p * G)`` turns into that figure, on a face or
+    averaged onto a vertex. Without per-triangle conductances it returns
+    ``power_density`` itself, so nothing changes for any other solve.
+
+    The copper loss needs no such step: it is ``power_density`` times area.
+    """
+    per_tri = getattr(layer_solution, "tri_conductances", None) or []
+    if power_density is None or mesh_i >= len(per_tri) or not conductance > 0.0:
+        return power_density
+    g = per_tri[mesh_i]
+    if g is None or len(g) != len(power_density):
+        return power_density
+    return np.asarray(power_density, dtype=np.float64) * (
+        np.asarray(g, dtype=np.float64) / conductance)
+
+
 @dataclass
 class _XYRows:
     coordinates: np.ndarray
@@ -376,6 +402,14 @@ def to_lean_solution(padne_solution) -> LeanSolution:
     else:
         info_dict = {k: getattr(raw_info, k) for k in dir(raw_info)
                      if not k.startswith("_") and not callable(getattr(raw_info, k))}
+    # The conservation self-check (fypa.selfcheck) needs the networks, which
+    # the lean form drops, so it runs here and its summary travels with the
+    # solve for the report. ``None`` when there is nothing to check.
+    if "self_check" not in info_dict:
+        from fypa.selfcheck import solve_time_check
+        self_check = solve_time_check(padne_solution)
+        if self_check is not None:
+            info_dict["self_check"] = self_check
     return LeanSolution(
         problem=lean_problem,
         layer_solutions=lean_layer_solutions,

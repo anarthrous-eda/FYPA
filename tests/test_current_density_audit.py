@@ -73,15 +73,15 @@ def test_sandbox_gradient_audit():
     )
     rows = [json.loads(line) for line in run.stdout.splitlines()]
     dc, thermal, coupled, control = rows
-    assert dc["mesh_sha256"] == thermal["mesh_sha256"] == coupled["mesh_sha256"]
-    assert control["mesh_sha256"] != dc["mesh_sha256"]
-    assert control["mesh"]["tiny"] == 0
+    # The mesher now leaves out seeds within a picometre of a copper edge
+    # (pdnsolver.mesh._drop_seeds_on_segments), so the control, which drops
+    # the 15 near-edge seeds itself, meshes exactly as production does.
+    assert (dc["mesh_sha256"] == thermal["mesh_sha256"] == coupled["mesh_sha256"]
+            == control["mesh_sha256"])
     for r in rows:
         mesh = r["mesh"]
         assert mesh["zero_area"] == 0
-        assert mesh["tiny"] == mesh["tiny_flat"]
-        if r is not control:
-            assert mesh["tiny"] > 0
+        assert mesh["tiny"] == mesh["tiny_flat"] == 0
         raw, alt = r["original"], r["difference"]
         assert alt["flat_max_j"] == 0
         assert not alt["warning"]

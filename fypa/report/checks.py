@@ -12,6 +12,7 @@ import re
 from fypa.report.model import (
     FAIL,
     PASS,
+    PEAK_J_BASIS,
     UNCHECKED,
     WARN,
     Finding,
@@ -202,9 +203,10 @@ def rail_findings(rail: RailReport, s: ReportSettings) -> None:
             WARN,
             f"Peak current density {rail.peak_j_a_per_mm2:.3g} A/mm², limit "
             f"{s.j_limit_a_per_mm2:g} A/mm²",
-            f"On {top.layer} at {fmt_xy(top.peak_j_xy)}."
-            if top.peak_j_xy else "", rail.name,
-            "current density over limit", "current-density"))
+            (f"On {top.layer} at {fmt_xy(top.peak_j_xy)}. "
+             if top.peak_j_xy else "")
+            + f"The peak is {PEAK_J_BASIS}, not the highest triangle.",
+            rail.name, "current density over limit", "current-density"))
 
     dec = rail.decoupling
     if dec is not None and dec.analysed:
@@ -251,9 +253,10 @@ def rail_findings(rail: RailReport, s: ReportSettings) -> None:
         if any(f.severity in (FAIL, WARN) for f in out) else PASS
 
 
-def design_findings(metadata: dict, solution, solve_stale: bool
-                    ) -> list[Finding]:
-    """Findings that belong to the whole design rather than one rail."""
+def design_findings(metadata: dict, solution, solve_stale: bool,
+                    self_check=None) -> list[Finding]:
+    """Findings that belong to the whole design rather than one rail.
+    ``self_check`` is the solve's :class:`fypa.selfcheck.SelfCheck`, if any."""
     out: list[Finding] = []
     if solve_stale:
         out.append(Finding(
@@ -312,6 +315,13 @@ def design_findings(metadata: dict, solution, solve_stale: bool
             "Should be close to zero for a well-posed problem; a large value "
             "usually means a current loop does not close through copper.",
             None, "current loop not closed", "ground-current"))
+    if self_check is not None and getattr(self_check, "status", "") == "warn":
+        out.append(Finding(
+            WARN, "Solve self-check: a balance does not close",
+            " ".join(self_check.issues) + " The solve's own numbers do not "
+            "agree with each other, so treat its results with care. See "
+            "Solve self-check in the appendix.",
+            None, "solve self-check did not close", "self-check"))
     info = getattr(solution, "solver_info", None) or {}
     if info.get("thermal_iterations") and info.get("thermal_converged") is False:
         out.append(Finding(
@@ -326,6 +336,17 @@ def design_findings(metadata: dict, solution, solve_stale: bool
             "mesh near hot spots and the heat transfer coefficient before "
             "relying on temperature or voltage drop.", None,
             "temperature rise capped", "thermal-clamp"))
+    across = info.get("thin_copper_across")
+    if isinstance(across, (int, float)) and across > 0:
+        out.append(Finding(
+            WARN, "Narrow copper is meshed coarser than intended",
+            "Narrow copper beside sharp inside corners, such as the tracks of "
+            f"a hatched pour, is meshed about {across:.1f} triangles wide. "
+            "The mesher wanted more and stopped at its triangle limit for "
+            "one copper piece. Voltage drop through that copper reads low: "
+            "on a test hatch, 2.3 % low at 2.7 triangles wide and 4.9 % low "
+            "at 1.4.", None,
+            "narrow copper meshed coarse", "thin-copper"))
     return out
 
 

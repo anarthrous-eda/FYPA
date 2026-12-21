@@ -1,13 +1,13 @@
 {
-  "ground_node_current": -4.280413678539564e-09,
-  "n_components": 46,
-  "n_layer_solutions": 19,
-  "potential_abs_l2": 435.1609808670127,
-  "potential_max": 1.0005969608466057,
-  "potential_mean": 0.37123882653122725,
-  "potential_min": -2.217980413029546e-16,
-  "potential_std": 0.4761192362518414,
-  "residual_norm": 3.961741628638137e-10,
-  "total_triangles": 1022493,
-  "total_vertices": 519509
+  "ground_node_current": 7.477802123930153e-08,
+  "n_components": 56,
+  "n_layer_solutions": 29,
+  "potential_abs_l2": 501.9911446605618,
+  "potential_max": 1.000596996522309,
+  "potential_mean": 0.4386287002617422,
+  "potential_min": -1.1076778288159808e-16,
+  "potential_std": 0.4900145455070114,
+  "residual_norm": 4.884191000079704e-10,
+  "total_triangles": 1136169,
+  "total_vertices": 582635
 }

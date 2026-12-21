@@ -13,16 +13,19 @@ from pathlib import Path
 import shapely.geometry as sg
 
 from fypa.altium.extract import (
+    NO_POLYGON,
     ExtractedProject,
     Pt2D,
     RawNet,
     RawSplitPlane,
     RawStackupLayer,
+    RawTrack,
     RawVia,
 )
 from fypa.altium.loader import _apply_net_remap
 from fypa.altium_geometry import (
     _build_net_layer_buckets,
+    PLANE_OUTLINE_POLYGON_INDEX,
     _shapes_to_geometry_layers,
     build_net_layer_shapes,
     clear_net_layer_bucket_cache,
@@ -144,3 +147,49 @@ def test_plane_whose_only_region_is_its_own_net_is_flooded_whole():
     one = _plane_shapes(_proj(stackup=named, split_planes=(
         RawSplitPlane(PLANE, GND, _rect(0.5, 0.5, 19.5, 9.5)),)))[GND]
     assert one.equals(whole)
+
+
+def _named_plane(pullback: float = 0.0) -> tuple:
+    return tuple(
+        s if s.layer_id != PLANE else RawStackupLayer(
+            layer_id=PLANE, name="P1", copper_thickness_mm=0.035,
+            dielectric_thickness_mm=0.2, next_layer_id=32, is_plane=True,
+            plane_net_name="GND", mech_enabled=True, plane_pullback_mm=pullback)
+        for s in _proj().stackup)
+
+
+def _plane_track(x0, y0, x1, y1, width, polygon_index=NO_POLYGON):
+    return RawTrack(a=Pt2D(x0, y0), b=Pt2D(x1, y1), width_mm=width, layer_id=PLANE,
+                    net_index=-1, polygon_index=polygon_index,
+                    is_polygon_outline=False, component_index=-1, is_keepout=False)
+
+
+def test_area_no_split_plane_covers_is_no_copper():
+    """The Sandbox grown by a strip: the board is 20 x 14, a split line runs
+    along y = 10, and the plane's one split plane (its own net) covers the
+    old 20 x 10 only. Altium's film clears an area no split plane covers, so
+    the strip is no copper; below the line the copper reaches the pullback
+    and the split line, not the split plane's saved outline, which Altium
+    keeps 0.0968 mil inside them."""
+    inset = 0.0968 * 0.0254
+    edge = 0.5
+    proj = _proj(
+        stackup=_named_plane(pullback=edge), board_outline=_rect(0, 0, 20, 14),
+        vias=(), tracks=(
+            # The plane's own edge primitives clear nothing beyond the pullback.
+            _plane_track(0, 14, 20, 14, 2 * edge, PLANE_OUTLINE_POLYGON_INDEX),
+            _plane_track(0, 10, 20, 10, 2 * edge)),
+        split_planes=(RawSplitPlane(PLANE, GND, _rect(
+            edge + inset, edge + inset, 20 - edge - inset, 10 - edge - inset)),))
+    gnd = _plane_shapes(proj)[GND]
+    assert gnd.bounds == (edge, edge, 20 - edge, 10 - edge)
+    assert gnd.area == (20 - 2 * edge) * (10 - 2 * edge)
+
+
+def test_split_line_clears_a_plane_flooded_whole():
+    """A split line on a plane that is one net's alone is a gap in it too."""
+    proj = _proj(stackup=_named_plane(), vias=(), split_planes=(),
+                 tracks=(_plane_track(10, 0, 10, 10, 0.5),))
+    gnd = _plane_shapes(proj)[GND]
+    assert gnd.area == 200 - 0.5 * 10
+    assert len(gnd.geoms) == 2

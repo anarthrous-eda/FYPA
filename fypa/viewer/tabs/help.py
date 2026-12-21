@@ -378,8 +378,9 @@ diagnostics, warnings / errors.</p>
 mesh settings under Mesh settings). <b>Accurate</b> uses a finer 0.3 mm mesh.
 <b>Draft</b> is approximate. It coarsens planes and traces, which can
 change drops, losses and via currents. Its hotspots are indicative only.
-Check critical results in Accurate. Peak current density depends on the
-mesh in every mode. The title bar marks a displayed Draft result until
+Check critical results in Accurate. Peak current density at a sharp corner
+or a small pad can change with the mesh in every mode. The title bar marks
+a displayed Draft result until
 you solve again or open another solution.</p>
 <p><b>Assembly variant</b> (under the PcbDoc path) picks which build to
 analyse (Altium variants, or KiCad 10 design variants). <i>Altium
@@ -669,6 +670,30 @@ solved run.</li>
 <p>The file is for the base design, not a what-if. The external switch FETs
 and freewheel diodes of a regulator have no figure of their own: their loss
 is in the regulator's.</p>
+"""),
+    ("Check FYPA yourself", """
+<p>The <code>validate</code> command solves small boards whose answers are
+known and prints FYPA's figure beside each one, so you can see on your own
+computer how close FYPA comes. From a command prompt in FYPA's folder:</p>
+<pre>FYPA.exe validate --output validation-tables.md</pre>
+<p class='muted'>From a source checkout: <code>uv run FYPA.py validate</code>
+(without <code>--output</code> it prints the tables).</p>
+<ul>
+<li><b>The DC copper solve</b>: current density on seven shapes, current in
+vias that share unequally, and voltage on shapes with published answers,
+each at the default mesh and a fine one.</li>
+<li><b>One check for each other feature</b>, at the default mesh:
+regulators (LDO, buck, negative output, multi-phase), series parts and
+diodes (with a freewheel diode), remote sense, the electro-thermal model,
+What-If scaling on the Sandbox, and worst case and copper sensitivity
+against solving every case outright.</li>
+</ul>
+<p>Each row has its pass mark. The last line counts them, for example
+<code>156 checks, 0 outside their pass mark</code>; a row outside its mark
+is listed above it and the command exits with code 1. It takes about a
+minute. What each reference is: <code>docs/validation.md</code>. To check
+FYPA by hand on the Sandbox design, see the user guide's <i>Check FYPA
+yourself in five minutes</i>.</p>
 """),
 )
 

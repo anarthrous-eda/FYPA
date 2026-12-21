@@ -2117,8 +2117,11 @@ class _ProbeMixin:
         _layer_rho = dict(getattr(
             _cur_settings, "layer_copper_resistivity_20c_microohm_cm",
             None) or {})
+        from fypa.altium.loader import (
+            DEFAULT_COPPER_RESISTIVITY_20C_MICROOHM_CM as _default_rho,
+        )
         _board_rho = float(getattr(
-            _cur_settings, "copper_resistivity_20c_microohm_cm", 1.68))
+            _cur_settings, "copper_resistivity_20c_microohm_cm", _default_rho))
 
         rows: list[dict] = []
         if self.metadata:
@@ -2533,7 +2536,9 @@ class _ProbeMixin:
                 continue
             text = edit.text().strip()
             try:
-                kwargs[key] = self._parse_settings_value(text)
+                # Not the bare parse: an untouched field stands for the
+                # full value behind its six shown figures.
+                kwargs[key] = self._settings_field_value(key, text)
             except ValueError:
                 raise ValueError(f"{label!r}: not a number ({text!r})")
         ms = getattr(self, "_settings_micro_scale_check", None)

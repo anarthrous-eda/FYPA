@@ -388,9 +388,50 @@ def test_result_root_setting(monkeypatch, raw, want):
         assert got == raw
 
 
-def test_fallback_dirs_skip_the_folder_already_tried(tmp_path, monkeypatch):
-    monkeypatch.setattr(S, "default_result_root", lambda: str(tmp_path / "app"))
-    first = str(tmp_path / "app" / "fypa-solve-x")
-    dirs = S._fallback_result_dirs(first)
-    assert str(tmp_path / "app") not in dirs
-    assert dirs == [__import__("tempfile").gettempdir()]
+@pytest.mark.parametrize("app, temp, first_in, want", [
+    # Apart, as installed: the one first was made in is left out.
+    ("app", "temp", "app", ["temp"]),
+    ("app", "temp", "temp", ["app"]),
+    ("app", "temp", "custom", ["app", "temp"]),
+    # FYPA's folder inside the temp folder (a cache folder in /tmp, or this
+    # suite's own tmp_path): the temp folder itself is still a fallback.
+    ("temp/app", "temp", "temp/app", ["temp"]),
+    ("temp/app", "temp", "temp", ["temp/app"]),
+    # The other way round.
+    ("app", "app/temp", "app/temp", ["app"]),
+    # One folder for both: nowhere else to go.
+    ("both", "both", "both", []),
+    ("both", "both", "custom", ["both"]),
+])
+def test_fallback_dirs_skip_only_the_folder_already_tried(
+        tmp_path, monkeypatch, app, temp, first_in, want):
+    """Both folders are placed here: where pytest's tmp_path lies relative to
+    the real temp folder (and how that is spelled) must not decide the
+    result."""
+    import tempfile
+
+    monkeypatch.setattr(S, "default_result_root", lambda: str(tmp_path / app))
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / temp))
+    first = str(tmp_path / first_in / "fypa-solve-x")
+    assert S._fallback_result_dirs(first) == [str(tmp_path / w) for w in want]
+    assert S._fallback_result_dirs(None) == list(dict.fromkeys(
+        str(tmp_path / d) for d in (app, temp)))
+
+
+def test_fallback_when_fypas_folder_is_inside_the_temp_folder(
+        tmp_path, monkeypatch):
+    """With FYPA's folder under the temp folder, a result its own folder
+    cannot take still lands in a file (in the temp folder), not in the pipe."""
+    import tempfile
+
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    app = temp / "app"
+    app.write_text("not a folder")          # nothing can be written under it
+    monkeypatch.setattr(S, "default_result_root", lambda: str(app))
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    q = _ListQ()
+    S._send_result(q, "lean", "meta", str(app / "fypa-solve-x" / "result.pkl"))
+    (kind, path), = q.msgs
+    assert kind == "ok_file" and Path(path).parent == temp
+    assert S._read_result(path) == ("lean", "meta")

@@ -68,7 +68,9 @@ def _open_viewer(window):
     if _prjpcb_of(window) is not None:
         return window
     from PySide6.QtWidgets import QApplication
-    wins = [w for w in QApplication.topLevelWidgets()
+
+    from fypa.viewer.heap import top_level_widgets
+    wins = [w for w in top_level_widgets()
             if w.isVisible() and _prjpcb_of(w) is not None]
     active = QApplication.activeWindow()
     for w in wins:

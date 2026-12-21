@@ -126,29 +126,114 @@ def _report(rails, design=()):
                   rails=rails, design_findings=list(design))
 
 
-def test_peak_audit_checks_the_percentile_and_preserves_the_field():
+def test_peak_is_the_mean_over_the_hottest_fixed_area():
     import numpy as np
 
-    from fypa.report.collect import _check_peak_density, _peak_density
+    from fypa.report.collect import _peak_marker, hottest_area, peak_density
+    from fypa.report.model import PEAK_AREA_MM2
+
+    assert PEAK_AREA_MM2 == 0.05
+    # 0.02 mm² at 10 and 0.02 mm² at 8 in a pour at 1: the hottest 0.05 mm²
+    # is both of them and 0.01 mm² of the pour.
+    j = np.array([1.0, 10.0, 8.0, 1.0])
+    a = np.array([5.0, 0.02, 0.02, 5.0])
+    assert peak_density(j, a) == pytest.approx(
+        (10 * 0.02 + 8 * 0.02 + 1 * 0.01) / 0.05)
+    idx, counted = hottest_area(j, a)
+    assert list(idx[:2]) == [1, 2]
+    assert counted.sum() == pytest.approx(PEAK_AREA_MM2)
+    # One triangle larger than the area: its own value.
+    assert peak_density(np.array([3.0, 7.0]), np.array([1.0, 1.0])) == 7.0
+    # Copper smaller than the area: the mean over all of it.
+    assert peak_density(np.array([2.0, 4.0]),
+                        np.array([0.01, 0.01])) == pytest.approx(3.0)
+    assert peak_density(np.array([]), np.array([])) == 0.0
+    # A value that is not a number counts as zero.
+    assert peak_density(np.array([np.nan, 2.0]), np.array([1.0, 1.0])) == 2.0
+
+    # Refining the mesh without changing the field does not move it: every
+    # triangle cut in four, and a large cool pour meshed 16 times finer.
+    rng = np.random.default_rng(0)
+    j = rng.uniform(0.0, 5.0, 5000)
+    a = rng.uniform(1e-4, 1e-2, 5000)
+    p = peak_density(j, a)
+    assert peak_density(np.repeat(j, 4), np.repeat(a / 4, 4)) == pytest.approx(
+        p, rel=1e-12)
+    # A 0.05 mm² hot spot at 10 in a pour at 1: refining the pour alone
+    # leaves it at 10. The 99.9th percentile by count, which this replaced,
+    # falls to the pour's value.
+    hot_j, hot_a = np.full(20, 10.0), np.full(20, 0.0025)
+    for cut in (1, 16):
+        jj = np.r_[hot_j, np.ones(10000 * cut)]
+        aa = np.r_[hot_a, np.full(10000 * cut, 0.16 / cut)]
+        assert peak_density(jj, aa) == pytest.approx(10.0)
+        assert np.percentile(jj, 99.9) == (10.0 if cut == 1 else 1.0)
+
+    # A sliver whose value is round-off holds no area: it moves neither the
+    # peak nor the marker.
+    j2, a2 = np.r_[j, 1e6], np.r_[a, 1e-28]
+    assert peak_density(j2, a2) == pytest.approx(p, rel=1e-9)
+    idx, counted = hottest_area(j2, a2)
+    assert idx[0] == j.size
+    marker = _peak_marker(j2, idx, counted)
+    assert marker != j.size and j[marker] > 4.9
+
+
+def test_peak_audit_zeroes_flat_triangles_and_preserves_the_field():
+    import numpy as np
+
+    from fypa.report.collect import _check_peak_density, peak_density
 
     def part(n, equal):
         tri = np.tile(np.arange(3), (n, 1))
         pot = np.array([3.0, 3.0, 3.0 if equal else 3.1])
         return None, tri, pot
 
-    # One spurious maximum outside the percentile cannot trigger a warning.
+    # A spurious value on a flat face that holds no area cannot move the
+    # peak, so the check agrees with it.
     current = np.r_[np.ones(1001), 500.0]
-    p = _peak_density(current)
-    assert p == 1.0
-    assert _check_peak_density([part(1001, False), part(1, True)], current, p, 0) == p
-    # At 101 faces the upper neighbour of the interpolated percentile
-    # matters even if the marker is on the genuine lower neighbour.
+    areas = np.r_[np.full(1001, 0.01), 1e-20]
+    p = peak_density(current, areas)
+    assert p == pytest.approx(1.0)
+    assert _check_peak_density([part(1001, False), part(1, True)], current,
+                               areas, p) == pytest.approx(p)
+    # A flat face that holds real area does move it: the check gives the
+    # peak with that face at zero.
     current = np.r_[np.ones(100), 500.0]
-    p = _peak_density(current)
-    assert 400.0 < p < 500.0
-    assert _check_peak_density([part(100, False), part(1, True)], current, p, 0) == 1.0
-    assert _check_peak_density([part(101, False)], current, p, 0) == p
+    areas = np.r_[np.full(100, 0.01), 0.02]
+    p = peak_density(current, areas)
+    assert p == pytest.approx((500 * 0.02 + 1 * 0.03) / 0.05)
+    assert _check_peak_density([part(100, False), part(1, True)], current,
+                               areas, p) == pytest.approx(1.0)
+    # The same face with a real gradient is left alone.
+    assert _check_peak_density([part(101, False)], current, areas, p) == p
     assert current[-1] == 500.0
+
+
+def test_current_density_limit_says_what_the_peak_is():
+    from fypa.report.html import render_html
+    from fypa.report.model import LayerResult, report_to_json
+
+    def rail_at(peak):
+        return _rail([_load(0.99, min_v=0.9)], peak_j_a_per_mm2=peak, layers=[
+            LayerResult("Top", ["VDD"], "1 oz", 0.01, peak, (1.0, 2.0), 0.1,
+                        1.0)])
+
+    rail = rail_at(9.9)
+    checks.rail_findings(rail, ReportSettings(j_limit_a_per_mm2=10.0))
+    assert rail.status == PASS
+    rail = rail_at(12.0)
+    checks.rail_findings(rail, ReportSettings(j_limit_a_per_mm2=10.0))
+    assert rail.status == WARN
+    (found,) = [f for f in rail.findings if f.code == "current-density"]
+    assert "(1.00, 2.00) mm" in found.detail
+    assert "mean over the hottest 0.05 mm²" in found.detail
+    # The reader of any output is told the peak is not the highest triangle.
+    report = _report([rail])
+    assert json.loads(report_to_json(report))["peak_j_area_mm2"] == 0.05
+    page = render_html(report)
+    assert page.count("not the highest triangle") >= 3
+    assert "percentile" not in page
 
 
 @pytest.mark.parametrize("other_peak", [0.2, 0.999, 2.0])
@@ -308,7 +393,7 @@ def test_sandbox_writes_html_pdf_and_json(sandbox_report, tmp_path):
     html_path, json_path = write_report(sandbox_report, tmp_path / "r.html",
                                         json_sidecar=True)
     text = html_path.read_text(encoding="utf-8")
-    assert "1 of 13 rails failed" in text
+    assert "1 of 20 rails failed" in text
     assert 'id="rail-p1v-arc"' in text
     assert "data:image/png;base64," in text
 
@@ -319,6 +404,47 @@ def test_sandbox_writes_html_pdf_and_json(sandbox_report, tmp_path):
 
     (pdf_path,) = write_report(sandbox_report, tmp_path / "r.pdf")
     assert pdf_path.read_bytes()[:5] == b"%PDF-"
+
+
+def test_pdf_diagram_leaves_an_application_widgets_can_be_built_on(tmp_path):
+    """The PDF's power-tree diagram needs a Qt application for its text and
+    makes one when the process has none. A process keeps its first
+    application for life, so it has to be one widgets can be built on: on a
+    QGuiApplication the first QWidget ends the process, which is how this
+    file followed by any widget test used to die.
+
+    In a child process: "no application yet" cannot be arranged in this one
+    once any test has made one, and the fault is a hard exit."""
+    pytest.importorskip("PySide6")
+    import os
+    import subprocess
+    import sys
+    import textwrap
+
+    script = tmp_path / "repro.py"
+    script.write_text(textwrap.dedent("""
+        import sys
+        sys.path.insert(0, sys.argv[1])
+        from PySide6.QtCore import QCoreApplication
+        from fypa.report.pdf import _svg_to_png
+        assert QCoreApplication.instance() is None
+        png = _svg_to_png(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="60" height="20">'
+            '<text x="2" y="14">3V3</text></svg>')
+        assert png and png[:4] == b"\\x89PNG", png
+        from PySide6.QtWidgets import QApplication, QSpinBox
+        app = QApplication.instance() or QApplication([])
+        assert isinstance(app, QApplication), type(app)
+        QSpinBox()
+        print("widget built")
+    """), encoding="utf-8")
+    run = subprocess.run(
+        [sys.executable, str(script), str(REPO_ROOT)],
+        env=dict(os.environ, QT_QPA_PLATFORM="offscreen"),
+        capture_output=True, text=True, timeout=120, check=False)
+    assert run.returncode == 0, (
+        f"exit code {run.returncode & 0xFFFFFFFF:#010x}: {run.stderr[-600:]}")
+    assert "widget built" in run.stdout
 
 
 def test_sandbox_supply_tolerance_adds_the_worst_case(sandbox_solve, tmp_path):

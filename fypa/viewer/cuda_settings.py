@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 from fypa import cuda_setup
 from fypa.solve_subprocess import subprocess_solve_enabled
 from fypa.viewer import prefs
+from fypa.viewer.heap import top_level_widgets
 
 log = logging.getLogger(__name__)
 
@@ -118,7 +119,7 @@ class _CudaSession(QObject):
         if self.forced_child or self.override is not None:
             return
         if any(getattr(w, "_solve_worker", None) is not None
-               for w in QApplication.topLevelWidgets()):
+               for w in top_level_widgets()):
             self.error = "Wait for the current solve or import to finish, then try again."
             self.changed.emit()
             return

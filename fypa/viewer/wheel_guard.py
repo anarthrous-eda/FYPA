@@ -26,6 +26,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fypa.viewer.heap import all_widgets
+
 _GUARDED = (QAbstractSpinBox, QComboBox, QAbstractSlider)
 
 
@@ -69,8 +71,11 @@ def install_wheel_guard(app: QCoreApplication | None = None) -> WheelGuard | Non
         return _guard
     _guard = WheelGuard(app)
     app.installEventFilter(_guard)
-    # Controls already polished before the guard was installed.
-    for w in QApplication.allWidgets():
+    # Controls already polished before the guard was installed. Not
+    # QApplication.allWidgets(): with the guard now on the application, a
+    # garbage collection while PySide builds that list can free widgets still
+    # in it (see fypa/viewer/heap.py).
+    for w in all_widgets():
         if _is_guarded(w):
             _no_wheel_focus(w)
     return _guard

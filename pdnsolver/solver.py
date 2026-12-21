@@ -1037,6 +1037,87 @@ class SolverWarning(Warning):
 # as "off copper" and warned about - see NodeIndexer.create.
 _OFF_COPPER_WARN_FACTOR = 3.0
 
+# --- The ground-node current diagnostic --------------------------------------
+# A sound solve leaves each voltage reference carrying no current. What it
+# does carry is judged against the size of the solve: one microamp per amp of
+# load current, with a floor for a solve that carries almost none. These are
+# the figures fypa.selfcheck uses for its own balances (CURRENT_LIMIT_PER_AMP,
+# CURRENT_FLOOR_A).
+_GROUND_CURRENT_PER_AMP: float = 1e-6
+_GROUND_CURRENT_FLOOR_A: float = 1e-9
+# On top of that comes the round-off no solve can avoid, which is set by the
+# rail voltages and the copper's conductance, not by the load: 48 V copper
+# on a 0.1 mm mesh leaves some 1e-8 A at the reference whether it feeds 1 uA
+# or 1 A. A ground-node current up to this many times the solve's own
+# round-off figure (see _ground_roundoff_a) is round-off and is not
+# reported. fypa.selfcheck allows its balances the same factor
+# (ROUNDOFF_FACTOR); on the bundled designs and the validation coverage
+# boards the ground-node current reaches at most a third of the figure.
+_GROUND_ROUNDOFF_FACTOR: float = 64.0
+# Matrix entries per pass of the round-off figure: bounds its temporaries.
+_GROUND_ROUNDOFF_BLOCK: int = 1 << 22
+
+
+def _ground_current_scale(networks, node_indexer, v: np.ndarray) -> tuple[float, float]:
+    """``(load current, source current)`` of a solve, in amps: the sum of the
+    loads' set currents, and the sum of what the sources and regulators carry
+    in the solution ``v`` (their current variables). The ground-node current
+    is judged against the first, or against the second when no load draws
+    current (a board loaded only by resistors, or not loaded at all)."""
+    load = 0.0
+    for net in networks:
+        for elem in net.elements:
+            if isinstance(elem, problem.CurrentSource):
+                load += abs(float(elem.current))
+    source = 0.0
+    for index in node_indexer.extra_source_to_global_index.values():
+        amps = abs(float(v[index]))
+        if math.isfinite(amps):
+            source += amps
+    return load, source
+
+
+def _ground_roundoff_a(assembly, net_rows, net_cols, net_vals, v: np.ndarray,
+                       inverse: np.ndarray | None, v_cap: float) -> float:
+    """What round-off alone can leave in the ground-node current, in amps.
+
+    The reference node makes up whatever the rows of the system are out by.
+    A row closes no better than machine epsilon times the sum of its
+    |conductance| x |potential| terms, however good the solve. A pad's row is
+    the sum of its vertices' rows, where thousands of large terms cancel, and
+    its figure grows with the square root of their number as well. The rows
+    add as a random walk. (fypa.selfcheck builds the same figures for a
+    stored solve.)
+
+    The terms are those of the system before the pads were contracted
+    (``inverse`` maps each of its rows to its row afterwards): the
+    cancellation inside a pad no longer shows in the contracted matrix.
+
+    ``v_cap`` (volts, 0 for none) bounds the potentials. Copper that a broken
+    loop left floating can sit at megavolts, and must not raise the allowance
+    for the very fault this diagnostic is there to report.
+    """
+    n = int(v.shape[0])
+    v_abs = np.abs(np.asarray(v, dtype=np.float64))
+    v_abs[~np.isfinite(v_abs)] = 0.0
+    if v_cap > 0.0:
+        np.minimum(v_abs, v_cap, out=v_abs)
+    noise = np.zeros(n, dtype=np.float64)
+    for rows, cols, vals in (
+        (assembly.mesh_rows, assembly.mesh_cols, assembly.mesh_vals),
+        (np.asarray(net_rows, dtype=np.int64), np.asarray(net_cols, dtype=np.int64),
+         np.asarray(net_vals, dtype=np.float64)),
+    ):
+        for start in range(0, len(vals), _GROUND_ROUNDOFF_BLOCK):
+            block = slice(start, start + _GROUND_ROUNDOFF_BLOCK)
+            noise += np.bincount(
+                rows[block], weights=np.abs(vals[block]) * v_abs[cols[block]],
+                minlength=n)[:n]
+    if inverse is not None:
+        members = np.bincount(inverse)
+        noise = np.bincount(inverse, weights=noise) * np.sqrt(members)
+    return float(np.finfo(np.float64).eps * math.sqrt(float(np.sum(noise * noise))))
+
 
 @dataclass(frozen=True)
 class SolverInfo:
@@ -1066,6 +1147,10 @@ class SolverInfo:
     # The built model can fall back to local cooling on missing board data.
     thermal_spreading: bool = False
     thermal_clamped: bool = False
+    # Triangles across thin copper where the mesher's triangle budget made it
+    # use fewer than ``width_refinement_factor``; 0 when it did not (see
+    # ``mesh._refine_thin_copper``). Defaulted for older pickles.
+    thin_copper_across: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -1202,6 +1287,9 @@ class _Anderson:
 class LayerSolution:
     meshes: list[mesh.Mesh]
     potentials: list[mesh.ZeroForm]
+    # Per-triangle areal dissipation (W/mm²): sheet conductance x |grad V|²,
+    # with the conductance the solve ended with (``tri_conductances`` after
+    # the electro-thermal loop, else the layer's).
     power_densities: list[mesh.TwoForm] = field(default_factory=list)
     disconnected_meshes: list[mesh.Mesh] = field(default_factory=list)
     # Per-triangle temperature rise above ambient (K), parallel to
@@ -1628,6 +1716,8 @@ def _mesh_polygons_in_parallel(
     shared_pool: "_SharedMeshPool | None" = None,
     piece_contexts: list[dict] | None = None,
     adaptive_pieces: "set[int] | None" = None,
+    thin: tuple | None = None,
+    thin_relaxed: "dict[int, float] | None" = None,
 ) -> list[tuple[np.ndarray, np.ndarray]]:
     """Mesh a batch of polygons concurrently via a ProcessPoolExecutor.
 
@@ -1655,6 +1745,12 @@ def _mesh_polygons_in_parallel(
     ``switches`` is then unused. With ``adaptive_pieces`` only those piece
     indices take it and every other piece is meshed uniformly from its
     ``switches``.
+
+    ``thin`` (:meth:`mesh.Mesher.Config.thin_copper`) adds the thin-copper
+    pass to every polygon. A piece whose thin copper had to be meshed
+    coarser than asked, to keep within the triangle budget, is entered in
+    ``thin_relaxed`` (piece index -> the factor its triangles were enlarged
+    by) when the caller passes one.
 
     Returns the per-polygon ``(out_vertices, out_triangles)`` in input
     order. Raises :class:`mesh.MeshingException` (the first one observed)
@@ -1700,14 +1796,22 @@ def _mesh_polygons_in_parallel(
     def _mesh_one(idx: int) -> tuple[np.ndarray, np.ndarray]:
         poly, sxy, sw = polys[idx], seed_xys[idx], switches[idx]
         try:
-            if _graded(idx):
-                return mesh._triangulate_adaptive(poly, sxy, adaptive)
-            vertices, segments, holes = (
-                mesh._prepare_polygon_for_triangle_arrays(poly, sxy)
-            )
-            return mesh._triangulate_arrays(vertices, segments, holes, sw)
+            vertices, triangles, relaxed = mesh.triangulate_piece(
+                poly, sxy, sw, adaptive if _graded(idx) else None, thin)
         except mesh.MeshingException as exc:
             raise _enrich_failure(idx, exc) from exc
+        if relaxed > 1.0 and thin_relaxed is not None:
+            thin_relaxed[idx] = relaxed
+        return vertices, triangles
+
+    def _keep(idx: int, result: tuple) -> None:
+        """Store a worker's result. A third entry is the thin-copper note
+        (see :func:`mesh.triangulate_worker`)."""
+        if len(result) > 2:
+            if thin_relaxed is not None:
+                thin_relaxed[idx] = float(result[2])
+            result = result[:2]
+        results[idx] = result
 
     # Fall back to serial when the pool wouldn't pay for itself: too few
     # pieces, or too little actual boundary work across them.
@@ -1770,7 +1874,7 @@ def _mesh_polygons_in_parallel(
                 try:
                     fut = probe.submit(
                         mesh.triangulate_worker, payloads[i], seed_xys[i],
-                        switches[i], adaptive if _graded(i) else None,
+                        switches[i], adaptive if _graded(i) else None, thin,
                     )
                     fut.result()
                 except mesh.MeshingException as exc:
@@ -1812,7 +1916,8 @@ def _mesh_polygons_in_parallel(
                 pool.submit(mesh.triangulate_batch, [
                     (i, payloads[i], seed_xys[i], switches[i], _graded(i))
                     for i in batch
-                ], adaptive): batch for batch in batches
+                ], adaptive, *(() if thin is None else (thin,))): batch
+                for batch in batches
             }
         except RuntimeError as exc:
             # "cannot schedule new futures after shutdown" - the GUI cancelled
@@ -1839,7 +1944,7 @@ def _mesh_polygons_in_parallel(
             batch = future_to_batch.pop(fut)
             try:
                 for idx, result in zip(batch, fut.result(), strict=True):
-                    results[idx] = result
+                    _keep(idx, result)
             except CancelledError as exc:
                 # A cancel_futures=True shutdown (the GUI cancel path) cancels
                 # the still-pending futures; their result() raises here. Report
@@ -1911,6 +2016,7 @@ def generate_meshes_for_problem(prob: problem.Problem,
                                 connected_layer_mesh_pairs: set[tuple[int, int]],
                                 strtrees: list[shapely.strtree.STRtree],
                                 shared_pool: "_SharedMeshPool | None" = None,
+                                thin_notes: "list[float] | None" = None,
                                 ) -> tuple[list[mesh.Mesh], list[int]]:
     # Phase 1: assign seed points to geometries (per-layer, in-process).
     # Phase 2: collect every (layer, geom) to be meshed and the polygons /
@@ -2088,13 +2194,29 @@ def generate_meshes_for_problem(prob: problem.Problem,
         log.info("Variable density on %d of %d copper piece(s), chosen in %.2fs",
                  len(adaptive_pieces), len(polys_to_mesh),
                  time.monotonic() - _t_pick)
+    thin_relaxed: dict[int, float] = {}
     arrays = _mesh_polygons_in_parallel(
         polys_to_mesh, seed_xys_to_mesh, switches,
         log_label="connected meshes", adaptive=_adaptive,
         shared_pool=shared_pool,
         piece_contexts=piece_contexts,
         adaptive_pieces=adaptive_pieces,
+        thin=_cfg.thin_copper(), thin_relaxed=thin_relaxed,
     )
+    if thin_relaxed:
+        # The copper is still meshed evenly, only fewer triangles wide than
+        # the rule asks, so it reads somewhat low in resistance. Say so here
+        # and hand the figure up for the report.
+        across = _cfg.width_refinement_factor / max(thin_relaxed.values())
+        names = sorted({piece_contexts[i]["layer_name"] for i in thin_relaxed})
+        log.warning(
+            "Narrow copper on %s is meshed about %.1f triangles wide, not "
+            "%g, to keep each copper piece within %d added triangles. "
+            "Voltage drop through it can read a few percent low.",
+            ", ".join(names), across, _cfg.width_refinement_factor,
+            _cfg.thin_copper_max_triangles)
+        if thin_notes is not None:
+            thin_notes.append(across)
 
     meshes: list[mesh.Mesh] = []
     mesh_index_to_layer_index: list[int] = list(layer_indices)
@@ -3246,7 +3368,9 @@ def produce_layer_solutions(layers: list[problem.Layer],
     back out per mesh into ``LayerSolution.temperature_rises`` so the
     viewer can render it exactly like the power density it parallels.
     ``tri_conductance`` (same order) is sliced the same way into
-    ``LayerSolution.tri_conductances``, and each ``adjoints`` entry - a
+    ``LayerSolution.tri_conductances``, and is the conductance the power
+    density is then worked out with, so the saved density is the heated
+    copper's dissipation. Each ``adjoints`` entry - a
     (per-mesh float32 deltas in global mesh order, ``None`` for a flat mesh;
     float64 per-mesh offsets) pair, see :func:`_split_adjoint` - into
     ``LayerSolution.adjoints`` / ``adjoint_offsets``. Loads that share a
@@ -3299,7 +3423,16 @@ def produce_layer_solutions(layers: list[problem.Layer],
             vertex_values = mesh.ZeroForm(msh)
             vertex_values.values[:] = v[base:base + n_v]
             # Power density per triangle from the vectorised flat-array path.
-            power_density = compute_power_density(vertex_values, layer.conductance)
+            span = tri_offsets.get(mesh_i) if tri_conductance is not None else None
+            if span is None:
+                power_density = compute_power_density(vertex_values, layer.conductance)
+            else:
+                # Electro-thermal: ``v`` was solved with one conductance per
+                # triangle, the heated copper's. The dissipation is that
+                # conductance times |grad V|^2; the layer's own (unheated)
+                # value would over-state it by their ratio, ~0.4 % per kelvin.
+                power_density = compute_power_density(vertex_values, 1.0)
+                power_density.values *= tri_conductance[span[0]:span[1]]
 
             layer_values.append(vertex_values)
             layer_meshes.append(msh)
@@ -3858,6 +3991,10 @@ class _MeshAssembly:
     pad_members: dict = field(default_factory=dict)
     dc_matrix: tuple[tuple, scipy.sparse.csc_matrix] | None = None
     attachments: _Attachments | None = None
+    # Triangles across thin copper where the triangle budget made the mesher
+    # use fewer than it wanted; 0 when it did not. Kept with the mesh so a
+    # value-only re-solve reports it too.
+    thin_copper_across: float = 0.0
 
 
 _mesh_assembly_cache: "_MeshAssembly | None" = None
@@ -5480,9 +5617,11 @@ def solve(prob: problem.Problem,
         try:
             _t0 = time.monotonic()
             log.info("Meshing the connected components")
+            _thin_notes: list[float] = []
             meshes, mesh_index_to_layer_index = \
                 generate_meshes_for_problem(prob, mesher, connected_layer_mesh_pairs,
-                                            strtrees, shared_pool=_mesh_pool)
+                                            strtrees, shared_pool=_mesh_pool,
+                                            thin_notes=_thin_notes)
             _record_stage(timings, "Connected meshing", _t0, f" ({len(meshes)} mesh(es))")
 
             if mesh_disconnected:
@@ -5548,6 +5687,7 @@ def solve(prob: problem.Problem,
             disconnected_meshes_by_layer, vindex,
             mesh_rows, mesh_cols, mesh_vals,
             layer_to_kdtree, layer_to_globals, live_network_indices,
+            thin_copper_across=min(_thin_notes, default=0.0),
         )
         with _mesh_assembly_lock:
             _mesh_assembly_cache = assembly
@@ -6197,6 +6337,7 @@ def solve(prob: problem.Problem,
         thermal_converged=thermal_converged,
         thermal_clamped=clamped_any,
         max_temperature_rise_c=max_rise_c,
+        thin_copper_across=assembly.thin_copper_across,
         sensitivity_skipped=sensitivity_skipped,
         cudss_skipped=cudss_skipped or (
             "retry" if requested_gpu and not solver_method.startswith("cudss") else ""),
@@ -6221,23 +6362,53 @@ def solve(prob: problem.Problem,
             SolverWarning,
         )
 
-    # Trigger on the ground current RELATIVE to the total sink current, not on
+    # Trigger on the ground current RELATIVE to the size of the solve, not on
     # an absolute atol. A fixed absolute tolerance (np.isclose's default 1e-8 A)
     # is simultaneously too strict on a 100 A board - where a healthy 1e-6 A
     # solve residual would trip a scary warning - and too lax on a µA-scale
-    # problem. The floor keeps it from firing on pure round-off when there's no
-    # sink current at all.
-    ground_current_tol = max(1e-9, 1e-6 * abs(total_sink_current))
+    # problem. The size is the loads' set current (each one's magnitude: a
+    # signed sum can cancel to nothing), or what the sources deliver when no
+    # load draws any. The sources' currents come out of the solution, so they
+    # only count when the solve reached its residual tolerance.
+    solve_is_sound = residual_norm <= residual_tol
+    load_current, source_current = _ground_current_scale(
+        filtered_networks, node_indexer, v)
+    if not solve_is_sound:
+        source_current = 0.0
+    current_scale = load_current if load_current > 0.0 else source_current
+    ground_current_tol = max(_GROUND_CURRENT_FLOOR_A,
+                             _GROUND_CURRENT_PER_AMP * current_scale)
+    if abs(ground_node_current) > ground_current_tol and solve_is_sound:
+        # Over the limit, but perhaps only by round-off, which that limit
+        # knows nothing of: it follows the rail voltages, so a board with a
+        # high rail and little or no load current sits above the limit on a
+        # perfectly good solve. Work out what round-off allows (a pass over
+        # the matrix entries, so only done here) and add it. A solve that
+        # missed its residual tolerance gets no such allowance, and floating
+        # copper's potential does not count towards it: neither is round-off.
+        rail_voltage = sum(
+            abs(float(elem.voltage))
+            for net in filtered_networks for elem in net.elements
+            if isinstance(elem, (problem.VoltageSource,
+                                 problem.VoltageRegulator)))
+        roundoff = _ground_roundoff_a(
+            assembly, net_rows, net_cols, net_vals, v, inverse,
+            v_cap=rail_voltage)
+        ground_current_tol += _GROUND_ROUNDOFF_FACTOR * roundoff
+        log.debug("Ground node current %.4g A: round-off figure %.4g A, "
+                  "limit %.4g A", ground_node_current, roundoff,
+                  ground_current_tol)
     if abs(ground_node_current) > ground_current_tol:
         # This is a warning, but we still continue to produce the solution object
         # since it may still be useful for the user.
-        fraction = (
-            abs(ground_node_current / total_sink_current)
-            if total_sink_current != 0 else float('inf')
-        )
+        if load_current > 0.0:
+            share = (f"{abs(ground_node_current) / load_current * 100.0:.3g}% of "
+                     f"total sink current {load_current:.4g} A")
+        else:
+            share = "with no sink current in the solve"
         warnings.warn(
             f"Ground node current is not zero ({ground_node_current:.4g} A, "
-            f"{fraction:.1%} of total sink current {total_sink_current:.4g} A). "
+            f"{share}). "
             "Likely causes: isolated GND copper regions with no via path to the "
             "reference node, or GND return pins landing on copper not reachable "
             "from the chosen reference.  Relative voltage-drop patterns are still "

@@ -1192,6 +1192,129 @@ def _drop_seeds_on_vertices(
     return seeds[keep]
 
 
+# A seed nearer than this to a boundary segment is on the copper edge and is
+# not given to Triangle (:func:`_drop_seeds_on_segments`). A picometre: far
+# above the few units in the last place at which Triangle fails (4e-13 mm
+# at a metre from the origin), far below any distance between two outlines
+# that are meant to differ.
+_SEED_ON_EDGE_TOL_MM = 1e-9
+
+_CELL_HASH = np.uint64(0x9E3779B97F4A7C15)
+
+
+def _cell_keys(ix: np.ndarray, iy: np.ndarray) -> np.ndarray:
+    """One 64-bit key per grid cell ``(ix, iy)``."""
+    return ((ix.astype(np.uint64) << np.uint64(32))
+            ^ (iy.astype(np.uint64) & np.uint64(0xFFFFFFFF)))
+
+
+def _drop_seeds_on_segments(
+    seeds: np.ndarray,
+    vertices: np.ndarray,
+    segments: np.ndarray,
+) -> np.ndarray:
+    """Remove seed points that lie on the copper edge between two of its
+    vertices, to within ``_SEED_ON_EDGE_TOL_MM``. Every other seed is kept
+    and the array is returned as it came when none is dropped.
+
+    Such a seed is fatal to Triangle. Its quality pass splits a boundary
+    segment beside a vertex that crowds it until the new edge vertices are
+    about as far from that vertex as it is from the edge (a seed 1e-12 mm
+    inside an edge gets an edge vertex 1.6e-12 mm away). A seed nearer the
+    edge than the coordinates can tell apart asks for vertices that cannot
+    exist, and Triangle then dies in that pass with an access violation or
+    never returns; it raises nothing. Measured with one Triangle call a
+    process and six seeds a call: with the seeds as worked out along a
+    slanted edge, 70 of 80 calls failed; moved one, two and three
+    representable steps into the copper, 79, 51 and 16 of 80; five steps
+    or more, none of 480. One step inside an edge along an axis, 15 of 80
+    never returned. A picometre or more inside, none of 720 failed.
+
+    The seeds come from a terminal pad whose outline runs along the copper
+    edge: its outline samples are worked out along a line that is also the
+    edge, and rounding leaves about half of them a hair inside the copper,
+    where the solver's strict containment test lets them through. A sample
+    exactly on the edge has always been left out by that test, so dropping
+    these treats a slanted or curved edge as a square one always was. The
+    terminal loses nothing: the copper edge has mesh vertices of its own
+    there, and they are under the pad.
+    """
+    on_edge = _seeds_on_segments(seeds, vertices, segments, _SEED_ON_EDGE_TOL_MM)
+    return seeds[~on_edge] if on_edge.any() else seeds
+
+
+def _seeds_on_segments(
+    seeds: np.ndarray,
+    vertices: np.ndarray,
+    segments: np.ndarray,
+    tol: float,
+) -> np.ndarray:
+    """Which seeds lie within ``tol`` of a boundary segment (a mask).
+
+    In numpy, because a spawned mesh worker does not load SciPy. The
+    segments are cut into pieces no longer than a grid cell and each piece
+    is entered in the cells it touches; a seed is then measured against the
+    segments entered in its own cell only. Most seeds share a cell with no
+    piece of the edge, and a table of the occupied cells settles those
+    before anything is sorted.
+    """
+    mask = np.zeros(len(seeds), dtype=bool)
+    if not len(seeds) or not len(segments):
+        return mask
+    a = vertices[segments[:, 0]]
+    ab = vertices[segments[:, 1]] - a
+    length = np.hypot(ab[:, 0], ab[:, 1])
+    # Cells about one boundary segment across.
+    h = max(float(length.mean()), 64.0 * tol)
+    n = np.maximum(np.ceil(length / h), 1.0).astype(np.intp)
+    seg = np.repeat(np.arange(len(a)), n)
+    k = np.arange(len(seg)) - np.repeat(np.cumsum(n) - n, n)
+    step = ab[seg] / n[seg, None]
+    pa = a[seg] + k[:, None] * step
+    pb = pa + step
+    # The cells each piece touches, with a margin of twice the tolerance so
+    # that rounding here cannot hide a seed from the distance test below.
+    c0 = np.floor((np.minimum(pa, pb) - 2.0 * tol) / h).astype(np.int64)
+    c1 = np.floor((np.maximum(pa, pb) + 2.0 * tol) / h).astype(np.int64)
+    span = c1 - c0 + 1
+    cells = span[:, 0] * span[:, 1]
+    piece = np.repeat(np.arange(len(seg)), cells)
+    r = np.arange(len(piece)) - np.repeat(np.cumsum(cells) - cells, cells)
+    rows = span[piece, 1]
+    key = _cell_keys(c0[piece, 0] + r // rows, c0[piece, 1] + r % rows)
+    cs = np.floor(seeds / h).astype(np.int64)
+    seed_key = _cell_keys(cs[:, 0], cs[:, 1])
+    # Hashed, so two cells may share a slot: that only sends a seed on to
+    # the exact test for nothing.
+    shift = np.uint64(64 - max(int(len(key) + len(seeds)).bit_length() + 1, 8))
+    table = np.zeros(1 << (64 - int(shift)), dtype=bool)
+    table[(key * _CELL_HASH) >> shift] = True
+    cand = np.flatnonzero(table[(seed_key * _CELL_HASH) >> shift])
+    if not len(cand):
+        return mask
+    seed_key = seed_key[cand]
+    table[:] = False
+    table[(seed_key * _CELL_HASH) >> shift] = True
+    live = np.flatnonzero(table[(key * _CELL_HASH) >> shift])
+    order = live[np.argsort(key[live], kind="stable")]
+    key = key[order]
+    first = np.searchsorted(key, seed_key, "left")
+    count = np.searchsorted(key, seed_key, "right") - first
+    total = int(count.sum())
+    if not total:
+        return mask
+    which = np.repeat(np.arange(len(cand)), count)
+    j = np.arange(total) - np.repeat(np.cumsum(count) - count, count) + first[which]
+    s = seg[piece[order[j]]]
+    sid = cand[which]
+    p, sa, sab = seeds[sid], a[s], ab[s]
+    along = np.clip(((p - sa) * sab).sum(axis=1)
+                    / np.maximum(length[s] * length[s], 1e-300), 0.0, 1.0)
+    foot = sa + along[:, None] * sab - p
+    mask[sid[np.hypot(foot[:, 0], foot[:, 1]) <= tol]] = True
+    return mask
+
+
 class Mesher:
     """
     This class is responsible for generating a mesh from a Shapely polygon.
@@ -1244,6 +1367,14 @@ class Mesher:
         # without sacrificing as much resolution on smaller copper pieces.
         width_refinement_factor: float = 5.0
         small_polygon_maximum_size: float = 0.0
+        # Copper only a few triangles wide beside a sharp inside corner (the
+        # tracks of a hatched pour, a narrow neck off a pour) is re-meshed
+        # ``width_refinement_factor`` triangles wide, as a narrow track on its
+        # own already is. See :func:`_refine_thin_copper`.
+        refine_thin_copper: bool = True
+        # The most triangles that refinement may add to one copper piece.
+        # Past it the piece is meshed coarser and the solve reports it.
+        thin_copper_max_triangles: int = 2_000_000
 
         def polygon_size(self, poly: shapely.geometry.Polygon) -> float:
             maximum = self.maximum_size
@@ -1251,6 +1382,18 @@ class Mesher:
             if small > 0 and poly.area < 1000 * small * small:
                 maximum = min(small, maximum) if maximum > 0 else small
             return Mesher.polygon_adaptive_max_size(poly, maximum, self.width_refinement_factor)
+
+        def thin_copper(self) -> tuple | None:
+            """Settings for :func:`_refine_thin_copper` in a form that crosses
+            to a worker process, or ``None`` when it is off: ``(minimum_angle,
+            triangles across, smallest triangle size, most triangles added)``.
+
+            The smallest size is the one :meth:`Mesher.polygon_adaptive_max_size`
+            allows a narrow piece on its own."""
+            if not self.refine_thin_copper or not self.maximum_size > 0:
+                return None
+            return (self.minimum_angle, self.width_refinement_factor,
+                    self.maximum_size / 50.0, self.thin_copper_max_triangles)
 
         # Static relaxed configuration for disconnected copper triangulation
         RELAXED = None  # Will be initialized after class definition
@@ -1281,6 +1424,9 @@ class Mesher:
 
             if self.variable_density_min_saving < 0:
                 raise ValueError("variable_density_min_saving must be non-negative")
+
+            if self.thin_copper_max_triangles < 1:
+                raise ValueError("thin_copper_max_triangles must be positive")
 
             if self.distance_map_quantization <= 0:
                 raise ValueError(f"distance_map_quantization must be positive, got {self.distance_map_quantization}")
@@ -1394,11 +1540,11 @@ class Mesher:
         to ``config_max_size`` so the adaptive value never coarsens beyond
         what the user asked for.
 
-        Limitation: composite polygons (e.g. a big pour with a thin spur)
-        get the pour's averaged estimator and the spur is still under-
-        refined. Fixing that requires local-width sampling (medial axis)
-        or per-region max-area attributes - deferred until profile-level
-        accuracy on mixed geometry actually matters.
+        Limitation: composite polygons (e.g. a big pour with a thin spur,
+        or a hatched pour) get the pour's averaged estimator, so the thin
+        copper in them is meshed too coarsely by this size alone. The
+        thin-copper pass (:func:`_refine_thin_copper`) then re-meshes it
+        where that matters: beside sharp inside corners, in a current path.
 
         Holes are excluded from the perimeter (``exterior.length`` rather
         than ``length``). ``polygon.length`` sums *every* ring, so a
@@ -1457,21 +1603,15 @@ class Mesher:
                 [(float(p.x), float(p.y)) for p in seed_points],
                 dtype=np.float64,
             )
+        adaptive = None
         if self.config.is_variable_density:
             adaptive = (self.config.minimum_angle, self.config.maximum_size,
                         self.config.variable_size_maximum_factor,
                         self.config.variable_density_min_distance,
                         self.config.variable_density_max_distance)
-            out_vertices, out_triangles = _triangulate_adaptive(
-                poly, seed_xy, adaptive,
-            )
-            return Mesh.from_triangle_arrays(out_vertices, out_triangles)
-        vertices, segments, holes = _prepare_polygon_for_triangle_arrays(
-            poly, seed_xy,
-        )
-        switches = self._build_triangle_switches()
-        out_vertices, out_triangles = _triangulate_arrays(
-            vertices, segments, holes, switches,
+        out_vertices, out_triangles, _relaxed = triangulate_piece(
+            poly, seed_xy, self._build_triangle_switches(), adaptive,
+            self.config.thin_copper(),
         )
         return Mesh.from_triangle_arrays(out_vertices, out_triangles)
 
@@ -1613,26 +1753,34 @@ def _prepare_polygon_for_triangle_arrays(
         seeds = np.ascontiguousarray(seed_xy, dtype=np.float64).reshape(-1, 2)
         seeds = _drop_seeds_on_vertices(seeds, vertices)
         if seeds.shape[0] > 0:
+            # Every mesh path takes its vertices from here, so a seed on the
+            # copper edge reaches none of Triangle's passes.
+            seeds = _drop_seeds_on_segments(seeds, vertices, segments)
+        if seeds.shape[0] > 0:
             vertices = np.vstack([vertices, seeds])
     return vertices, segments, holes
 
 
-def _triangulate_arrays(
+def _triangulate_uniform(
     vertices: np.ndarray,
     segments: np.ndarray,
     holes: np.ndarray,
     switches: str,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Single Triangle call - given prepped arrays, return raw output
-    ``(vertices, triangles)``. Raises :class:`MeshingException` on
-    failure. The output vertex array may be larger than the input (Steiner
-    points added by quality refinement).
+    thin: tuple | None,
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """One Triangle call on prepped arrays, then :func:`_refine_thin_copper`
+    when ``thin`` is given. Returns ``(vertices, triangles, relaxed)``; see
+    that function for ``relaxed``. Raises :class:`MeshingException` when
+    Triangle cannot mesh the input.
     """
     tri_input: dict = {"vertices": vertices, "segments": segments}
     if holes.shape[0] > 0:
         tri_input["holes"] = holes
     try:
-        tri_output = _triangle.triangulate(tri_input, switches)
+        # ``n`` adds the triangle-neighbour list the thin-copper pass reads;
+        # the triangulation itself is the same with or without it.
+        tri_output = _triangle.triangulate(
+            tri_input, switches + "n" if thin is not None else switches)
     except Exception as e:
         loc = _parse_triangle_location(str(e))
         cause = _humanize_triangle_error(str(e))
@@ -1652,7 +1800,526 @@ def _triangulate_arrays(
             f"(switches={switches!r}, input has {len(vertices)} vertices, "
             f"{len(segments)} segments, {len(holes)} holes)"
         )
-    return out_vertices, out_triangles
+    if thin is not None:
+        return _refine_thin_copper(tri_output, thin, len(vertices))
+    return out_vertices, out_triangles, 1.0
+
+
+def _triangulate_arrays(
+    vertices: np.ndarray,
+    segments: np.ndarray,
+    holes: np.ndarray,
+    switches: str,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Single Triangle call - given prepped arrays, return raw output
+    ``(vertices, triangles)``. Raises :class:`MeshingException` on
+    failure. The output vertex array may be larger than the input (Steiner
+    points added by quality refinement).
+    """
+    return _triangulate_uniform(vertices, segments, holes, switches, None)[:2]
+
+
+# --- Thin copper beside a sharp inside corner ---------------------------------
+#
+# One triangle size per copper piece suits a piece that is all pour or all
+# track. It does not suit a pour with narrow copper in it: the piece's size
+# comes from its outline (:meth:`Mesher.polygon_adaptive_max_size`), so the
+# 0.2 mm tracks of a hatched pour, or a narrow neck off a pour, are meshed
+# one triangle wide. Along a straight run that costs nothing, because the
+# potential there is linear and one triangle carries it exactly. At a sharp
+# inside corner the current crowds, a mesh that coarse cannot bend it, and
+# the copper reads more conductive than it is: a square hatch of 0.2 mm
+# tracks read 12 % low in resistance against FEMM, and always low, since a
+# mesh that cannot bend the current can only over-state conductance.
+#
+# The cure is local. Around each sharp inside corner, copper that is at most
+# three triangles wide and lies in a current path is re-meshed
+# ``width_refinement_factor`` triangles wide, the rule a narrow track on its
+# own already gets. Everything else keeps the mesh it had, bit for bit:
+#
+# * wide copper, and tracks already resolved;
+# * thin copper with no sharp corner near it (the web between two round via
+#   clearances, a straight spur), where the coarse mesh is a small error;
+# * thin copper that is not in a current path (:func:`_thin_live`): a stub
+#   that leads nowhere carries nothing, and a short web with the same wide
+#   copper at both ends is in parallel with that copper, which takes the
+#   current. A real pour has hundreds of such webs between pad clearances;
+#   refining them added over 100 000 triangles to single planes on two
+#   reference boards and moved those planes' drops by under 0.2 %.
+
+# An inside corner is sharp from this inside angle up. A circle drawn with 16
+# or more sides turns less at each vertex and is left alone.
+_THIN_SHARP_INSIDE_RAD = math.radians(210.0)
+# How far from a sharp inside corner thin copper is refined, in triangles.
+_THIN_REACH = 2
+# A triangle is refined when its cap is under this share of its area.
+_THIN_SLACK = 0.8
+# Triangle's mean triangle area under an area cap, as a share of the cap:
+# what the budget is counted with.
+_THIN_FILL = 0.6
+# Points handled at a time when measuring widths: bounds the scratch arrays
+# (each point against the edge pieces near it) to a few tens of MB.
+_THIN_CHUNK = 16384
+# Copper has a width at a point when a second piece of its edge faces the
+# nearest one from the other side: within 45 degrees of straight across
+# (the cosine of 135 degrees).
+_THIN_FACING_COS = -math.sqrt(0.5)
+# Wide copper counts as joining the two ends of a thin region when it does
+# so within this many triangles of the region.
+_THIN_BYPASS_REACH = 24
+# A thin region this many times its own width squared in area is not a web
+# but copper in its own right (a hatched area inside a solid border).
+_THIN_EXTENSIVE = 50.0
+# Fewer added triangles than this are not worth a second pass over the piece:
+# a triangle or two just over the line, less than one short web's worth.
+_THIN_WORTH = 64
+# When little of the mesh is to be refined (under one triangle in 20), only
+# that part and this many triangles round it are handed back to Triangle.
+_THIN_PATCH_MARGIN = 4
+
+
+def _triangle_areas(v: np.ndarray, triangles: np.ndarray) -> np.ndarray:
+    p = v[triangles]
+    d1, d2 = p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]
+    return 0.5 * np.abs(d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0])
+
+
+def _spread(mask: np.ndarray, triangles: np.ndarray) -> np.ndarray:
+    """``mask`` over the vertices, plus every vertex that shares a triangle
+    of ``triangles`` with a vertex in it."""
+    out = mask.copy()
+    out[triangles[mask[triangles].any(axis=1)].ravel()] = True
+    return out
+
+
+def _thin_sharp_corners(v: np.ndarray, t: np.ndarray, nb: np.ndarray) -> np.ndarray:
+    """Copper-edge vertices at a sharp inside corner (a vertex mask).
+
+    Read off the copper edge alone, so the cost is the edge and not the
+    mesh. Triangle lists a triangle's vertices anticlockwise, so each side
+    with no neighbour is a piece of copper edge with the copper on its
+    left. Walking the edge that way, the edge turns left at an outside
+    corner and right at an inside one, and the inside angle is 180 degrees
+    plus the right turn.
+    """
+    row, col = np.nonzero(nb < 0)
+    if not len(row):
+        return np.zeros(len(v), dtype=bool)
+    src = t[row, (col + 1) % 3]
+    dst = t[row, (col + 2) % 3]
+    d = v[dst] - v[src]
+    d /= np.maximum(np.hypot(d[:, 0], d[:, 1]), 1e-300)[:, None]
+    arriving = np.zeros((len(v), 2))
+    leaving = np.zeros((len(v), 2))
+    arriving[dst] = d
+    leaving[src] = d
+    cross = arriving[:, 0] * leaving[:, 1] - arriving[:, 1] * leaving[:, 0]
+    dot = arriving[:, 0] * leaving[:, 0] + arriving[:, 1] * leaving[:, 1]
+    # A right turn (cross < 0) of at least the sharp angle less 180 degrees.
+    return (cross < 0.0) & (dot <= -math.cos(_THIN_SHARP_INSIDE_RAD))
+
+
+def _spanning_sides(t: np.ndarray, nb: np.ndarray, on_edge: np.ndarray,
+                    rows: np.ndarray) -> np.ndarray:
+    """Which sides ``(len(rows), 3)`` of the triangles ``rows`` span the
+    copper: both ends on the copper edge and copper on both sides of it.
+    Such a side crosses the copper from edge to edge in one go. The side
+    that only cuts off an outside corner (the third side of a triangle with
+    two sides on the edge) spans nothing and is left out.
+    """
+    tn = nb[rows]
+    ends = on_edge[t[rows]]
+    corner = (tn < 0).sum(axis=1) == 2
+    corner_beside = (nb[np.maximum(tn, 0)] < 0).sum(axis=2) == 2
+    return (ends[:, [1, 2, 0]] & ends[:, [2, 0, 1]] & (tn >= 0)
+            & ~corner[:, None] & ~corner_beside)
+
+
+def _thin_triangles(t: np.ndarray, nb: np.ndarray, on_edge: np.ndarray) -> np.ndarray:
+    """Triangles in copper at most three triangles wide (a triangle mask).
+
+    Two signs, either of which will do. A side that spans the copper
+    (:func:`_spanning_sides`) shows it is one triangle wide there, however
+    short the passage: a thermal-relief spoke is one. And copper four or
+    more triangles wide has a vertex two rows in from its edge, so a
+    triangle is thin when one of its vertices is not within two vertices of
+    such a one; that finds copper two and three triangles wide as well, but
+    not a passage so short that the wide copper at its ends is that close.
+
+    The second is worked from the edge inwards, so that after two passes
+    over the mesh everything is done on the band of triangles beside the
+    edge: a vertex has no deeper vertex next to it when every triangle
+    round it lies wholly in the band, which is a count of its triangles in
+    the band against the count of all its triangles.
+    """
+    n = len(on_edge)
+    ends = on_edge[t]
+    band = on_edge.copy()                       # on the edge, or one row in
+    band[t[ends.any(axis=1)]] = True
+    beside = np.flatnonzero(band[t].all(axis=1))
+    around = np.bincount(t.ravel(), minlength=n)
+    tb = t[beside]
+    # No vertex two rows in next to it; then none within two vertices.
+    far = band & (np.bincount(tb.ravel(), minlength=n) == around)
+    keep = far[tb].all(axis=1)
+    beside, tb = beside[keep], tb[keep]
+    far = far & (np.bincount(tb.ravel(), minlength=n) == around)
+    thin = np.zeros(len(t), dtype=bool)
+    thin[beside[far[tb].any(axis=1)]] = True
+    two = np.flatnonzero(ends.sum(axis=1) >= 2)     # could have a spanning side
+    thin[two[_spanning_sides(t, nb, on_edge, two).any(axis=1)]] = True
+    return thin
+
+
+def _triangle_regions(nbr: np.ndarray) -> np.ndarray:
+    """Group triangles into regions of triangles that share a side.
+    ``nbr`` ``(m, 3)`` holds each triangle's neighbours, ``-1`` for none.
+    Returns, for each triangle, the lowest triangle index in its region.
+
+    In numpy, because a spawned mesh worker does not load SciPy (its graph
+    module alone takes longer to import than this module). Each round hooks
+    every region onto its lowest-numbered neighbour and flattens the result,
+    which at least halves the number of regions still merging, and only the
+    sides between two different regions go on to the next round.
+    """
+    m = len(nbr)
+    a = np.repeat(np.arange(m), 3)
+    b = nbr.ravel()
+    once = b > a                        # each shared side once; -1 is no neighbour
+    a, b = a[once], b[once]
+    root = np.arange(m)
+    while len(a):
+        ra, rb = root[a], root[b]
+        apart = ra != rb
+        if not apart.any():
+            break
+        a, b, ra, rb = a[apart], b[apart], ra[apart], rb[apart]
+        np.minimum.at(root, np.maximum(ra, rb), np.minimum(ra, rb))
+        while True:
+            up = root[root]
+            if np.array_equal(up, root):
+                break
+            root = up
+    return root
+
+
+def _thin_live(v: np.ndarray, t: np.ndarray, nb: np.ndarray, thin: np.ndarray,
+               seeded: np.ndarray, idx: np.ndarray, width: np.ndarray,
+               ) -> np.ndarray:
+    """Which of the thin triangles ``idx`` lie in a current path (a mask
+    over ``idx``). ``thin`` is the mask of all thin triangles, ``seeded``
+    the mask of seed-point vertices, ``width`` the copper width at each of
+    ``idx``.
+
+    Thin triangles that touch form a thin region. Current passes through
+    one when:
+
+    * it joins two wide areas (a neck, the tracks of a hatch between two
+      solid areas): the wide copper at its ends is not joined up within
+      ``_THIN_BYPASS_REACH`` triangles of it;
+    * it joins a wide area to a terminal inside it (a track off a pour to a
+      pin; the seed points a connection adds mark the terminal);
+    * it touches no wide copper: it is the whole piece;
+    * it is extensive, a hatched area inside a solid border, say, and so
+      copper in its own right however the wide copper round it is joined.
+
+    What is left is a stub that leads nowhere, which carries nothing, or a
+    short web with the same wide copper at both ends, which is in parallel
+    with that copper. Looked at near the thin region only, so the cost
+    follows the thin copper and not the size of the pour; and so a bridge
+    whose way round is long counts as a path, which it is.
+    """
+    n = len(t)
+    members = np.flatnonzero(thin)
+    local = np.full(n, -1, dtype=np.int64)
+    local[members] = np.arange(len(members))
+    nb_thin = nb[members]
+    region = _triangle_regions(np.where(nb_thin >= 0, local[np.maximum(nb_thin, 0)], -1))
+    mine = region[local[idx]]                    # the region of each of idx
+    asked = np.zeros(len(members), dtype=bool)
+    asked[mine] = True
+    asked = asked[region]                        # thin triangles in a region asked about
+
+    # The wide triangles those regions touch, and the wide copper near them.
+    side_thin = np.repeat(np.flatnonzero(asked), 3)
+    side_wide = nb_thin[asked].ravel()
+    contact = side_wide >= 0
+    contact[contact] = ~thin[side_wide[contact]]
+    side_thin, side_wide = side_thin[contact], side_wide[contact]
+    seen = np.zeros(n, dtype=bool)
+    front = np.unique(side_wide)
+    seen[front] = True
+    for _ in range(_THIN_BYPASS_REACH):
+        if not len(front):
+            break
+        nxt = nb[front].ravel()
+        nxt = nxt[nxt >= 0]
+        front = np.unique(nxt[~thin[nxt] & ~seen[nxt]])
+        seen[front] = True
+    near = np.flatnonzero(seen)
+    local_wide = np.full(n, -1, dtype=np.int64)
+    local_wide[near] = np.arange(len(near))
+    nb_wide = nb[near]
+    wide_region = _triangle_regions(
+        np.where(nb_wide >= 0, local_wide[np.maximum(nb_wide, 0)], -1))
+    count = len(members)
+    pairs = np.unique(region[side_thin] * max(len(near), 1)
+                      + wide_region[local_wide[side_wide]])
+    wide_beside = np.bincount(pairs // max(len(near), 1), minlength=count)
+
+    has_terminal = np.zeros(count, dtype=bool)
+    has_terminal[region[seeded[t[members]].any(axis=1)]] = True
+    region_area = np.bincount(region, _triangle_areas(v, t[members]), count)
+    mean_width = (np.bincount(mine, width, count)
+                  / np.maximum(np.bincount(mine, minlength=count), 1))
+    extensive = region_area >= _THIN_EXTENSIVE * mean_width * mean_width
+    live = ((wide_beside >= 2) | (has_terminal & (wide_beside >= 1))
+            | (wide_beside == 0) | extensive)
+    return live[mine]
+
+
+def _thin_width_at(v: np.ndarray, t: np.ndarray, nb: np.ndarray,
+                   tri: np.ndarray, pts: np.ndarray) -> np.ndarray:
+    """Width of the copper through each point ``pts[k]``, or ``inf`` where
+    it has none: the distance to the nearest piece of copper edge plus the
+    distance to the nearest piece that faces it from the other side.
+
+    Looks at the edge pieces of triangle ``tri[k]`` and of those up to two
+    triangles away; in thin copper both edges are that close. Without the
+    second, facing piece a point is merely near one edge (a sliver triangle
+    beside the arc of a clearance), which says nothing about width.
+    """
+    out = np.full(len(tri), np.inf)
+    for start in range(0, len(tri), _THIN_CHUNK):
+        part = tri[start:start + _THIN_CHUNK]
+        m = len(part)
+        ring1 = nb[part]
+        ring2 = np.where(ring1[:, :, None] >= 0,
+                         nb[np.maximum(ring1, 0)], -1).reshape(m, 9)
+        cand = np.concatenate([part[:, None], ring1, ring2], axis=1)  # (m, 13)
+        ct = np.maximum(cand, 0)
+        on_boundary = ((cand >= 0)[:, :, None] & (nb[ct] < 0)).reshape(m, 39)
+        # Only a few of the 39 sides are on the copper edge: bring those to
+        # the front of each row and drop the columns no row uses.
+        keep = int(on_boundary.sum(axis=1).max())
+        if keep == 0:
+            continue
+        order = np.argsort(~on_boundary, axis=1, kind="stable")[:, :keep]
+        on_boundary = np.take_along_axis(on_boundary, order, axis=1)
+        tv = t[ct]
+        # Triangle's convention: side i of a triangle is opposite its vertex i.
+        ia = np.take_along_axis(tv[:, :, [1, 2, 0]].reshape(m, 39), order, axis=1)
+        ib = np.take_along_axis(tv[:, :, [2, 0, 1]].reshape(m, 39), order, axis=1)
+        a, b = v[ia], v[ib]                                           # (m, keep, 2)
+        c = pts[start:start + m, None, :]
+        ab = b - a
+        along = np.clip(((c - a) * ab).sum(axis=2)
+                        / np.maximum((ab * ab).sum(axis=2), 1e-300), 0.0, 1.0)
+        foot = a + along[..., None] * ab - c
+        dist = np.where(on_boundary, np.hypot(foot[..., 0], foot[..., 1]), np.inf)
+        rows = np.arange(m)
+        first = dist.argmin(axis=1)
+        nearest = dist[rows, first]
+        toward = foot[rows, first] / np.maximum(nearest, 1e-300)[:, None]
+        cos = (foot * toward[:, None, :]).sum(axis=2) / np.maximum(dist, 1e-300)
+        facing = np.where(cos <= _THIN_FACING_COS, dist, np.inf).min(axis=1)
+        out[start:start + m] = nearest + facing
+    return out
+
+
+def _thin_widths(v: np.ndarray, t: np.ndarray, nb: np.ndarray,
+                 on_edge: np.ndarray, idx: np.ndarray) -> np.ndarray:
+    """Width of the copper at each thin triangle in ``idx`` (``inf`` where
+    the triangle shows none).
+
+    Read where the triangle crosses the copper (:func:`_thin_width_at`): at
+    the middle of each side that spans it (:func:`_spanning_sides`) and at
+    each vertex that is off the edge. The smallest of those.
+    """
+    tt = t[idx]
+    p = v[tt]
+    spans = _spanning_sides(t, nb, on_edge, idx)
+    width = np.full(len(idx), np.inf)
+    for use, pts in ((spans, 0.5 * (p[:, [1, 2, 0]] + p[:, [2, 0, 1]])),
+                     (~on_edge[tt], p)):
+        row, col = np.nonzero(use)
+        if len(row):
+            np.minimum.at(width, row,
+                          _thin_width_at(v, t, nb, idx[row], pts[row, col]))
+    return width
+
+
+def _thin_copper_caps(v: np.ndarray, t: np.ndarray, nb: np.ndarray,
+                      on_edge: np.ndarray, seeded: np.ndarray,
+                      factor: float, min_size: float, max_triangles: int,
+                      ) -> tuple[np.ndarray, float] | None:
+    """The area cap of each triangle for the refining pass (``-1`` leaves a
+    triangle alone) and how far the caps were relaxed to stay in budget, or
+    ``None`` when the mesh needs no refining."""
+    sharp = _thin_sharp_corners(v, t, nb)
+    if not sharp.any():
+        return None
+    thin_mask = _thin_triangles(t, nb, on_edge)
+    thin = np.flatnonzero(thin_mask)
+    if not len(thin):
+        return None
+    thin_t = t[thin]
+    near = sharp
+    for _ in range(_THIN_REACH):
+        near = _spread(near, thin_t)
+    idx = thin[near[thin_t].any(axis=1)]
+    if not len(idx):
+        return None
+    width = _thin_widths(v, t, nb, on_edge, idx)
+    # A triangle that shows no width of its own (the corner triangle at the
+    # end of a track, a triangle where tracks cross) takes the narrowest
+    # beside it, so a crossing is meshed as finely as the tracks meeting there.
+    local = np.full(len(t), -1, dtype=np.int64)
+    local[idx] = np.arange(len(idx))
+    beside = np.where(nb[idx] >= 0, local[np.maximum(nb[idx], 0)], -1)
+    width = np.minimum(width, np.where(
+        beside >= 0, width[np.maximum(beside, 0)], np.inf).min(axis=1))
+    known = np.isfinite(width)
+    idx, width = idx[known], width[known]
+    if not len(idx):
+        return None
+    unit = math.sqrt(3.0) / 4.0
+    size = np.maximum(width / factor, min_size)
+    cap = unit * size * size
+    area = _triangle_areas(v, t[idx])
+    relaxed = 1.0
+    need = cap < _THIN_SLACK * area
+    if not need.any():
+        return None
+    # Of the triangles that would be refined, keep those in a current path.
+    need[need] = _thin_live(v, t, nb, thin_mask, seeded, idx[need], width[need])
+    added = float((area[need] / (_THIN_FILL * cap[need])).sum())
+    if added < _THIN_WORTH:
+        return None
+    if added > max_triangles:
+        # Too many: enlarge every cap alike, so the copper is still meshed
+        # evenly, only fewer triangles wide.
+        relaxed = math.sqrt(added / max_triangles)
+        cap = cap * (relaxed * relaxed)
+        need &= cap < _THIN_SLACK * area
+    if not need.any():
+        return None
+    caps = np.full(len(t), -1.0)
+    caps[idx[need]] = cap[need]
+    return caps, relaxed
+
+
+def _refine_patch(v: np.ndarray, t: np.ndarray, nb: np.ndarray,
+                  caps: np.ndarray, q: str,
+                  ) -> tuple[np.ndarray, np.ndarray] | None:
+    """Refine the capped triangles by handing Triangle only those and a
+    margin of ``_THIN_PATCH_MARGIN`` triangles round them, and put the
+    result back into the mesh. A neck off a 300 000 triangle plane then
+    costs what the neck costs, not a second pass over the plane.
+
+    The sides the patch shares with the rest of the mesh are given to
+    Triangle as segments, like the copper edge, and must come back whole:
+    the margin is there so that the grading from fine to coarse fits
+    inside it. Returns ``None``, for the caller to refine the whole mesh
+    instead, when the patch would be most of the mesh or when Triangle had
+    to split one of those sides.
+    """
+    inside = caps > 0
+    front = np.flatnonzero(inside)
+    for _ in range(_THIN_PATCH_MARGIN):
+        beside = nb[front].ravel()
+        beside = beside[beside >= 0]
+        front = np.unique(beside[~inside[beside]])
+        inside[front] = True
+    patch = np.flatnonzero(inside)
+    if 2 * len(patch) > len(t):
+        return None
+    used = np.unique(t[patch])
+    local = np.full(len(v), -1, dtype=np.int64)
+    local[used] = np.arange(len(used))
+    pt = local[t[patch]].astype(np.int32)
+    pn = nb[patch]
+    # Triangle's convention: side i of a triangle is opposite its vertex i.
+    a, b = pt[:, [1, 2, 0]], pt[:, [2, 0, 1]]
+    edge = pn < 0
+    shared = (pn >= 0) & ~inside[np.maximum(pn, 0)]
+    segments = np.concatenate([np.stack([a[edge], b[edge]], axis=1),
+                               np.stack([a[shared], b[shared]], axis=1)])
+    out = _triangle.triangulate({
+        "vertices": v[used], "triangles": pt, "segments": segments,
+        "triangle_max_area": np.ascontiguousarray(caps[patch]),
+    }, f"rp{q}aQ")
+    out_v, out_t = out.get("vertices"), out.get("triangles")
+    n = len(used)
+    if out_v is None or out_t is None or not np.array_equal(out_v[:n], v[used]):
+        return None
+    # Every shared side must still be a side of a triangle of the patch.
+    sa, sb = a[shared].astype(np.int64), b[shared].astype(np.int64)
+    ea = out_t[:, [1, 2, 0]].ravel().astype(np.int64)
+    eb = out_t[:, [2, 0, 1]].ravel().astype(np.int64)
+    old = (ea < n) & (eb < n)
+    kept = np.isin(np.minimum(sa, sb) * n + np.maximum(sa, sb),
+                   np.minimum(ea[old], eb[old]) * n + np.maximum(ea[old], eb[old]))
+    if not kept.all():
+        return None
+    index = np.concatenate([used, len(v) + np.arange(len(out_v) - n)])
+    rest = np.ones(len(t), dtype=bool)
+    rest[patch] = False
+    return (np.concatenate([v, out_v[n:]]),
+            np.concatenate([t[rest], index[out_t].astype(t.dtype)]))
+
+
+def _refine_thin_copper(tri: dict, thin: tuple, n_input: int,
+                        ) -> tuple[np.ndarray, np.ndarray, float]:
+    """Refine thin copper beside sharp inside corners in a Triangle mesh.
+
+    ``tri`` is Triangle's output, made with the ``n`` switch. ``thin`` is
+    :meth:`Mesher.Config.thin_copper`. ``n_input`` is how many vertices the
+    piece was first given to Triangle with: those of them off the copper
+    edge are the seed points of its connections, which tell a track leading
+    to a pin from a stub. Returns ``(vertices, triangles,
+    relaxed)``: the mesh, refined with one more Triangle pass when it needed
+    it and otherwise the one given, and the factor by which the wanted
+    triangle size was enlarged to keep within the triangle budget (1.0 when
+    it was not).
+
+    If the refining pass fails, the mesh given is returned with a logged
+    warning: a coarser mesh, not a failed solve.
+    """
+    minimum_angle, factor, min_size, max_triangles = thin
+    v, t = tri["vertices"], tri["triangles"]
+    nb, segs, marks = tri.get("neighbors"), tri.get("segments"), tri.get("vertex_markers")
+    if nb is None or segs is None or marks is None or not len(t) or not len(segs):
+        return v, t, 1.0
+    on_edge = marks.ravel() != 0
+    seeded = ~on_edge
+    seeded[n_input:] = False
+    plan = _thin_copper_caps(v, t, nb, on_edge, seeded,
+                             factor, min_size, max_triangles)
+    if plan is None:
+        return v, t, 1.0
+    caps, relaxed = plan
+    q = f"q{minimum_angle:g}" if minimum_angle > 0 else ""
+    if 20 * int((caps > 0).sum()) < len(t):
+        try:
+            patched = _refine_patch(v, t, nb, caps, q)
+        except Exception:
+            patched = None                  # refine the whole mesh instead
+        if patched is not None:
+            return patched[0], patched[1], relaxed
+    try:
+        out = _triangle.triangulate({
+            "vertices": v, "triangles": t, "segments": segs,
+            "triangle_max_area": caps,
+        }, f"rp{q}aQ")
+    except Exception as e:
+        log.warning("Refining thin copper failed (%s); keeping the coarser "
+                    "mesh for this copper piece.", e)
+        return v, t, 1.0
+    out_v, out_t = out.get("vertices"), out.get("triangles")
+    if out_v is None or out_t is None or not len(out_t):
+        return v, t, 1.0
+    return out_v, out_t, relaxed
 
 
 # Above this many boundary vertices, an unindexed ``shapely.distance`` (roughly
@@ -1705,6 +2372,17 @@ def _triangulate_adaptive(
     seed_xy: np.ndarray | None,
     adaptive: tuple,
 ) -> tuple[np.ndarray, np.ndarray]:
+    """Variable-density triangulation: :func:`_triangulate_graded` without
+    the thin-copper pass. Returns ``(vertices, triangles)``."""
+    return _triangulate_graded(poly, seed_xy, adaptive, None)[:2]
+
+
+def _triangulate_graded(
+    poly: shapely.geometry.Polygon,
+    seed_xy: np.ndarray | None,
+    adaptive: tuple,
+    thin: tuple | None,
+) -> tuple[np.ndarray, np.ndarray, float]:
     """Variable-density triangulation - fine near features, coarse in the
     interior of large copper.
 
@@ -1752,7 +2430,7 @@ def _triangulate_adaptive(
     p1_v, p1_t = p1.get("vertices"), p1.get("triangles")
     if p1_v is None or p1_t is None or len(p1_t) == 0:
         return (p1_v if p1_v is not None else np.empty((0, 2), np.float64),
-                p1_t if p1_t is not None else np.empty((0, 3), np.int64))
+                p1_t if p1_t is not None else np.empty((0, 3), np.int64), 1.0)
 
     # Per-triangle target area from a *conservative* distance to the nearest
     # feature: min over the triangle's vertices, minus the circumradius,
@@ -1799,14 +2477,19 @@ def _triangulate_adaptive(
     if p1_segs is not None and len(p1_segs):
         p2_in["segments"] = p1_segs
     try:
-        p2 = _triangle.triangulate(p2_in, f"rp{q}aQ")
+        p2 = _triangle.triangulate(
+            p2_in, f"rp{q}aQn" if thin is not None else f"rp{q}aQ")
     except Exception as e:
         raise MeshingException(
             f"adaptive mesh pass 2 (refine) failed: {e}") from e
     out_v, out_t = p2.get("vertices"), p2.get("triangles")
     if out_v is None or out_t is None:
         raise MeshingException("adaptive mesh refine returned no triangles")
-    return out_v, out_t
+    if thin is not None:
+        # Near the copper edge the graded mesh is at the fine size, so thin
+        # copper is as coarse here as in the uniform mesh.
+        return _refine_thin_copper(p2, thin, len(verts))
+    return out_v, out_t, 1.0
 
 
 def variable_density_saving(
@@ -1869,21 +2552,49 @@ def warm_mesh_worker() -> None:
     """Import this module and its native dependencies in a spawned worker."""
 
 
+def triangulate_piece(
+    poly: shapely.geometry.Polygon,
+    seed_xy: np.ndarray | None,
+    switches: str,
+    adaptive: tuple | None = None,
+    thin: tuple | None = None,
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Mesh one copper piece as the solver does: the variable-density
+    two-pass mesher when ``adaptive`` is given and otherwise one uniform
+    pass from ``switches``, then the thin-copper pass when ``thin``
+    (:meth:`Mesher.Config.thin_copper`) is given.
+
+    Returns ``(vertices, triangles, relaxed)``. ``relaxed`` is 1.0 unless
+    thin copper was meshed coarser than asked to keep within the triangle
+    budget; see :func:`_refine_thin_copper`.
+    """
+    if adaptive is not None:
+        return _triangulate_graded(poly, seed_xy, adaptive, thin)
+    vertices, segments, holes = _prepare_polygon_for_triangle_arrays(
+        poly, seed_xy,
+    )
+    return _triangulate_uniform(vertices, segments, holes, switches, thin)
+
+
 def triangulate_batch(
     jobs: list[tuple],
     adaptive: tuple | None = None,
-) -> list[tuple[np.ndarray, np.ndarray]]:
+    thin: tuple | None = None,
+) -> list[tuple]:
     """Process a few small pieces per IPC call, retaining failure locations.
 
     Each job is ``(index, polygon WKB, seeds, switches)``, with an optional
     fifth entry: ``False`` meshes that piece uniformly even when ``adaptive``
-    is given."""
+    is given. ``thin`` applies to every job. Each output is what
+    :func:`triangulate_worker` returns."""
     outputs = []
     for index, poly, seeds, switches, *graded in jobs:
+        graded_arg = adaptive if not graded or graded[0] else None
         try:
-            outputs.append(triangulate_worker(
-                poly, seeds, switches,
-                adaptive if not graded or graded[0] else None))
+            outputs.append(
+                triangulate_worker(poly, seeds, switches, graded_arg)
+                if thin is None else
+                triangulate_worker(poly, seeds, switches, graded_arg, thin))
         except MeshingException as exc:
             exc.piece_index = index
             raise
@@ -1895,7 +2606,8 @@ def triangulate_worker(
     seed_xy: np.ndarray | None,
     switches: str,
     adaptive: tuple | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
+    thin: tuple | None = None,
+) -> tuple:
     """ProcessPoolExecutor worker entry point.
 
     Must be top-level (not a method, not a closure) so the spawn-mode
@@ -1906,16 +2618,17 @@ def triangulate_worker(
     drag tens of thousands of Vertex / Face Python objects back across
     the boundary and erase the parallelism win.
 
-    When ``adaptive`` is given, runs the variable-density two-pass mesher
-    (see :func:`_triangulate_adaptive`); otherwise the uniform single pass.
+    Meshes the piece as :func:`triangulate_piece` does and returns
+    ``(vertices, triangles)``. In the one case the caller has to hear about,
+    thin copper meshed coarser than asked to keep within the triangle
+    budget, it returns ``(vertices, triangles, relaxed)`` instead.
     """
     poly = shapely.wkb.loads(poly_wkb)
-    if adaptive is not None:
-        return _triangulate_adaptive(poly, seed_xy, adaptive)
-    vertices, segments, holes = _prepare_polygon_for_triangle_arrays(
-        poly, seed_xy,
-    )
-    return _triangulate_arrays(vertices, segments, holes, switches)
+    vertices, triangles, relaxed = triangulate_piece(
+        poly, seed_xy, switches, adaptive, thin)
+    if relaxed > 1.0:
+        return vertices, triangles, relaxed
+    return vertices, triangles
 
 
 # shapely.wkb isn't pulled in by ``import shapely.geometry`` - touch it

@@ -86,12 +86,13 @@ def _devices(stamps, v):
 
 def _fields(solution, metadata):
     from fypa.altium_geometry import solve_copper_conductivity, volume_current_density
+    from fypa.lean_solution import current_density_power
     from fypa.report import build_report
     from fypa.solution_sampling import SolutionSampler
     from pdnsolver import solver
 
     # Keep the actual solved arrays untouched. Use the real report code on
-    # both fields so percentile interpolation, ties and markers match FYPA.
+    # both fields so the peak and its marker are the report's own.
     digest = hashlib.sha256()
     original = []
     totals = np.zeros(2)
@@ -103,15 +104,15 @@ def _fields(solution, metadata):
         ):
             digest.update(xy.tobytes())
             digest.update(tri.tobytes())
-            # The unchanged heat kernel also reproduces the pre-fix fields
-            # when given the ambient sheet conductance for every face.
-            old = solver.triangle_power_density(xy, tri, np.full(len(tri), g), v)
+            # Saved fields use the conductance the solve ended with: one per
+            # face on a heated board, else the layer's.
+            cond = ls.tri_conductances[i] if ls.tri_conductances else np.full(len(tri), g)
+            # The unchanged heat kernel reproduces the fields of the
+            # original formula when given that same conductance.
+            old = solver.triangle_power_density(xy, tri, cond, v)
             powers.append(old)
-            np.testing.assert_array_equal(pd, difference_power(xy, tri, g, v))
-            # Saved fields use ambient sheet conductance even on heated
-            # boards. Integrate separately with the final solved conductance.
-            ratio = ls.tri_conductances[i] / g if ls.tri_conductances else 1.0
-            totals += np.sum(np.stack((old, pd)) * ratio * _area(xy[tri]), axis=1)
+            np.testing.assert_array_equal(pd, difference_power(xy, tri, cond, v))
+            totals += np.sum(np.stack((old, pd)) * _area(xy[tri]), axis=1)
         original.append(replace(ls, power_densities=powers))
 
     idx = SolutionSampler(solution, metadata).index_by_pair["F.Cu", "+5V"]
@@ -132,7 +133,7 @@ def _fields(solution, metadata):
         rail = next(r for r in report.rails if r.name == "+5V")
         (layer,) = rail.layers
         (pd,) = field.layer_solutions[idx].power_densities
-        j = np.sqrt(pd * g) * scale
+        j = np.sqrt(current_density_power(field.layer_solutions[idx], 0, pd, g) * g) * scale
         m = j.argmax()
         result[key] = {
             "peak": rail.peak_j_a_per_mm2,

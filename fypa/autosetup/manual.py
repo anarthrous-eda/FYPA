@@ -1,12 +1,11 @@
 """Manual setup: the logic behind the Sources & Sinks tab's tables.
 
 The wizard edits a working list of FYPA editor directives - supplies
-(SOURCE / REGULATOR) and loads (SINK) bound to parts - the way KiPI's PI
-setup panel edits VRMs and loads: pick a net, then a part on it (busiest
-first), then optionally its pins; empty fields are filled from the design
-(voltage from the net name, ground from the part, a regulator's input from
-its one other rail). Nothing here touches Qt or the project; the dialog
-owns that.
+(SOURCE / REGULATOR) and loads (SINK) bound to parts: pick a net, then a
+part on it (busiest first), then optionally its pins; empty fields are
+filled from the design (voltage from the net name, ground from the part, a
+regulator's input from its one other rail). Nothing here touches Qt or the
+project; the dialog owns that.
 """
 
 from __future__ import annotations
@@ -554,7 +553,7 @@ def preset(view: DesignView, net: str, role: str, suggestion=None, *,
 def split_load(view: DesignView, designator: str, total: float,
                ground: str | None = None) -> list[EditorDirective]:
     """One load per supply net of a part, sharing ``total`` amps by how many
-    supply pins sit on each net (KiPI's "Split across nets…")."""
+    supply pins sit on each net."""
     part = view.part(designator)
     if part is None:
         return []

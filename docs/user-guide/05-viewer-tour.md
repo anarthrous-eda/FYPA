@@ -210,8 +210,11 @@ Solver**, or change it here in **Properties** for this design's next solve.
 Changing the selector leaves the displayed solution in place until you
 run the solver. The title bar marks a displayed Draft result. The
 read-only design report and exported reports identify the quality used.
-Peak current density depends on mesh resolution in every mode, especially
-at copper corners. See the [measured differences](../solve-performance.md).
+The highest current density on the heatmap depends on mesh resolution in
+every mode, especially at copper corners. The report's peak is a mean over a
+small fixed area, which the mesh settles to a few percent (see
+[Peak current density](../validation.md#peak-current-density)). See the
+[measured differences](../solve-performance.md).
 
 The controls for what the viewport shows live in the Board tab's
 left-hand side panel (5.9). From top to bottom:
