@@ -253,9 +253,10 @@ def rail_findings(rail: RailReport, s: ReportSettings) -> None:
         if any(f.severity in (FAIL, WARN) for f in out) else PASS
 
 
-def design_findings(metadata: dict, solution, solve_stale: bool
-                    ) -> list[Finding]:
-    """Findings that belong to the whole design rather than one rail."""
+def design_findings(metadata: dict, solution, solve_stale: bool,
+                    self_check=None) -> list[Finding]:
+    """Findings that belong to the whole design rather than one rail.
+    ``self_check`` is the solve's :class:`fypa.selfcheck.SelfCheck`, if any."""
     out: list[Finding] = []
     if solve_stale:
         out.append(Finding(
@@ -314,6 +315,13 @@ def design_findings(metadata: dict, solution, solve_stale: bool
             "Should be close to zero for a well-posed problem; a large value "
             "usually means a current loop does not close through copper.",
             None, "current loop not closed", "ground-current"))
+    if self_check is not None and getattr(self_check, "status", "") == "warn":
+        out.append(Finding(
+            WARN, "Solve self-check: a balance does not close",
+            " ".join(self_check.issues) + " The solve's own numbers do not "
+            "agree with each other, so treat its results with care. See "
+            "Solve self-check in the appendix.",
+            None, "solve self-check did not close", "self-check"))
     info = getattr(solution, "solver_info", None) or {}
     if info.get("thermal_iterations") and info.get("thermal_converged") is False:
         out.append(Finding(

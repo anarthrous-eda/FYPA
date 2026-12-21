@@ -80,7 +80,8 @@ repository; it is already set up.
 |---|---|
 | [User guide](docs/user-guide/README.md) | Step-by-step walkthroughs, DC and AC |
 | [PDN parameter reference](docs/parameter-reference.md) | Every `PDN_*` schematic parameter |
-| [Validation](docs/validation.md) | FYPA against closed-form answers, and how to check it on the bench |
+| [Check FYPA yourself in five minutes](docs/user-guide/12-check-fypa-yourself.md) | Three hand calculations against the Sandbox example design |
+| [Validation](docs/validation.md) | FYPA against closed-form and published answers, known limits, and how to check it on the bench (`FYPA.py validate`) |
 | [DC solve performance](docs/solve-performance.md) | Choosing a quality mode, timing results and accuracy checks |
 | [How vias are modelled](docs/via_resistance_model.md) | Barrel resistance, plating, fill |
 | [How capacitor loop inductance is modelled](docs/cap_loop_inductance.md) | The three tiers |

@@ -723,6 +723,9 @@ class _Builder:
         detail = dict(DETAIL_LEVELS).get(r.settings.detail, "")
         out.append(self.kv_table(list(r.setup_rows) + [("Report detail",
                                                         detail)]))
+        if r.self_check is not None:
+            out.append(self.P("Solve self-check", "h3"))
+            out.append(self.kv_table(H.self_check_rows(r.self_check)))
         if r.stackup_rows:
             out.append(self.P("Stackup", "h3"))
             out.append(self.table(

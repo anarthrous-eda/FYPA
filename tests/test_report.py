@@ -393,7 +393,7 @@ def test_sandbox_writes_html_pdf_and_json(sandbox_report, tmp_path):
     html_path, json_path = write_report(sandbox_report, tmp_path / "r.html",
                                         json_sidecar=True)
     text = html_path.read_text(encoding="utf-8")
-    assert "1 of 13 rails failed" in text
+    assert "1 of 20 rails failed" in text
     assert 'id="rail-p1v-arc"' in text
     assert "data:image/png;base64," in text
 

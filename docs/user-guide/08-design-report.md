@@ -60,8 +60,15 @@ A section with nothing to show says why (*Not analysed. Electrothermal
 coupling was off for this solve.*) rather than disappearing.
 
 **A · Appendix.** Stackup, solve settings, the pass rules applied, every
-load pin, every capacitor, and the warnings from the Messages tab. The
-report ends with a sign-off block.
+load pin, every capacitor, and the warnings from the Messages tab. It
+also holds the **Solve self-check**: after every solve FYPA checks that
+current and power balance (current into the copper equals current out,
+each load receives its set current, the loss in the current density map
+equals the power the pads put in). *ok* means the solve agrees with
+itself; a balance that does not close is also listed as a warning among
+the design's findings. It does not tell you the mesh is fine enough: see
+[Validation](../validation.md#a-self-check-on-every-solve). The report
+ends with a sign-off block.
 
 ## 8.3 Reading the status
 

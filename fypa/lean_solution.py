@@ -402,6 +402,14 @@ def to_lean_solution(padne_solution) -> LeanSolution:
     else:
         info_dict = {k: getattr(raw_info, k) for k in dir(raw_info)
                      if not k.startswith("_") and not callable(getattr(raw_info, k))}
+    # The conservation self-check (fypa.selfcheck) needs the networks, which
+    # the lean form drops, so it runs here and its summary travels with the
+    # solve for the report. ``None`` when there is nothing to check.
+    if "self_check" not in info_dict:
+        from fypa.selfcheck import solve_time_check
+        self_check = solve_time_check(padne_solution)
+        if self_check is not None:
+            info_dict["self_check"] = self_check
     return LeanSolution(
         problem=lean_problem,
         layer_solutions=lean_layer_solutions,

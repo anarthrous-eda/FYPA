@@ -3,8 +3,15 @@
 Solves a set of small boards whose answer is known in closed form, plus the
 Sandbox example design, and prints FYPA's result beside the exact one as
 Markdown tables. The same cases are asserted in the test suite
-(tests/test_validation.py, tests/test_sandbox_test_structures.py,
-tests/test_acpdn_engine.py); this script only reports the figures.
+(tests/test_validation.py, tests/test_validation_current_density.py,
+tests/test_validation_via_current.py, tests/test_validation_shapes.py,
+tests/test_sandbox_test_structures.py, tests/test_acpdn_engine.py); this
+script only reports the figures.
+
+The current density, via current and published-shape cases live in the
+fypa.validation package, so the application can run them too. The
+comparison with FEMM (studies/femm_cases.py) is printed from FEMM's stored
+answers, so FEMM is not needed.
 
     uv run python tools/validation_numbers.py
 """
@@ -32,9 +39,11 @@ from fypa.acpdn.cavity import (  # noqa: E402
     rectangular_cavity_z,
 )
 from fypa.altium import loader as L  # noqa: E402
+from fypa.validation import report as validation_report  # noqa: E402
 from pdnsolver import mesh as M  # noqa: E402
 from pdnsolver import problem as P  # noqa: E402
 from pdnsolver import solver as S  # noqa: E402
+from studies import femm_cases  # noqa: E402
 
 SIGMA_S_PER_MM = 5.95e4
 T_1OZ_MM = 0.035
@@ -191,10 +200,15 @@ def via_row():
                - _v_at(sol, 0, pad / 2, w / 2))
     rs_top = 1 / (SIGMA_S_PER_MM * T_1OZ_MM)
     rs_bot = 1 / (SIGMA_S_PER_MM * T_2OZ_MM)
+    # Constriction into each hole less a quarter of the length the hole's
+    # equipotential patch shortens the strip by (see the test of this case).
+    rho = (drill / 2) / pitch
+    constriction = (math.log(1 / (2 * math.pi * rho)) / (2 * math.pi)
+                    - math.pi ** 3 / 36 * rho ** 4)
+    shortening = 2 * math.pi * rho ** 2 / (1 + math.pi ** 2 * rho ** 2 / 3)
     exact = (rs_top * (x_via - pad) / w + rs_bot * (length - pad - x_via) / w
              + records[0]["resistance_ohm"] / n
-             + (rs_top + rs_bot) * math.log(pitch / (2 * math.pi * drill / 2))
-             / (2 * math.pi * n))
+             + (rs_top + rs_bot) * (constriction - shortening / 4) / n)
     return [_row("Layer change through a row of 5 vias (1 oz to 2 oz)",
                  drop * 1e3, exact * 1e3, "mΩ")]
 
@@ -293,12 +307,24 @@ def spreading():
 
 
 def main():
+    # The tables carry Ω, µ and ² ; a redirected Windows console would
+    # otherwise refuse them.
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if reconfigure is not None:
+        reconfigure(encoding="utf-8")
     print("## DC")
     _table("Traces", strips() + bend())
     _table("Planes and vias", disc() + via_spreading() + via_row())
     absolute, diff = sandbox()
     _table("Sandbox example design: drop against R_sq x L / W", absolute)
     _table("Sandbox example design: difference between two pours", diff)
+    print("\n## DC: current density, via current and published shapes")
+    groups = validation_report.collect()
+    print(validation_report.markdown(groups))
+    for line in validation_report.failures(groups):
+        print(f"OUTSIDE ITS PASS MARK: {line}")
+    print("\n## DC: against FEMM, an independent field solver\n")
+    print(femm_cases.markdown(femm_cases.load_reference()))
     print("\n## AC")
     res, xfer, static = cavity()
     _table("Plane-pair resonances, 100 mm x 60 mm, 0.1 mm FR-4", res)

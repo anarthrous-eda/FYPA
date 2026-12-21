@@ -28,6 +28,7 @@ from fypa.report.model import (
     RailReport,
     Report,
 )
+from fypa.selfcheck import report_rows as self_check_rows
 
 _CHIP_CLASS = {FAIL: "fail", WARN: "warn", PASS: "pass", UNCHECKED: "na"}
 _CHIP_WORD = {FAIL: "FAIL", WARN: "WARN", PASS: "PASS", UNCHECKED: "UNCHECKED"}
@@ -821,6 +822,11 @@ def _appendix(r: Report) -> str:
     out.append("<table><tbody>" + "".join(
         f'<tr><td style="width:190px">{esc(k)}</td><td>{esc(v)}</td></tr>'
         for k, v in rows) + "</tbody></table>")
+    if r.self_check is not None:
+        out.append('<h3 id="self-check">Solve self-check</h3>')
+        out.append("<table><tbody>" + "".join(
+            f'<tr><td style="width:190px">{esc(k)}</td><td>{esc(v)}</td></tr>'
+            for k, v in self_check_rows(r.self_check)) + "</tbody></table>")
     if r.stackup_rows:
         out.append("<h3>Stackup</h3>")
         out.append('<div class="scroll"><table><thead><tr><th>Layer</th>'

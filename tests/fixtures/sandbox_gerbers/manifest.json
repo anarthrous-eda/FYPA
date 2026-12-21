@@ -1,0 +1,27 @@
+{
+  "source": "Altium Designer 20.1.14 Gerber output (RS-274X, metric 4.4, \"Board\" layer added to every plot) of the Sandbox example board, generated 2026-05-25 from the Sandbox.PcbDoc revision kept here (git blob 4a47e47a95a1fce4227ad8f7c4210a10afdbc715, ExampleDesigns/Sandbox at commit 8f91852). That revision is a two-layer board (Top, Bottom). No NC drill file was generated, so the Gerber route has no vias.",
+  "pcbdoc": "Sandbox.PcbDoc",
+  "outline": "Sandbox.GKO",
+  "copper": [
+    {
+      "layer_id": 1,
+      "name": "Top Layer",
+      "file": "Sandbox.GTL",
+      "polarity": "positive"
+    },
+    {
+      "layer_id": 32,
+      "name": "Bottom Layer",
+      "file": "Sandbox.GBL",
+      "polarity": "positive"
+    }
+  ],
+  "drill": [],
+  "regenerate": "To cover the current board: open ExampleDesigns/Sandbox/Sandbox.PrjPcb in Altium, run Fabrication Outputs > Gerber Files (RS-274X, mm, 4:4, every copper layer including the internal planes) and NC Drill Files, copy the copper films, the keep-out/outline film, the drill files and Sandbox.PcbDoc into tests/fixtures/sandbox_gerbers/, then list them in manifest.json (an internal plane film has \"polarity\": \"negative\") with their SHA-256 from tools/geometry_vs_gerber.py's sha256_of.",
+  "sha256": {
+    "Sandbox.PcbDoc": "cddd82835894e3ebdeb7d938eef4578387095aa3a4280d5cd72635e0e2f32fe2",
+    "Sandbox.GTL": "b4720f903ebcf9daf8206699147428e3048ba35a713b0a6d8f9158b064f79787",
+    "Sandbox.GBL": "7d6a4d79d6d2a8c2b042eae79be6c55d83d51089eaa1fe3addcab356f6000198",
+    "Sandbox.GKO": "872ceacdc8bca354cbe6acf20d7e46529fe0e2c2058bc4cac5023a126f532da2"
+  }
+}

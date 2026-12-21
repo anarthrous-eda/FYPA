@@ -13,6 +13,8 @@ import json
 import math
 from dataclasses import dataclass, field
 
+from fypa.selfcheck import SelfCheck
+
 # Severity, most severe first. UNCHECKED is not a pass: it marks a result that
 # was computed but had no limit to be compared against.
 FAIL = "FAIL"
@@ -327,6 +329,10 @@ class Report:
     topology_png: bytes | None = None
     solve_quality: str = ""
     quality_note: str = ""
+    # Conservation checks on the solve itself (fypa.selfcheck): current and
+    # power balance, clamped triangles. ``None`` on a report built without
+    # one; its ``status`` is "not checked" for a solve saved without it.
+    self_check: SelfCheck | None = None
 
     @property
     def all_findings(self) -> list[Finding]:

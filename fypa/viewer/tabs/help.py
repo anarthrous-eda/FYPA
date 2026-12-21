@@ -671,6 +671,30 @@ solved run.</li>
 and freewheel diodes of a regulator have no figure of their own: their loss
 is in the regulator's.</p>
 """),
+    ("Check FYPA yourself", """
+<p>The <code>validate</code> command solves small boards whose answers are
+known and prints FYPA's figure beside each one, so you can see on your own
+computer how close FYPA comes. From a command prompt in FYPA's folder:</p>
+<pre>FYPA.exe validate --output validation-tables.md</pre>
+<p class='muted'>From a source checkout: <code>uv run FYPA.py validate</code>
+(without <code>--output</code> it prints the tables).</p>
+<ul>
+<li><b>The DC copper solve</b>: current density on seven shapes, current in
+vias that share unequally, and voltage on shapes with published answers,
+each at the default mesh and a fine one.</li>
+<li><b>One check for each other feature</b>, at the default mesh:
+regulators (LDO, buck, negative output, multi-phase), series parts and
+diodes (with a freewheel diode), remote sense, the electro-thermal model,
+What-If scaling on the Sandbox, and worst case and copper sensitivity
+against solving every case outright.</li>
+</ul>
+<p>Each row has its pass mark. The last line counts them, for example
+<code>156 checks, 0 outside their pass mark</code>; a row outside its mark
+is listed above it and the command exits with code 1. It takes about a
+minute. What each reference is: <code>docs/validation.md</code>. To check
+FYPA by hand on the Sandbox design, see the user guide's <i>Check FYPA
+yourself in five minutes</i>.</p>
+"""),
 )
 
 

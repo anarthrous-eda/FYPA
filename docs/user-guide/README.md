@@ -17,6 +17,7 @@ material, see the [parameter reference](../parameter-reference.md) and the
 9. [What-If scenarios - try a change, compare it with the base](09-what-if-scenarios.md)
 10. [Importing a KiCad design](10-kicad-import.md)
 11. [AC impedance - capacitors, probes and the plane pair](11-ac-impedance.md)
+12. [Check FYPA yourself in five minutes](12-check-fypa-yourself.md)
 
 ## Conventions
 

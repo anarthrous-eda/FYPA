@@ -266,9 +266,13 @@ def build_report(
         except Exception:
             fypa_version = "?"
 
+    from fypa.selfcheck import for_report as self_check_for_report
     from fypa.solve_quality import quality_note
     mesher = metadata.get("mesher_config") or {}
     quality = str(mesher.get("quality", "standard" if mesher else ""))
+    # The conservation check that ran when the solve was packaged (or "not
+    # available" for a solve saved without one).
+    self_check = self_check_for_report(solution)
     report = Report(
         project_name=str(metadata.get("project_name") or "Untitled"),
         prjpcb_path=str(metadata.get("prjpcb_path") or ""),
@@ -278,7 +282,8 @@ def build_report(
         settings=settings,
         rails=rails,
         design_findings=checks.design_findings(metadata, solution,
-                                               solve_stale),
+                                               solve_stale, self_check),
+        self_check=self_check,
         solve_stale=solve_stale,
         source_kind=source_kind,
         analyses=_analyses_label(rails, metadata),

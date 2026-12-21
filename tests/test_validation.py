@@ -193,10 +193,16 @@ def test_layer_change_through_a_row_of_vias():
 
         R = Rs_top·(x_via − pad)/W + Rs_bot·(L − pad − x_via)/W   (strips)
           + R_barrel / N                                          (barrels)
-          + (Rs_top + Rs_bot) · ln(p / (2π r)) / (2π N)           (crowding)
+          + (Rs_top + Rs_bot) · (c − δ/4) / N                     (the holes)
 
-    the last term being the constriction into a periodic row of holes of
-    radius r. The row is symmetric, so every via carries I/N."""
+    For holes of radius r in a row, ``c = ln(p / 2πr) / 2π − (π³/36)(r/p)⁴``
+    is the constriction of current converging on a hole, and
+    ``δ = 2π (r/p)² / (1 + π² r² / 3p²)`` is how far each hole's
+    equipotential patch shortens the strip; all the current stops at the
+    row, so a quarter of that shortening comes off on each layer. (An
+    earlier form of this reference kept only the logarithm, which left
+    FYPA reading 0.2 % low; with the shortening included it is within
+    0.02 %.) The row is symmetric, so every via carries I/N."""
     n, pitch, drill = 5, 1.0, 0.3
     w = n * pitch
     length, pad, x_via = 30.0, 1.0, 15.0
@@ -219,9 +225,12 @@ def test_layer_change_through_a_row_of_vias():
         SIGMA_S_PER_MM * T_2OZ_MM)
     r_strips = rs_top * (x_via - pad) / w + rs_bot * (length - pad - x_via) / w
     r_barrel = records[0]["resistance_ohm"] / n
-    r_crowd = ((rs_top + rs_bot) * math.log(pitch / (2 * math.pi * drill / 2))
-               / (2 * math.pi * n))
-    assert drop == pytest.approx(r_strips + r_barrel + r_crowd, rel=5e-3)
+    rho = (drill / 2) / pitch
+    constriction = (math.log(1 / (2 * math.pi * rho)) / (2 * math.pi)
+                    - math.pi ** 3 / 36 * rho ** 4)
+    shortening = 2 * math.pi * rho ** 2 / (1 + math.pi ** 2 * rho ** 2 / 3)
+    r_holes = (rs_top + rs_bot) * (constriction - shortening / 4) / n
+    assert drop == pytest.approx(r_strips + r_barrel + r_holes, rel=2e-3)
 
     # Equal sharing: each hop's current from the potentials across it.
     for (x, y), rec in zip(xy, records):

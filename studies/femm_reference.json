@@ -1,0 +1,230 @@
+{
+ "program": "FEMM 4.2, 22 Oct 2023, 64-bit (femm.info), current flow",
+ "script": "studies/femm_cases.py --run-femm",
+ "copper": {
+  "conductivity_s_per_m": 59500000.0,
+  "thickness_mm": 0.035
+ },
+ "note": "Each case is solved at two element sizes. Resistances are in squares of one-ounce copper; current density in A/mm^2 and currents in A, per amp through the shape.",
+ "via": [
+  {
+   "copper_mm": 0.0175,
+   "drill_mm": 0.3,
+   "plating_mm": 0.025,
+   "dielectric_mm": 1.5,
+   "femm_ohm_coarse": 0.0022593162649407893,
+   "elements_coarse": 48518,
+   "femm_ohm_fine": 0.0022599623889091964,
+   "elements_fine": 193748,
+   "femm_ohm_extrapolated": 0.002260177763565332
+  },
+  {
+   "copper_mm": 0.035,
+   "drill_mm": 0.3,
+   "plating_mm": 0.025,
+   "dielectric_mm": 1.5,
+   "femm_ohm_coarse": 0.0017235363372075886,
+   "elements_coarse": 26704,
+   "femm_ohm_fine": 0.001724366865920609,
+   "elements_fine": 106689,
+   "femm_ohm_extrapolated": 0.0017246437088249491
+  },
+  {
+   "copper_mm": 0.07,
+   "drill_mm": 0.3,
+   "plating_mm": 0.025,
+   "dielectric_mm": 1.5,
+   "femm_ohm_coarse": 0.0014617766659777826,
+   "elements_coarse": 16008,
+   "femm_ohm_fine": 0.0014622252762724135,
+   "elements_fine": 64325,
+   "femm_ohm_extrapolated": 0.0014623748130372905
+  },
+  {
+   "copper_mm": 0.105,
+   "drill_mm": 0.3,
+   "plating_mm": 0.025,
+   "dielectric_mm": 1.5,
+   "femm_ohm_coarse": 0.0013776406427268336,
+   "elements_coarse": 12866,
+   "femm_ohm_fine": 0.0013781747441238119,
+   "elements_fine": 51389,
+   "femm_ohm_extrapolated": 0.0013783527779228045
+  },
+  {
+   "copper_mm": 0.14,
+   "drill_mm": 0.3,
+   "plating_mm": 0.025,
+   "dielectric_mm": 1.5,
+   "femm_ohm_coarse": 0.0013372005108760222,
+   "elements_coarse": 11403,
+   "femm_ohm_fine": 0.0013376125427452328,
+   "elements_fine": 44940,
+   "femm_ohm_extrapolated": 0.0013377498867016364
+  },
+  {
+   "copper_mm": 0.035,
+   "drill_mm": 0.2,
+   "plating_mm": 0.025,
+   "dielectric_mm": 1.5,
+   "femm_ohm_coarse": 0.0024636516908477252,
+   "elements_coarse": 27117,
+   "femm_ohm_fine": 0.0024645816171977204,
+   "elements_fine": 108086,
+   "femm_ohm_extrapolated": 0.002464891592647719
+  },
+  {
+   "copper_mm": 0.035,
+   "drill_mm": 0.5,
+   "plating_mm": 0.025,
+   "dielectric_mm": 1.5,
+   "femm_ohm_coarse": 0.0011457919603336585,
+   "elements_coarse": 26574,
+   "femm_ohm_fine": 0.0011461147504039462,
+   "elements_fine": 105525,
+   "femm_ohm_extrapolated": 0.001146222347094042
+  },
+  {
+   "copper_mm": 0.035,
+   "drill_mm": 0.3,
+   "plating_mm": 0.018,
+   "dielectric_mm": 1.5,
+   "femm_ohm_coarse": 0.002139298656150596,
+   "elements_coarse": 28521,
+   "femm_ohm_fine": 0.0021398686211334997,
+   "elements_fine": 114634,
+   "femm_ohm_extrapolated": 0.002140058609461134
+  },
+  {
+   "copper_mm": 0.035,
+   "drill_mm": 0.3,
+   "plating_mm": 0.025,
+   "dielectric_mm": 0.2,
+   "femm_ohm_coarse": 0.0007121250376058786,
+   "elements_coarse": 22699,
+   "femm_ohm_fine": 0.0007126839300200988,
+   "elements_fine": 90360,
+   "femm_ohm_extrapolated": 0.0007128702274915056
+  },
+  {
+   "copper_mm": 0.07,
+   "drill_mm": 0.3,
+   "plating_mm": 0.025,
+   "dielectric_mm": 0.2,
+   "femm_ohm_coarse": 0.00045015888857288415,
+   "elements_coarse": 12165,
+   "femm_ohm_fine": 0.0004506688948688161,
+   "elements_fine": 48109,
+   "femm_ohm_extrapolated": 0.00045083889696746006
+  },
+  {
+   "copper_mm": 0.035,
+   "drill_mm": 0.1,
+   "plating_mm": 0.012,
+   "dielectric_mm": 0.1,
+   "femm_ohm_coarse": 0.0012925974961296108,
+   "elements_coarse": 23263,
+   "femm_ohm_fine": 0.0012944537800552533,
+   "elements_fine": 93369,
+   "femm_ohm_extrapolated": 0.0012950725413638008
+  }
+ ],
+ "planar": {
+  "neck_down": {
+   "title": "Neck-down: 10 mm strip narrowing to 2 mm for 5 mm",
+   "element_mm": [
+    0.1,
+    0.05
+   ],
+   "coarse": {
+    "squares": 5.283314652201942,
+    "elements": 46134.0,
+    "j:middle of the neck": 14.282806638589568,
+    "j:neck, 1 mm in from its mouth, on the axis": 14.128746394011122,
+    "j:wide part, 2 mm before the neck, on the axis": 4.7201093323446655,
+    "j:wide part, in the dead corner": 1.3075449000952253
+   },
+   "fine": {
+    "squares": 5.285072130678296,
+    "elements": 183429.0,
+    "j:middle of the neck": 14.282740308924412,
+    "j:neck, 1 mm in from its mouth, on the axis": 14.122641393450909,
+    "j:wide part, 2 mm before the neck, on the axis": 4.741961422022759,
+    "j:wide part, in the dead corner": 1.320265249698647
+   }
+  },
+  "thermal_relief": {
+   "title": "Thermal relief: 2 mm pad, 0.5 mm gap, four 0.5 mm spokes, in a 20 x 12 mm plane",
+   "element_mm": [
+    0.08,
+    0.04
+   ],
+   "coarse": {
+    "squares": 1.7773090834206386,
+    "elements": 108186.0,
+    "cut:spoke towards the far edge": 0.2994191624259297,
+    "cut:spoke away from it": 0.2062979736163398,
+    "cut:spoke towards the near side": 0.2393436181014246,
+    "cut:spoke towards the far side": 0.25318900605647726
+   },
+   "fine": {
+    "squares": 1.7783307399242894,
+    "elements": 347281.0,
+    "cut:spoke towards the far edge": 0.2997165677927664,
+    "cut:spoke away from it": 0.20666098172383537,
+    "cut:spoke towards the near side": 0.23950057283396803,
+    "cut:spoke towards the far side": 0.25388340425635925
+   }
+  },
+  "hatched_pour": {
+   "title": "Hatched pour: 0.2 mm tracks on a 0.6 mm pitch, 7.8 x 4.8 mm, between solid ends",
+   "element_mm": [
+    0.04,
+    0.02
+   ],
+   "coarse": {
+    "squares": 5.25271190300798,
+    "elements": 120807.0,
+    "j:middle of a track along the current": 17.84407703588939
+   },
+   "fine": {
+    "squares": 5.258450887609835,
+    "elements": 268848.0,
+    "j:middle of a track along the current": 17.842975834383996
+   }
+  },
+  "via_array": {
+   "title": "Nine vias (0.3 mm drill, 1 mm pitch) in a 20 x 12 mm plane fed from one edge, joined below by an ideal pad",
+   "element_mm": [
+    0.16,
+    0.08
+   ],
+   "coarse": {
+    "elements": 107798.0,
+    "squares": 1.5988024700671308,
+    "via:row nearest the plane edge, nearest the feed": 0.12729915825188307,
+    "via:row nearest the plane edge, middle column": 0.10599551752820278,
+    "via:row nearest the plane edge, furthest from the feed": 0.10144212866895581,
+    "via:middle row, nearest the feed": 0.12158723719942917,
+    "via:middle row, middle column": 0.09988674228071634,
+    "via:middle row, furthest from the feed": 0.09674135729305539,
+    "via:row furthest from the plane edge, nearest the feed": 0.13125393491667206,
+    "via:row furthest from the plane edge, middle column": 0.1100348750602958,
+    "via:row furthest from the plane edge, furthest from the feed": 0.105759048801222
+   },
+   "fine": {
+    "elements": 166927.0,
+    "squares": 1.5989792350230125,
+    "via:row nearest the plane edge, nearest the feed": 0.12729545265074296,
+    "via:row nearest the plane edge, middle column": 0.1059884466527865,
+    "via:row nearest the plane edge, furthest from the feed": 0.10144664487236103,
+    "via:middle row, nearest the feed": 0.12159208232479267,
+    "via:middle row, middle column": 0.09988356264648793,
+    "via:middle row, furthest from the feed": 0.09674505413124694,
+    "via:row furthest from the plane edge, nearest the feed": 0.13125517991088434,
+    "via:row furthest from the plane edge, middle column": 0.11003268688814997,
+    "via:row furthest from the plane edge, furthest from the feed": 0.10576088992340124
+   }
+  }
+ }
+}

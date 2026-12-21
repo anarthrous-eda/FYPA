@@ -115,6 +115,13 @@ VIA_ANNULAR_RING_HEURISTIC_MM: float = 0.30
 # Gerber and Altium paths produce comparable polygon-edge densities.
 ARC_CHORD_TOLERANCE_MM: float = 0.025
 
+# A stroke on a positive copper film is the board outline, not copper, when
+# the outline film has the same stroke: same ends (and centre, for an arc),
+# same width, to this many mm. Altium's "add the Board layer to every plot"
+# writes the very same coordinates on each film, so the match is exact; the
+# grid only absorbs float conversion.
+OUTLINE_STROKE_MATCH_MM: float = 1e-3
+
 
 # --- filename classification --------------------------------------------------
 
@@ -721,6 +728,62 @@ def _gerber_is_negative_image(gerber_path: Path) -> bool:
     return bool(_IP_NEG_RE.search(head))
 
 
+StrokeKey = tuple
+
+
+def _stroke_key(obj) -> StrokeKey | None:
+    """Identity of a dark stroke (Line or Arc) for matching across films:
+    its ends (and centre, for an arc) and width, in mm on the
+    :data:`OUTLINE_STROKE_MATCH_MM` grid, independent of drawing direction.
+    ``None`` for anything else (flashes, regions, clear strokes)."""
+    import gerbonara.graphic_objects as go
+    from gerbonara.utils import MM
+
+    if not isinstance(obj, (go.Line, go.Arc)) or not obj.polarity_dark:
+        return None
+    try:
+        width = float(obj.aperture.equivalent_width(MM))
+    except Exception:
+        return None
+
+    def q(v: float) -> int:
+        return round(MM(v, obj.unit) / OUTLINE_STROKE_MATCH_MM)
+
+    a = (q(obj.x1), q(obj.y1))
+    b = (q(obj.x2), q(obj.y2))
+    w = round(width / OUTLINE_STROKE_MATCH_MM)
+    if isinstance(obj, go.Line):
+        return ("line", *min(a, b), *max(a, b), w)
+    # Arc centre is stored relative to its start point.
+    c = (q(obj.x1 + obj.cx), q(obj.y1 + obj.cy))
+    clockwise = bool(obj.clockwise)
+    if b < a:   # the same arc drawn the other way round
+        a, b, clockwise = b, a, not clockwise
+    return ("arc", *a, *b, *c, clockwise, w)
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        return Path(a).resolve() == Path(b).resolve()
+    except OSError:
+        return Path(a) == Path(b)
+
+
+def outline_stroke_keys(outline_path: Path) -> frozenset:
+    """The strokes drawn on a board-outline / profile film, as
+    :func:`_stroke_key` identities. Empty if the film cannot be read."""
+    from gerbonara import GerberFile
+
+    try:
+        gf = GerberFile.open(str(outline_path))
+    except Exception as e:
+        log.warning("Gerber: could not read outline %s for stroke matching (%s)",
+                    outline_path.name, e)
+        return frozenset()
+    keys = (_stroke_key(o) for o in gf.objects)
+    return frozenset(k for k in keys if k is not None)
+
+
 def render_gerber_to_shapely(gerber_path: Path) -> shapely.geometry.base.BaseGeometry:
     """Open ``gerber_path`` with gerbonara and rasterise every object into one
     Shapely (Multi)Polygon. Polarity-aware: dark primitives are unioned,
@@ -728,6 +791,22 @@ def render_gerber_to_shapely(gerber_path: Path) -> shapely.geometry.base.BaseGeo
     photoplotter would resolve a layer).
 
     Returns ``Polygon`` / ``MultiPolygon`` / empty ``GeometryCollection``.
+    """
+    return render_copper_gerber(gerber_path)[0]
+
+
+def render_copper_gerber(gerber_path: Path, outline_strokes: frozenset = frozenset(),
+                         ) -> tuple[shapely.geometry.base.BaseGeometry, int]:
+    """:func:`render_gerber_to_shapely`, leaving out every dark stroke that
+    is also on the board-outline film (``outline_strokes``, from
+    :func:`outline_stroke_keys`). Returns ``(geometry, strokes left out)``.
+
+    CAD tools can add the board outline to every plot (Altium: the Board
+    layer); on a copper film that stroke is artwork, not copper, and imported
+    as copper it becomes a ring round the board edge that joins every pour
+    reaching the edge. Only a stroke present on the outline film itself is
+    dropped, so copper merely running along the edge is kept. A negative
+    (plane) film keeps everything: there a dark stroke removes copper.
     """
     from gerbonara import GerberFile
     from gerbonara.utils import MM
@@ -803,7 +882,12 @@ def render_gerber_to_shapely(gerber_path: Path) -> shapely.geometry.base.BaseGeo
                        if batch_dark
                        else _bbox_limited_difference(accumulated, merged))
 
+    skipped = 0
+    skip = outline_strokes if (outline_strokes and not _is_negative) else frozenset()
     for obj in gf.objects:
+        if skip and _stroke_key(obj) in skip:
+            skipped += 1
+            continue
         prims = list(obj.to_primitives(MM))
         # Positive images: fold each hole-bearing flash (dark pad + concentric
         # clear circle) into one ``pad − hole`` polygon so the hole stays
@@ -882,7 +966,10 @@ def render_gerber_to_shapely(gerber_path: Path) -> shapely.geometry.base.BaseGeo
         log.debug("%s: %d polarity flip(s)", gerber_path.name, flip_count)
     if not is_valid(accumulated):
         accumulated = shapely.make_valid(accumulated)
-    return accumulated
+    if skipped:
+        log.info("%s: left out %d board-outline stroke(s) drawn on the copper film",
+                 gerber_path.name, skipped)
+    return accumulated, skipped
 
 
 def render_outline_to_shapely(gerber_path: Path
@@ -1707,6 +1794,17 @@ def extract_gerber_project(
     # thrash memory + I/O without speeding anything up.
     n_workers = min(os.cpu_count() or 1, len(items), 8)
     geom_by_layer: dict[int, shapely.geometry.base.BaseGeometry] = {}
+    # Strokes of the board-outline film. A copper film that repeats them
+    # (Altium's Board layer added to every plot) has them left out of its
+    # copper; without an outline film nothing is left out.
+    # A film mapped as both copper and outline is never filtered against
+    # itself: every one of its strokes would match.
+    outline_is_copper = outline_file is not None and any(
+        _same_file(outline_file, p) for p in copper_files.values())
+    outline_strokes = (outline_stroke_keys(outline_file)
+                       if outline_file is not None and not outline_is_copper
+                       else frozenset())
+    outline_dropped: dict[int, int] = {}
     t_render0 = time.monotonic()
     _progress(stage=f"Rendering {len(items)} Gerber layers…",
               substage=f"0 / {len(items)} done")
@@ -1719,7 +1817,8 @@ def extract_gerber_project(
                 _active_gerber_pool = pool
             try:
                 fut_to_meta = {
-                    pool.submit(render_gerber_to_shapely, path): (layer_id, path)
+                    pool.submit(render_copper_gerber, path, outline_strokes):
+                        (layer_id, path)
                     for layer_id, path in items
                 }
                 from concurrent.futures import as_completed
@@ -1727,7 +1826,8 @@ def extract_gerber_project(
                 for fut in as_completed(fut_to_meta):
                     layer_id, path = fut_to_meta[fut]
                     try:
-                        geom_by_layer[layer_id] = fut.result()
+                        geom_by_layer[layer_id], outline_dropped[layer_id] = (
+                            fut.result())
                         log.info("Gerber: rendered layer %d (%s)",
                                  layer_id, path.name)
                     except Exception as e:
@@ -1746,7 +1846,8 @@ def extract_gerber_project(
         for idx, (layer_id, path) in enumerate(items, start=1):
             log.info("Gerber: rendering layer %d (%s)", layer_id, path.name)
             try:
-                geom_by_layer[layer_id] = render_gerber_to_shapely(path)
+                geom_by_layer[layer_id], outline_dropped[layer_id] = (
+                    render_copper_gerber(path, outline_strokes))
             except Exception as e:
                 failed_copper_layers.append(
                     f"layer {layer_id} ({path.name}): "
@@ -1756,6 +1857,17 @@ def extract_gerber_project(
                                f"(latest: {path.name})")
     log.info("Gerber: per-layer render total %.2fs (%d layer(s))",
              time.monotonic() - t_render0, len(geom_by_layer))
+    films = [copper_files[lid].name for lid, _p in items
+             if outline_dropped.get(lid)]
+    if films:
+        n = len(films)
+        warnings.append(
+            f"Ignored the board outline drawn on {n} copper "
+            f"film{'s' if n != 1 else ''} ({', '.join(films)}): "
+            f"{sum(outline_dropped.values())} stroke(s) that are also on the "
+            f"outline film {outline_file.name if outline_file else ''} were not "
+            "treated as copper."
+        )
     if failed_copper_layers:
         # Abort the import rather than proceed with missing copper. The caller
         # (_GerberImportWorker) surfaces this as a failure dialog; outline /

@@ -38,6 +38,7 @@ ExampleDesigns/Sandbox/*
 !ExampleDesigns/Sandbox/*.PcbLib
 !ExampleDesigns/Sandbox/*.PrjPcb
 !ExampleDesigns/Sandbox/*.PrjPcbStructure
+!ExampleDesigns/Sandbox/README.md
 # __Previews, History and Project Logs folders stay ignored via the Sandbox/* rule above
 
 # ...and the KiCad_Sandbox example - its KiCad source files are the worked KiCad

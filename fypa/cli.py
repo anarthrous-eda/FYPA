@@ -16,6 +16,8 @@ CLI entry point. Subcommands:
   export-z      Write a rail's PDN impedance matrix (Touchstone Z) and its
                 port map, as the Impedance tab's export does, for a design's
                 last solve (or a .fypa project, or a solution pickle).
+  validate      Solve the validation cases (boards with known answers) on
+                this machine and print FYPA's figures beside the references.
 """
 from __future__ import annotations
 
@@ -408,6 +410,22 @@ def _build_parser() -> argparse.ArgumentParser:
                          "overrides from. Default: the .fypa given as the "
                          "source, else the setup saved beside the design.")
     _add_pcbdoc_arg(sp)
+
+    sp = sub.add_parser(
+        "validate",
+        help="Solve the validation cases on this machine and print FYPA's "
+             "figures beside the known answers (docs/validation.md)",
+        description="Solve small boards whose answers are known (current "
+                    "density, via current and voltage on shapes with "
+                    "published answers, each at the default mesh and a "
+                    "fine one, then one check for each other feature) and "
+                    "print FYPA's figure beside the reference as Markdown "
+                    "tables. Exits with status 1 if any figure is outside "
+                    "its pass mark.")
+    sp.add_argument(
+        "-o", "--output", type=Path, metavar="FILE.md", dest="md_output",
+        help="Also write the tables to this Markdown file. Required for the "
+             "windowed FYPA.exe, which has no console.")
 
     sp = sub.add_parser(
         "gerber-gui",
@@ -2605,6 +2623,66 @@ def do_export_z(args: argparse.Namespace) -> int:
     return 0
 
 
+def _write_console(text: str, stream=None) -> None:
+    """Write ``text`` to a console that may not have every character the
+    tables use (Ω, µ, ², °): those it cannot show come out as ``?``
+    instead of stopping the run."""
+    stream = sys.stdout if stream is None else stream
+    if stream is None:          # windowed exe: no console
+        return
+    try:
+        stream.write(text)
+    except UnicodeEncodeError:
+        enc = getattr(stream, "encoding", None) or "ascii"
+        stream.write(text.encode(enc, "replace").decode(enc))
+    stream.flush()
+
+
+def do_validate(args: argparse.Namespace) -> int:
+    """Run :mod:`fypa.validation`'s cases and print the tables, so a user
+    with only the executable can reproduce docs/validation.md."""
+    from fypa.validation import report as validation_report
+
+    out = getattr(args, "md_output", None)
+    if out is None and sys.stdout is None:
+        logging.getLogger(__name__).error(
+            "Use validate --output FILE.md without a console.")
+        return 2
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if reconfigure is not None:
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
+
+    t0 = time.monotonic()
+    _write_console("Solving the validation cases (about half a minute)...\n")
+    # Pass SUITES explicitly: collect()'s default was bound when the module
+    # was imported.
+    groups = validation_report.collect(validation_report.SUITES)
+    failures = validation_report.failures(groups)
+    rows = [row for group_rows in groups.values()
+            for _label, coarse, fine, _mesh in group_rows
+            for row in (coarse, fine) if row is not None]
+    checked = sum(1 for row in rows if row.asserted)
+    summary = (f"{checked} checks, {len(failures)} outside their pass mark "
+               f"({len(rows) - checked} figures shown without a pass mark; "
+               f"{time.monotonic() - t0:.0f} s).")
+    text = (f"# FYPA {display_version()} against known answers\n\n"
+            "Each case is solved at FYPA's default mesh and at a fine one. "
+            "See docs/validation.md for what each reference is.\n"
+            + validation_report.markdown(groups) + "\n"
+            + "".join(f"OUTSIDE ITS PASS MARK: {line}\n" for line in failures)
+            + summary + "\n")
+    if out is not None:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text, encoding="utf-8")
+        _write_console(summary + f"\nTables written to {out}\n")
+    else:
+        _write_console(text)
+    return 1 if failures else 0
+
+
 _DISPATCH = {
     "extract": do_extract,
     "geometry": do_geometry,
@@ -2618,6 +2696,7 @@ _DISPATCH = {
     "paraview": do_paraview,
     "report": do_report,
     "export-z": do_export_z,
+    "validate": do_validate,
 }
 
 
