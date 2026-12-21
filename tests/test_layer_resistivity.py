@@ -25,6 +25,9 @@ from fypa.altium_geometry import (
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SANDBOX = REPO_ROOT / "ExampleDesigns" / "Sandbox" / "Sandbox.PrjPcb"
+# Twice the board-wide default resistivity (5.95e4 S/mm copper, about
+# 1.68067 µΩ·cm): a layer set to it conducts exactly half as well.
+DOUBLE_RHO = 2.0 * SolveSettings().copper_resistivity_20c_microohm_cm
 
 
 @pytest.fixture(autouse=True)
@@ -66,18 +69,18 @@ class TestSettings:
         assert b.layer_copper_resistivity_20c_microohm_cm == {}
 
     def test_override_converts_to_conductivity(self):
-        s = SolveSettings(layer_copper_resistivity_20c_microohm_cm={1: 3.36})
-        # 3.36 µΩ·cm -> 0.1 / 3.36e-6 S/mm, exactly half of 1.68 copper.
+        s = SolveSettings(layer_copper_resistivity_20c_microohm_cm={1: DOUBLE_RHO})
+        # Twice the resistivity: exactly half the board copper's conductivity.
         assert s.layer_conductivity_s_per_mm[1] == pytest.approx(
             0.5 * s.copper_conductivity_s_per_mm)
 
     def test_override_is_temperature_corrected(self):
         s = SolveSettings(temperature_c=70.0,
-                          layer_copper_resistivity_20c_microohm_cm={1: 3.36})
+                          layer_copper_resistivity_20c_microohm_cm={1: DOUBLE_RHO})
         ratio = s.copper_conductivity_s_per_mm / s.layer_conductivity_s_per_mm[1]
         # Same alpha and T on both, so the ratio is the 20 °C ratio.
         assert ratio == pytest.approx(2.0)
-        cold = SolveSettings(layer_copper_resistivity_20c_microohm_cm={1: 3.36})
+        cold = SolveSettings(layer_copper_resistivity_20c_microohm_cm={1: DOUBLE_RHO})
         assert s.layer_conductivity_s_per_mm[1] < cold.layer_conductivity_s_per_mm[1]
 
     @pytest.mark.parametrize("bad", [0.0, -1.0, "x", None])
@@ -86,7 +89,7 @@ class TestSettings:
         assert s.layer_conductivity_s_per_mm == {}
 
     def test_apply_to_modules_patches_the_layer_map(self):
-        s = SolveSettings(layer_copper_resistivity_20c_microohm_cm={1: 3.36})
+        s = SolveSettings(layer_copper_resistivity_20c_microohm_cm={1: DOUBLE_RHO})
         s.apply_to_modules()
         assert layer_copper_conductivity(1) == pytest.approx(
             0.5 * _geom.COPPER_CONDUCTIVITY_S_PER_MM)
@@ -116,7 +119,7 @@ class TestSettings:
 class TestLayerConductance:
     def test_overridden_layer_uses_its_own_sigma(self):
         SolveSettings(
-            layer_copper_resistivity_20c_microohm_cm={1: 3.36}
+            layer_copper_resistivity_20c_microohm_cm={1: DOUBLE_RHO}
         ).apply_to_modules()
         top = _layer_conductance(_layer(1))
         bottom = _layer_conductance(_layer(32, name="Bottom"))

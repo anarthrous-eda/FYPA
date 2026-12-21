@@ -89,9 +89,19 @@ from fypa.altium.extract import (
 log = logging.getLogger(__name__)
 
 
-# Padne's convention: conductivity stored in S/mm so that
+# FYPA's default copper conductivity at 20 °C: 5.95e4 S/mm (5.95e7 S/m).
+# The one place the default is written. Everything a solve starts from is
+# derived from it: the command line's module constants (below, and
+# fypa.altium.loader.COPPER_RESISTIVITY_OHM_MM for via barrels), the
+# viewer's default resistivity (SolveSettings) and the validation
+# references. A new default belongs here and nowhere else.
+DEFAULT_COPPER_CONDUCTIVITY_S_PER_MM: float = 5.95e4
+
+# The conductivity the next solve uses. Padne's convention: conductivity
+# stored in S/mm so that
 #   surface_conductance [S] = thickness [mm] × conductivity [S/mm]
-COPPER_CONDUCTIVITY_S_PER_MM: float = 5.95e4
+# SolveSettings.apply_to_modules overwrites it with the design's own value.
+COPPER_CONDUCTIVITY_S_PER_MM: float = DEFAULT_COPPER_CONDUCTIVITY_S_PER_MM
 
 # Per-layer conductivity overrides (S/mm), keyed by Altium layer id. A layer
 # missing from the map uses COPPER_CONDUCTIVITY_S_PER_MM. Patched in by

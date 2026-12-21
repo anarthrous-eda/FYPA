@@ -44,6 +44,15 @@ DETAIL_LEVELS: tuple[tuple[str, str], ...] = (
     ("summary", "Executive summary only"),
 )
 
+# The report's peak current density is the mean over the hottest this much of
+# a layer's copper (mm²), not the highest triangle: see
+# ``fypa.report.collect.peak_density``. 0.05 mm² is about the area of a
+# 0.25 mm drilled hole, or a patch 0.22 mm square.
+PEAK_AREA_MM2 = 0.05
+# The same in words, for the report's labels and notes.
+PEAK_J_BASIS = (f"the mean over the hottest {PEAK_AREA_MM2:g} mm² of a "
+                "layer's copper")
+
 
 @dataclass
 class ReportSettings:
@@ -149,8 +158,8 @@ class LayerResult:
     nets: list[str]
     copper: str                   # "1 oz"
     drop_across_v: float          # max V - min V on this layer's rail copper
-    peak_j_a_per_mm2: float
-    peak_j_xy: tuple[float, float] | None
+    peak_j_a_per_mm2: float       # mean over the hottest PEAK_AREA_MM2
+    peak_j_xy: tuple[float, float] | None   # a triangle in that area
     loss_w: float
     share: float                  # of the rail's total copper loss
     checked_peak_j_a_per_mm2: float | None = None
@@ -407,6 +416,10 @@ def report_numbers(report: Report) -> dict:
     data = strip(dataclasses.asdict(report))
     sev, head, why = report.verdict()
     data["verdict"] = {"severity": sev, "headline": head, "explanation": why}
+    # What every ``peak_j_a_per_mm2`` below is: the mean over the hottest
+    # this many mm² of a layer's copper. A file without this key was written
+    # when the peak was the 99.9th percentile of a layer's triangles.
+    data["peak_j_area_mm2"] = PEAK_AREA_MM2
     data["format_version"] = 1
     return data
 

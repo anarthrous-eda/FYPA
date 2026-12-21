@@ -8,6 +8,8 @@ must read half the A/mm² of 1 oz.
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -15,7 +17,12 @@ from fypa.altium_geometry import (
     solve_copper_conductivity,
     volume_current_density,
 )
-from fypa.viewer.display import _MODES, _current_density_per_vertex
+from fypa.viewer.display import (
+    _MODES,
+    _current_density_per_vertex,
+    _power_density_per_vertex,
+    mode_power_density,
+)
 from pdnsolver.vtu_fields import per_vertex_fields
 
 SIGMA = 5.95e4          # S/mm
@@ -80,3 +87,63 @@ class TestParaViewFields:
                                    copper_conductivity=SIGMA)
         assert np.allclose(fields["sheet_current_density"], 2.0)
         assert np.allclose(fields["current_density"], 2.0 / T_1OZ)
+
+
+class TestHeatedCopper:
+    """After an electro-thermal solve a triangle has its own sheet
+    conductance g and dissipates p = g |grad V|^2. It carries g |grad V| per
+    mm of width, which is sqrt(p * g), not sqrt(p * G) with the layer's G."""
+
+    G = SIGMA * T_1OZ
+    HEATED = np.array([0.8 * G])            # 64 K above the reference
+    GRAD = 0.02                             # V/mm
+    POWER = HEATED * GRAD ** 2              # as the solver saves it
+    SHEET_J = 0.8 * G * GRAD                # A/mm
+    LAYER = SimpleNamespace(tri_conductances=[HEATED])
+
+    def test_viewer_mode_takes_the_triangles_own_conductance(self):
+        power = mode_power_density(_current_density_per_vertex, self.LAYER, 0,
+                                   self.POWER, self.G)
+        vals = _current_density_per_vertex(TRIS, POTS, power, self.G, 3, SIGMA)
+        assert np.allclose(vals, self.SHEET_J / T_1OZ)
+        # Power Density shows the saved density itself, and so does any solve
+        # that saved no per-triangle conductance.
+        assert mode_power_density(_power_density_per_vertex, self.LAYER, 0,
+                                  self.POWER, self.G) is self.POWER
+        for plain in (SimpleNamespace(), SimpleNamespace(tri_conductances=[])):
+            assert mode_power_density(_current_density_per_vertex, plain, 0,
+                                      self.POWER, self.G) is self.POWER
+
+    def test_heatmap_values(self):
+        """Through the viewer's own per-layer value pass."""
+        pytest.importorskip("PySide6")
+        from fypa.viewer.render import _RenderMixin
+
+        outer = self
+
+        class Host(_RenderMixin):
+            solution = SimpleNamespace(
+                layer_solutions=[outer.LAYER],
+                problem=SimpleNamespace(layers=[SimpleNamespace(name="Top|VCC")]))
+            metadata = {"physics_constants": {"copper_conductivity_S_per_mm": SIGMA}}
+
+            def __init__(self):
+                self._layer_cache = {}
+
+            def _layer_geometry(self, _layer_index):
+                return {"_kept": [(TRIS, POTS, outer.POWER, 3)],
+                        "_kept_mesh_idx": [0], "_conductance": outer.G}
+
+        host = Host()
+        j = host._layer_arrays(0, _current_density_per_vertex)["vs"]
+        assert np.allclose(j, self.SHEET_J / T_1OZ)
+        p = host._layer_arrays(0, _power_density_per_vertex)["vs"]
+        assert np.allclose(p, self.POWER[0])
+
+    def test_paraview_fields(self):
+        fields = per_vertex_fields(TRIS, POTS, self.POWER, self.G,
+                                   copper_conductivity=SIGMA,
+                                   tri_conductance=self.HEATED)
+        assert np.allclose(fields["sheet_current_density"], self.SHEET_J)
+        assert np.allclose(fields["current_density"], self.SHEET_J / T_1OZ)
+        assert np.allclose(fields["power_density"], self.POWER[0])

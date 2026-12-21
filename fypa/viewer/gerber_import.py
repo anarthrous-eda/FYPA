@@ -380,10 +380,11 @@ def _finish_gerber_import(result, pseudo, progress_cb=None,
     # mil / oz / sheet_conductance / sheet_resistance derivatives are
     # what the Properties tab's stackup table renders; mirror the format
     # build_solve_metadata produces for the Altium path.
+    from fypa.altium_geometry import DEFAULT_COPPER_CONDUCTIVITY_S_PER_MM
     stackup_rows: list[dict] = []
     for s in extracted.stackup:
         cu_mm = float(s.copper_thickness_mm)
-        sheet_conductance = cu_mm * 5.95e4
+        sheet_conductance = cu_mm * DEFAULT_COPPER_CONDUCTIVITY_S_PER_MM
         stackup_rows.append({
             "layer_id": int(s.layer_id),
             "name": s.name,

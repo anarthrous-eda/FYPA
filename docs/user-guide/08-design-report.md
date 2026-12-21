@@ -88,7 +88,7 @@ a black-and-white printout still reads.
 | LDO with no `PDN_DROPOUT` or `PDN_VIN_MIN` | UNCHECKED |
 | Drop above the drop budget (optional, % of nominal) | FAIL |
 | A via carrying more than the via current limit | FAIL |
-| Peak current density above the limit (optional, A/mm² of copper cross-section) | WARN |
+| Peak current density (the mean over the hottest 0.05 mm² of a layer's copper) above the limit (optional, A/mm² of copper cross-section) | WARN |
 | \|Z\| above the target mask anywhere up to F_MAX | FAIL |
 | Capacitor flagged, or its loop inductance over the warning level | WARN |
 | Annotation errors, mesh failures, copper connectivity breaks | FAIL |
@@ -118,18 +118,34 @@ Impedance tab.
   in the worst case*. See
   [Source tolerance](01-sources-and-sinks.md#optional-source-tolerance---pdn_v_tol-or-pdn_v_min--pdn_v_max)
   for what the worst case leaves out.
-- **Peak current density** uses the 99.9th percentile on layers with at
-  least 100 triangles and the maximum on smaller layers. It is in
-  A/mm² of copper cross-section (the sheet current divided by the layer's
-  copper thickness), so one limit applies fairly to 1 oz and 2 oz layers.
-  Earlier versions used A/mm of width; a limit saved in those units is
-  not carried over, so re-enter it in A/mm².
+- **Peak current density** is the mean current density over the hottest
+  0.05 mm² of the rail's copper on a layer: its hottest triangles, wherever
+  they are, until their areas add up to 0.05 mm² (about the area of a
+  0.25 mm hole). It is not the highest triangle. The limit (`--j-limit`,
+  or *Current density limit* in the dialog) is compared with this figure.
+  - The mesh settles it: on the example design it moves by 4 % at most
+    when every element is made half the size, and it stays finite at a
+    sharp inside corner, where the highest triangle grows with every
+    refinement.
+  - A hot spot smaller than 0.05 mm² reads lower than its highest point:
+    4 % lower beside a 2 mm hole, 18 % beside a 0.5 mm hole.
+  - Where the mesh at the peak is coarser than 0.05 mm² the figure is one
+    triangle's value, and a finer mesh can raise it. The report does not
+    flag this.
+  - A report made by an earlier version used the 99.9th percentile of a
+    layer's triangles, so the peak of the same solve can differ between
+    the two. The JSON gives the area as `peak_j_area_mm2`; a file without
+    that field is from the earlier version.
+
+  See [Validation](../validation.md#peak-current-density) for the
+  numbers. The figure is in A/mm² of copper cross-section (the sheet
+  current divided by the layer's copper thickness), so one limit applies
+  fairly to 1 oz and 2 oz layers. Earlier versions used A/mm of width; a
+  limit saved in those units is not carried over, so re-enter it in A/mm².
   New solves calculate gradients from voltage differences, so a triangle
   with three equal voltages carries zero current. Older saved solutions
   retain their original fields. If the layer table warns about roundoff,
   check the second value and rerun the solve to update the fields.
-  [Mesh refinement](../solve-current-density.md#independent-checks) can
-  still change the peak and its marker.
 - **Temperature rise** is the highest solved rise on the rail's copper
   triangles. The report identifies board heat spreading or local cooling.
   If the solver reached its temperature limit or stopped before convergence,
@@ -138,7 +154,7 @@ Impedance tab.
 - **Draft** uses a coarser mesh. Check the solved quality near the top of
   the report and in the JSON `solve_quality` field. Recheck critical
   decisions in Accurate. A small change in load voltage can accompany a
-  large change in peak current density.
+  larger change in peak current density at a sharp corner or a small pad.
 
 > The decoupling section uses the loop inductances already computed in the
 > Capacitors tab. Run **Tier 2/3** there first if you want FEM values in the

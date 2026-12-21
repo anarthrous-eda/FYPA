@@ -71,6 +71,13 @@ _DIFF_MODES = frozenset(
 _HIGHER_IS_BETTER_MODES = frozenset({"Voltage", "Voltage Drop"})
 
 
+def _default_board_rho() -> float:
+    """FYPA's default copper resistivity at 20 °C in µΩ·cm, for a base that
+    carries no settings of its own."""
+    from fypa.altium.loader import DEFAULT_COPPER_RESISTIVITY_20C_MICROOHM_CM
+    return DEFAULT_COPPER_RESISTIVITY_20C_MICROOHM_CM
+
+
 def _fmt(v, scale: float = 1.0, unit: str = "") -> str:
     if v is None:
         return "-"
@@ -184,7 +191,8 @@ class WhatIfDialog(QDialog):
             base_settings, "layer_copper_resistivity_20c_microohm_cm",
             None) or {})
         board_rho = float(getattr(
-            base_settings, "copper_resistivity_20c_microohm_cm", 1.68))
+            base_settings, "copper_resistivity_20c_microohm_cm",
+            _default_board_rho()))
         if not stackup_rows:
             stack.addRow(QLabel("No copper layers in this design's stackup."))
         all_row = QHBoxLayout()
@@ -381,7 +389,10 @@ class WhatIfDialog(QDialog):
                            "heat_transfer_w_per_m2k") and val <= 0:
                     raise ValueError(f"{label} must be greater than 0.")
                 base = getattr(self._base, key, None)
-                if base is not None and abs(val - float(base)) <= 1e-12:
+                # The base's value as the greyed placeholder shows it (six
+                # figures) is the base's value, not a change to it.
+                if base is not None and (abs(val - float(base)) <= 1e-12
+                                         or text == f"{float(base):.6g}"):
                     continue
                 overrides[key] = float(val)
             else:
@@ -413,7 +424,8 @@ class WhatIfDialog(QDialog):
             self._base, "layer_copper_resistivity_20c_microohm_cm",
             None) or {})
         board_rho = float(getattr(
-            self._base, "copper_resistivity_20c_microohm_cm", 1.68))
+            self._base, "copper_resistivity_20c_microohm_cm",
+            _default_board_rho()))
         for lid, edit in self._rho_edits.items():
             text = edit.text().strip()
             if not text:
@@ -425,7 +437,9 @@ class WhatIfDialog(QDialog):
                     f"Layer {lid} resistivity: not a number ({text!r}).")
             if val <= 0:
                 raise ValueError(f"Layer {lid} resistivity must be > 0.")
-            if abs(val - base_rho.get(lid, board_rho)) > 1e-12:
+            layer_base = base_rho.get(lid, board_rho)
+            # As above: the placeholder's text is the base, not a change.
+            if abs(val - layer_base) > 1e-12 and text != f"{layer_base:g}":
                 rho[lid] = val
         s = self._scenario
         # A what-if may be saved with nothing changed here: its change can

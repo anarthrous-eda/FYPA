@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from fypa.viewer import prefs
+from fypa.viewer.heap import all_widgets, top_level_widgets
 from fypa.viewer.page_list import PagedTab
 from fypa.viewer.theme import current_colour_scheme
 from fypa.viewer.display import _DISPLAY_PERCENTILE_HIGH, _VIA_CURRENT_WARN_A
@@ -115,9 +116,10 @@ class _SettingsTabMixin:
         ("copper_resistivity_20c_microohm_cm",
          "Copper resistivity (at 20 °C)",
          "µΩ·cm",
-         "Bulk copper resistivity at the 20 °C reference. Default 1.68 "
-         "µΩ·cm matches annealed (IACS 100 %) copper. Lower for rolled / "
-         "ED copper, higher for thin plated foil."),
+         "Bulk copper resistivity at the 20 °C reference. Default 1.68067 "
+         "µΩ·cm is a conductivity of 5.95 × 10⁷ S/m, the same copper a "
+         "command line solve uses. Lower for rolled / ED copper, higher "
+         "for thin plated foil."),
         ("copper_temp_coefficient_per_c",
          "Copper temperature coefficient α",
          "1/°C",
@@ -2023,7 +2025,7 @@ class _SettingsTabMixin:
 
     def _view_pref(self, key, value):
         prefs.save_view_option(key, value)
-        for window in QApplication.topLevelWidgets():
+        for window in top_level_widgets():
             if getattr(window, "_canvas", None) is not None:
                 window._canvas.sync()
                 window._gl_viewer.update()
@@ -2063,13 +2065,13 @@ class _SettingsTabMixin:
                 f"Theme set to <b>{_esc(mode.capitalize())}</b>. "
                 "Refreshing widgets…</span>"
             )
-        for window in QApplication.topLevelWidgets():
+        for window in top_level_widgets():
             refresh = getattr(window, "_refresh_inline_theme", None)
             # A second viewer can still be under construction while the event
             # loop is running. Its board and tab indices must already exist.
             if callable(refresh) and getattr(window,"_settings_pages",None) is not None:
                 QTimer.singleShot(0, window, refresh)
-        for widget in QApplication.allWidgets():
+        for widget in all_widgets():
             sheet = getattr(widget, "_theme_sheet", None)
             if sheet is not None:
                 widget.setStyleSheet(sheet(_T()))
@@ -2089,6 +2091,26 @@ class _SettingsTabMixin:
         return f"{f:.6g}"
 
     _parse_settings_value = staticmethod(_parse_numeric_text)
+
+    def _settings_field_value(self, key: str, text: str) -> float:
+        """The number a Properties solve field stands for.
+
+        A field shows six significant figures, and a value can carry more:
+        the default copper resistivity is 1e5 / 5.95e4 = 1.680672... µΩ·cm,
+        shown as 1.68067. Text that is exactly what FYPA shows for the
+        value this design was solved with, or for the built-in default,
+        stands for that value in full. So a field nobody typed in is never
+        a pending change, and Re-run solves with the same number as before
+        (and as the command line), not with its rounded display. Anything
+        else is read as typed. Raises ``ValueError`` on bad input."""
+        text = text.strip()
+        from fypa.altium.loader import SolveSettings as _SolveSettings
+        for source in (getattr(self, "_solve_settings", None), _SolveSettings):
+            exact = getattr(source, key, None)
+            if (isinstance(exact, (int, float)) and not isinstance(exact, bool)
+                    and text == self._fmt_settings_value(exact)):
+                return float(exact)
+        return self._parse_settings_value(text)
 
     def _on_settings_reset(self) -> None:
         """Restore every Properties-tab solve input to the value a newly
@@ -2179,7 +2201,7 @@ class _SettingsTabMixin:
                 mark(edit, False)
                 continue
             try:
-                val = self._parse_settings_value(edit.text())
+                val = self._settings_field_value(key, edit.text())
                 dirty = abs(val - float(baseline)) > 1e-12
             except ValueError:
                 dirty = True
@@ -2302,7 +2324,7 @@ class _SettingsTabMixin:
                 continue
             text = getattr(self, f"settings_edit_{key}").text().strip()
             try:
-                values[key] = self._parse_settings_value(text)
+                values[key] = self._settings_field_value(key, text)
             except ValueError:
                 if quality == "standard":
                     raise ValueError(f"{label!r}: not a number ({text!r})")

@@ -296,8 +296,11 @@ def _build_parser() -> argparse.ArgumentParser:
                         help="Fail any load whose drop exceeds this share of "
                              "nominal (default: no budget).")
         sp.add_argument("--j-limit", type=float, default=None, metavar="A_PER_MM2",
-                        help="Warn on copper current density above this, in A/mm² "
-                             "of copper cross-section (default: no limit).")
+                        help="Warn when a rail's peak current density is above "
+                             "this, in A/mm² of copper cross-section (default: "
+                             "no limit). The peak is the mean over the hottest "
+                             "0.05 mm² of a layer's copper, not the highest "
+                             "triangle.")
         sp.add_argument("--author", default="")
         sp.add_argument("--revision", default="")
         sp.add_argument("--fail-on", choices=("fail", "warn", "never"),

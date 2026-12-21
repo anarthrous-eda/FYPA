@@ -95,6 +95,32 @@ class LeanSolution:
     sensitivity: dict = field(default_factory=dict)
 
 
+def current_density_power(layer_solution, mesh_i: int, power_density,
+                          conductance: float):
+    """The per-face density to take a mesh's current density from.
+
+    Every reader works the sheet current density out as ``sqrt(p * G)`` with
+    the layer's sheet conductance ``G``. That holds while every triangle has
+    that conductance. After an electro-thermal solve triangle ``k`` has its
+    own, lower, ``g_k`` (``tri_conductances``) and dissipates
+    ``p_k = g_k |grad V|^2``, so its sheet current density is
+    ``g_k |grad V| = sqrt(p_k * g_k)``. This returns ``p_k * g_k / G``, which
+    the readers' ``sqrt(p * G)`` turns into that figure, on a face or
+    averaged onto a vertex. Without per-triangle conductances it returns
+    ``power_density`` itself, so nothing changes for any other solve.
+
+    The copper loss needs no such step: it is ``power_density`` times area.
+    """
+    per_tri = getattr(layer_solution, "tri_conductances", None) or []
+    if power_density is None or mesh_i >= len(per_tri) or not conductance > 0.0:
+        return power_density
+    g = per_tri[mesh_i]
+    if g is None or len(g) != len(power_density):
+        return power_density
+    return np.asarray(power_density, dtype=np.float64) * (
+        np.asarray(g, dtype=np.float64) / conductance)
+
+
 @dataclass
 class _XYRows:
     coordinates: np.ndarray

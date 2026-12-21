@@ -3551,8 +3551,11 @@ def _resolve_terminal(
             pads_listing = ", ".join(pad_nets) if pad_nets else "(no connected pads)"
             errors.append(
                 f"{role_diagnostic}: component {designator} has no pad on net "
-                f"{net_name!r}. {designator}'s pads connect to: {pads_listing}"
-                f" (could be due a series part not setup with PDN_ROLE: SERIES)"
+                f"{net_name!r}. {designator}'s pads connect to: {pads_listing}."
+                f" Name the net {designator}'s pad is on. If a part sits "
+                f"between that net and {net_name!r} (a ferrite, sense resistor "
+                f"or fuse), it needs its own PDN_ROLE=SERIES directive to carry "
+                f"the current across."
             )
             return None, errors, match_tier
 
@@ -4360,6 +4363,11 @@ class AnnotationResult:
     # that, a Net Tie that wrongly bridged +3V3 to GND would merge the rails
     # with nothing in the annotation log to say so.
     absorbed_notes: list[str] = field(default_factory=list)
+    # Remote-sense sides whose part has no pad on the output net, waiting for
+    # every SERIES part to be parsed (see _follow_series_sense). Empty once
+    # parse_annotations returns.
+    _series_sense: list[_SeriesSenseCandidate] = field(
+        default_factory=list, repr=False, compare=False)
 
     def note_absorbed(self, message: str) -> None:
         """Warn, and mark the message to survive the post-merge re-parse."""
@@ -4494,6 +4502,213 @@ def _terminal_net_name(proj: ExtractedProject, term: TerminalSpec) -> str | None
     return None
 
 
+@dataclass(frozen=True)
+class _SeriesSenseCandidate:
+    """One remote-sense side whose part has no pad on the output net.
+
+    The sense point may sit behind SERIES parts (a sense resistor, a
+    ferrite, a load switch), but those are not all parsed yet when the
+    supply is, so the side waits: ``term`` - every connected pad of the
+    listed part(s), narrowed by the pins - stands in on the directive until
+    :func:`_follow_series_sense` keeps the pads on the one net that SERIES
+    parts join to the output, or refuses the directive."""
+
+    term: TerminalSpec
+    owners: tuple[str, ...]  # the listed designator each pad of term is from
+    out_term: TerminalSpec
+    avoid: tuple[TerminalSpec, ...]  # terminals whose nets the walk skips
+    designators: tuple[str, ...]
+    pins: tuple[str, ...] | None
+    out_net: str | None
+    diag: str
+    pins_key: str
+
+
+def _series_sense_candidate(
+    proj: ExtractedProject,
+    designators: list[str],
+    pins: list[str] | None,
+    enabled_layers: list[int],
+) -> tuple[TerminalSpec, tuple[str, ...]] | None:
+    """Every connected pad of the listed sense part(s), narrowed by
+    ``pins``, as a placeholder terminal and the listed designator of each
+    pad. ``None`` when a part is not on the PCB or a listed pin is on none
+    of them - the same-net resolution's error then stands."""
+    pads: list[TerminalPin] = []
+    owners: list[str] = []
+    wanted = {p.upper() for p in pins} if pins else None
+    for des in dict.fromkeys(designators):
+        indices = _find_pcb_instances(proj, des)
+        if not indices:
+            return None
+        for ix in indices:
+            comp_des = proj.pcb_components[ix].designator
+            for p in _pads_by_component_all(proj).get(ix, []):
+                if p.net_index == NO_NET:
+                    continue
+                if wanted is not None and p.designator.upper() not in wanted:
+                    continue
+                layer = _terminal_layer_for_pad(p, enabled_layers)
+                pads.append(TerminalPin(
+                    pad_designator=p.designator, layer_id=layer,
+                    net_index=p.net_index, point=p.center,
+                    pad_polygon=_pad_polygon(p, layer),
+                    component_designator=comp_des,
+                ))
+                owners.append(des)
+    if not pads:
+        return None
+    if wanted is not None and wanted - {p.pad_designator.upper() for p in pads}:
+        return None
+    return TerminalSpec(pins=tuple(pads)), tuple(owners)
+
+
+def _term_nets(term: TerminalSpec | None) -> set[int]:
+    if term is None:
+        return set()
+    return {p.net_index for p in term.pins if p.net_index != NO_NET}
+
+
+def _series_net_graph(
+    directives: list[DirectiveSpec],
+) -> dict[int, list[tuple[int, str]]]:
+    """Nets joined by a SERIES part (a resistor, a conducting diode, a load
+    switch): ``net -> [(other net, part label), ...]``."""
+    graph: dict[int, list[tuple[int, str]]] = {}
+    for d in directives:
+        if not isinstance(d, ResistorSpec) or d.solve_excluded:
+            continue
+        label = _channel_label(d.designator, d.channel_index)
+        for a in _term_nets(d.p):
+            for b in _term_nets(d.n):
+                if a != b:
+                    graph.setdefault(a, []).append((b, label))
+                    graph.setdefault(b, []).append((a, label))
+    return graph
+
+
+def _net_label(proj: ExtractedProject, net_index: int) -> str:
+    if 0 <= net_index < len(proj.nets):
+        return proj.nets[net_index].name
+    return "?"
+
+
+def _series_sense_terminal(
+    proj: ExtractedProject,
+    cand: _SeriesSenseCandidate,
+    graph: dict[int, list[tuple[int, str]]],
+) -> tuple[TerminalSpec | None, str]:
+    """The sense terminal behind SERIES parts, and a note naming them; or
+    ``(None, error)``.
+
+    Walks the SERIES graph out from the output net, never into the nets of
+    the supply's other terminals (the other output side, a regulator's
+    input), and keeps the candidate pads on the nets it reaches. They must
+    be on one net, every listed part must have a pad there, and every
+    listed pin must be one of them."""
+    start = _term_nets(cand.out_term)
+    avoid: set[int] = set()
+    for t in cand.avoid:
+        avoid |= _term_nets(t)
+    avoid -= start
+    came_from: dict[int, tuple[int, str] | None] = dict.fromkeys(start)
+    queue = list(start)
+    while queue:
+        net = queue.pop(0)
+        for other, label in graph.get(net, ()):
+            if other not in came_from and other not in avoid:
+                came_from[other] = (net, label)
+                queue.append(other)
+
+    des_text = ", ".join(cand.designators)
+    keep = [i for i, p in enumerate(cand.term.pins)
+            if p.net_index in came_from]
+    if not keep:
+        listing = ", ".join(sorted({
+            _net_label(proj, p.net_index) for p in cand.term.pins}))
+        return None, (
+            f"{cand.diag}: {des_text} has no pad on the output net "
+            f"{cand.out_net!r}, nor on a net joined to it through SERIES "
+            f"parts. {des_text}'s pads connect to: {listing}. Check that the "
+            f"sense part is on this rail. If a part sits between the output "
+            f"and the sense point (a sense resistor, ferrite, fuse or load "
+            f"switch), give it PDN_ROLE=SERIES and its resistance so the "
+            f"sense can follow through it.")
+    nets = {cand.term.pins[i].net_index for i in keep}
+    if len(nets) > 1:
+        names = ", ".join(sorted(_net_label(proj, n) for n in nets))
+        return None, (
+            f"{cand.diag}: {des_text} has pads on several nets the output "
+            f"reaches through SERIES parts ({names}) - name the sense pin "
+            f"with {cand.pins_key}")
+    (sense_net,) = nets
+    missing = [d for d in cand.designators
+               if not any(cand.owners[i] == d for i in keep)]
+    if missing:
+        return None, (
+            f"{cand.diag}: {', '.join(missing)} has no pad on "
+            f"{_net_label(proj, sense_net)!r}, the net the other sense "
+            f"part(s) are on - the sense pads must all be on one net")
+    pins = tuple(cand.term.pins[i] for i in keep)
+    if cand.pins:
+        found = {p.pad_designator.upper() for p in pins}
+        stray = [p for p in cand.pins if p.upper() not in found]
+        if stray:
+            return None, (
+                f"{cand.diag}: {cand.pins_key} pin(s) {stray} are not on "
+                f"{_net_label(proj, sense_net)!r} with the others - the "
+                f"sense pads must all be on one net")
+    parts: list[str] = []
+    step = came_from[sense_net]
+    while step is not None:
+        parts.append(step[1])
+        step = came_from[step[0]]
+    parts.reverse()
+    note = f"{cand.diag}: senses at {des_text} on {_net_label(proj, sense_net)!r}"
+    if parts:
+        note += (f", behind SERIES {', '.join(parts)} - the output pins sit "
+                 f"above the set point by the drop across them")
+    return TerminalSpec(pins=pins, requested_net=_net_label(proj, sense_net)), note
+
+
+def _follow_series_sense(result: AnnotationResult, proj: ExtractedProject) -> None:
+    """Settle the remote-sense sides that wait on SERIES parts (see
+    :class:`_SeriesSenseCandidate`) now that every directive is parsed. A
+    supply whose sense point cannot be reached is dropped with an error, as
+    any other unresolvable sense setting is."""
+    pending = {id(c.term): c for c in result._series_sense}
+    result._series_sense.clear()
+    if not pending:
+        return
+    graph = _series_net_graph(result.directives)
+    kept: list[DirectiveSpec] = []
+    for d in result.directives:
+        if isinstance(d, SourceSpec):
+            attrs: tuple[str, ...] = ("sense_p", "sense_n")
+        elif isinstance(d, RegulatorSpec):
+            attrs = ("out_sense_p", "out_sense_n")
+        else:
+            kept.append(d)
+            continue
+        changes: dict[str, TerminalSpec] = {}
+        failed = False
+        for attr in attrs:
+            cand = pending.get(id(getattr(d, attr)))
+            if cand is None:
+                continue
+            term, text = _series_sense_terminal(proj, cand, graph)
+            if term is None:
+                _append_error_once(result, text)
+                failed = True
+                break
+            changes[attr] = term
+            if text not in result.infos:
+                result.infos.append(text)
+        if not failed:
+            kept.append(replace(d, **changes) if changes else d)
+    result.directives[:] = kept
+
+
 def _resolve_remote_sense(
     proj: ExtractedProject,
     params: dict[str, str],
@@ -4505,6 +4720,7 @@ def _resolve_remote_sense(
     result: AnnotationResult,
     net_remap: dict[int, int] | None = None,
     schdoc_name: str | None = None,
+    avoid: tuple[TerminalSpec, ...] = (),
 ) -> tuple[TerminalSpec | None, TerminalSpec | None] | None:
     """Remote-sense terminals of a SOURCE or REGULATOR output.
 
@@ -4515,12 +4731,18 @@ def _resolve_remote_sense(
     output pins themselves. A single-net SOURCE has no copper N terminal, so
     it can only sense +.
 
+    A sense part with no pad on the output net may sit behind SERIES parts
+    (a sense resistor between the regulator and the load): that side is
+    settled by :func:`_follow_series_sense` once every part is parsed.
+    ``avoid`` lists terminals whose nets that walk must not enter (a
+    regulator's input).
+
     Returns ``(sense_p, sense_n)`` (either ``None`` = local), or ``None``
     when a sense parameter is set but cannot be resolved (error recorded)."""
     out: list[TerminalSpec | None] = []
-    for side, term, des_key, pins_key in (
-        ("+", out_p, "SENSE_DES", "SENSE_PINS"),
-        ("−", out_n, "SENSE_N_DES", "SENSE_N_PINS"),
+    for side, term, other, des_key, pins_key in (
+        ("+", out_p, out_n, "SENSE_DES", "SENSE_PINS"),
+        ("−", out_n, out_p, "SENSE_N_DES", "SENSE_N_PINS"),
     ):
         des_k, pins_k = _channel_key(des_key, idx), _channel_key(pins_key, idx)
         des = _split_pin_list(_ci_get(params, des_k))
@@ -4545,6 +4767,25 @@ def _resolve_remote_sense(
             f"{role_diag} {side}sense", warnings=result.warnings,
             net_remap=net_remap, schdoc_name=schdoc_name,
         )
+        if spec is None or spec.is_empty:
+            # Not on the output net: perhaps behind SERIES parts, which
+            # _follow_series_sense decides once they are all parsed.
+            unique: dict[str, str] = {}
+            for d in des:
+                unique.setdefault(d.upper(), d)
+            listed = list(unique.values())
+            found = _series_sense_candidate(proj, listed, pins, enabled_layers)
+            if found is not None:
+                cand = _SeriesSenseCandidate(
+                    term=found[0], owners=found[1], out_term=term,
+                    avoid=tuple(t for t in (other, *avoid) if t is not None),
+                    designators=tuple(listed),
+                    pins=tuple(pins) if pins else None, out_net=net,
+                    diag=f"{role_diag} {side}sense", pins_key=pins_k,
+                )
+                result._series_sense.append(cand)
+                out.append(cand.term)
+                continue
         for err in errs:
             _append_error_once(result, err)
         if spec is None or spec.is_empty:
@@ -6300,7 +6541,7 @@ def _parse_regulator(comp, proj, enabled_layers, result,
             sense = _resolve_remote_sense(
                 proj, params, idx, out[0], out[1], enabled_layers,
                 f"{inst_diag} OUT", result, net_remap=net_remap,
-                schdoc_name=comp.schdoc_name)
+                schdoc_name=comp.schdoc_name, avoid=(in_[0], in_[1]))
             if sense is None:
                 continue
             # SMPS_TOPOLOGY and switch-node net names (annotation-level only;
@@ -8016,6 +8257,9 @@ def parse_annotations(proj: ExtractedProject,
     # Non-synchronous buck: consume FreewheelSpec directives into a
     # "freewheel" switch leg on the host regulator.
     finalize_freewheel_diodes(result, proj, net_remap=net_remap)
+
+    # Remote sense behind SERIES parts, now that every SERIES part is known.
+    _follow_series_sense(result, proj)
 
     # Cross-directive checks (mode consistency, open-loop) + return grouping.
     _validate_directive_groups(result, proj, all_sources)

@@ -159,6 +159,23 @@ def test_board_model_spreads_the_heat_of_a_hot_trace():
     assert drop_iso < drop_board < drop_local
 
 
+@pytest.mark.parametrize("board_model", [True, False])
+def test_copper_loss_of_a_heated_trace_is_the_power_put_in(board_model):
+    """The saved power density is the heated copper's, with either heat
+    model: summed over the trace it is the 5 A times the voltage across it.
+    With the unheated conductance it reads 9 % high on the board model."""
+    sol, rise, drop, _ = _hot_trace_solve(board_model)
+    assert rise.max() > 20.0
+    loss = 0.0
+    for ls in sol.layer_solutions:
+        for msh, power in zip(ls.meshes, ls.power_densities, strict=True):
+            p = np.asarray(msh._source_xys)[np.asarray(msh._source_tris)]
+            e1, e2 = p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]
+            loss += float(np.sum(power.values * 0.5 * np.abs(
+                e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0])))
+    assert loss == pytest.approx(5.0 * drop, rel=1e-9)
+
+
 def test_lumped_heat_counts_real_parts_and_regulator_loss_only():
     """A heat-source resistor dissipates I²R at its pads, a star-coupling
     resistor nothing, and a regulator its input minus output power."""

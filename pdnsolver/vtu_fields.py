@@ -118,12 +118,18 @@ def per_vertex_fields(
     *,
     copper_conductivity: float,
     voltage_drop_reference: float | None = None,
+    tri_conductance: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
     """Compute viewer heatmap quantities at mesh vertices.
 
     ``current_density`` is A/mm² of copper cross-section (sheet density
     divided by the layer thickness ``conductance / copper_conductivity``);
     ``sheet_current_density`` is the raw A/mm of copper width.
+
+    ``tri_conductance`` is each triangle's own sheet conductance after an
+    electro-thermal solve (``LayerSolution.tri_conductances``). A triangle's
+    sheet current density is then ``sqrt(p * g)`` with its own ``g``, not
+    with the layer's ``conductance``.
     """
     n_verts = int(pots.shape[0])
     voltage = np.asarray(pots, dtype=np.float64)
@@ -139,8 +145,18 @@ def per_vertex_fields(
         pd_at_verts = face_to_vertex_average(
             tris, np.asarray(power_density, dtype=np.float64), n_verts,
         )
+    pd_for_j = pd_at_verts
+    if (tri_conductance is not None and power_density is not None
+            and conductance > 0.0
+            and len(tri_conductance) == len(power_density)):
+        pd_for_j = face_to_vertex_average(
+            tris,
+            np.asarray(power_density, dtype=np.float64)
+            * (np.asarray(tri_conductance, dtype=np.float64) / conductance),
+            n_verts,
+        )
     sheet_current_density = np.sqrt(
-        np.maximum(pd_at_verts * conductance, 0.0))
+        np.maximum(pd_for_j * conductance, 0.0))
     if conductance > 0.0 and copper_conductivity > 0.0:
         current_density = (sheet_current_density
                            * (copper_conductivity / conductance))

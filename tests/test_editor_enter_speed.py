@@ -154,13 +154,16 @@ def test_small_board_enters_synchronously(viewer):
 def test_big_board_builds_index_behind_busy_dialog(viewer, qapp,
                                                    monkeypatch):
     from PySide6.QtWidgets import QProgressDialog
+
+    # Not qapp.topLevelWidgets(): see fypa/viewer/heap.py.
+    from fypa.viewer.heap import top_level_widgets
     monkeypatch.setattr(type(viewer), "_EDITOR_PREP_BACKGROUND_MIN_POLYS", 2)
 
     viewer._editor_toggle_btn.setChecked(True)
     # Returns at once; entry waits for the index.
     assert viewer.applied == []
     assert any(isinstance(w, QProgressDialog) and w.isVisible()
-               for w in qapp.topLevelWidgets())
+               for w in top_level_widgets())
     deadline = time.monotonic() + 10
     while not viewer.applied and time.monotonic() < deadline:
         qapp.processEvents()
@@ -169,7 +172,7 @@ def test_big_board_builds_index_behind_busy_dialog(viewer, qapp,
     assert len(viewer._cc_cache["members_of"]) == 1
     qapp.processEvents()
     assert not any(isinstance(w, QProgressDialog) and w.isVisible()
-                   for w in qapp.topLevelWidgets())
+                   for w in top_level_widgets())
 
     # Leaving, and re-entering with the index cached, are immediate.
     viewer._editor_toggle_btn.setChecked(False)

@@ -26,8 +26,7 @@ holding each triangle's centroid) and from lumped parts the solver marks
 The conductance matrix does not depend on temperature, so it is factorised
 once; each electro-thermal iteration is one back-substitution. A trace much
 narrower than a cell reads its cell's mean temperature, so the hottest
-sliver of a thin neck reads low by however much it is hotter than its cell -
-the trade KiPI (whose design notes this follows) also makes.
+sliver of a thin neck reads low by however much it is hotter than its cell.
 
 Units: millimetres, watts, kelvin. Conductivities are given in W/(m·K) and
 heat-transfer coefficients in W/(m²·K), and converted here.

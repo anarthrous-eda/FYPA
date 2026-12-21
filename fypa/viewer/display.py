@@ -8,6 +8,7 @@ import matplotlib.colors
 import numpy as np
 
 from fypa.altium_geometry import volume_current_density
+from fypa.lean_solution import current_density_power
 
 
 # Modes the viewer offers. Each is (label, unit, derive_fn). The derive_fn
@@ -42,6 +43,16 @@ def _current_density_per_vertex(tris, potentials, power_density, conductance, n_
     p = _power_density_per_vertex(tris, potentials, power_density, conductance, n_verts, sigma)
     return volume_current_density(
         np.sqrt(np.maximum(p * conductance, 0.0)), conductance, sigma)
+
+
+def mode_power_density(derive_fn, layer_solution, mesh_i, power_density, conductance):
+    """The per-face density to hand ``derive_fn`` for one mesh. Current
+    Density after an electro-thermal solve needs each triangle's own
+    conductance (:func:`fypa.lean_solution.current_density_power`); every
+    other mode, and every other solve, takes ``power_density`` as saved."""
+    if derive_fn is _current_density_per_vertex:
+        return current_density_power(layer_solution, mesh_i, power_density, conductance)
+    return power_density
 
 
 

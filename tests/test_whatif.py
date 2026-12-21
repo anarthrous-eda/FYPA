@@ -117,7 +117,8 @@ def test_describe_changes():
     assert "Board temperature: 20 → 60 °C" in lines
     assert "Coupled electro-thermal solve: off → on" in lines
     assert any(x.startswith("L2 copper: 35 → 17.5 µm") for x in lines)
-    assert "Top resistivity: 1.68 → 2 µΩ·cm" in lines
+    # The base is the default copper, 1e5 / 5.95e4 µΩ·cm, to six figures.
+    assert "Top resistivity: 1.68067 → 2 µΩ·cm" in lines
 
 
 # --- mapping a field between meshes ----------------------------------------

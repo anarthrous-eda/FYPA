@@ -51,8 +51,74 @@ of interest before relying on a hotspot value.
 
 Draft targets three elements across the characteristic width where
 Standard targets five. All modes keep pad and via grading, double
-precision and support for Copper ROI. Peak current density is
-mesh-sensitive in every mode. No fixed error bound applies to a new board.
+precision and support for Copper ROI. Peak current density at a sharp
+corner or a small pad is mesh-sensitive in every mode. No fixed error bound
+applies to a new board.
+
+### Narrow copper inside a pour
+
+The characteristic width is one number for a whole piece of copper, so it
+says nothing about narrow copper inside a pour: the tracks of a hatched
+pour, a neck off a pour, the lattice of webs a plane is left with between
+the clearances under a BGA. Meshed at the pour's size, that copper is one
+triangle wide, which is too coarse wherever its outline has a sharp inside
+corner: the current crowds there and a single triangle cannot bend it. A
+square hatch of 0.2 mm tracks read 12.6 % low in resistance against FEMM,
+and the error is always in that direction.
+
+In every mode the mesher now refines such copper to the same number of
+triangles across as a narrow track on its own gets (five in Standard and
+Accurate, three in Draft). It does so only where all of these hold:
+
+- the copper is at most three triangles wide;
+- it is within two triangles of a sharp inside corner (an inside angle of
+  210 degrees or more; a round clearance does not count);
+- it is in a current path: it joins two wide areas, or leads to a pin, or
+  is a large area in its own right. A stub that leads nowhere, and a short
+  web with the same wide copper at both ends, are left alone.
+
+Every other mesh is exactly what it was. The same hatch now reads 1.2 % low
+in Standard and in Accurate, and 2.1 % low in Draft.
+
+What it costs, measured on six boards, the two public examples and four
+others (cold solve, median of three runs, Standard):
+
+| Board | Triangles | Cold solve |
+|---|---|---|
+| Sandbox | 1,022,493 to 1,023,254 (+0.1 %) | 3.34 s to 3.50 s (+5 %) |
+| KiCad Sandbox | 15,508, unchanged | 0.19 s to 0.18 s |
+| Board 3 | 507,592, unchanged | 4.15 s to 4.11 s |
+| Board 4 | 33,678 to 33,796 (+0.4 %) | 4.04 s to 3.84 s |
+| Board 5 | 1,553,660 to 1,597,938 (+3 %) | 5.12 s to 5.52 s (+8 %) |
+| Board 6 | 3,171,860 to 3,402,839 (+7 %) | 10.77 s to 11.78 s (+9 %) |
+
+Run to run these solve times vary by 10 % or so, which is the size of the
+differences on boards 3 and 4. The Sandbox figure is the median of six
+runs: its three 310,000-triangle planes are meshed one after another, and
+looking each over costs 20 to 60 ms (meshing 0.58 s to 0.72 s). Boards 5
+and 6 gain triangles where a plane has a lattice of 0.25 mm webs between
+the clearances under a BGA, which is the copper this is for.
+
+The results that moved most: on board 6 two small copper pieces with
+thermal reliefs, a 0.374 mV drop to 0.401 mV (+7 %) and 1.251 mV to
+1.299 mV (+4 %); on board 5 a 34.38 mV drop to 34.55 mV (+0.5 %); on the
+Sandbox 1.600 mV to 1.604 mV. Every one rose: the coarser mesh had read
+them low.
+
+One copper piece may gain at most 2,000,000 triangles this way (a 40 x
+40 mm hatch of 0.2 mm tracks reaches that). Past it the narrow copper is
+meshed evenly but fewer triangles wide, the solve log says so, and the
+report carries the finding "Narrow copper is meshed coarser than
+intended" with the width reached. On the test hatch, 2.7 triangles across
+read 2.3 % low and 1.4 across read 4.9 % low.
+
+Not refined, and measured: a plane perforated by round clearances with
+0.2 mm webs reads 1.1 % low; a 2 mm neck in a 10 mm strip 1.2 % low (it
+is already four triangles wide; its error is at the two corners); a
+thermal relief about 2 % low. A manual mesh that itself puts three or
+four triangles across the narrow copper is refined only in parts or not
+at all: the test hatch (0.2 mm tracks) reads 2.9 % low at 0.1 mm and
+2.2 % low at 0.075 mm, the worst over all mesh sizes.
 
 **Settings → Solver → Run and copper sensitivity** controls Copper ROI separately.
 Skipping sensitivity saves work and removes the ROI ranking. Sharing
@@ -99,6 +165,14 @@ verdict from Accurate. The worst Draft load voltage difference was
 in Draft and 70.1% in Standard. A close voltage match says little about
 the peak at a sharp corner.
 
+The peak figures in this section and in the full tables were measured when
+the report's peak was the 99.9th percentile of a layer's triangles. It is
+now the mean over the hottest 0.05 mm² of a layer's copper (see
+[Peak current density](validation.md#peak-current-density)), which moves
+far less on the two public examples: by 0.7% in Draft and 0.2% in Standard
+on Sandbox, and by 0.2% and 0.0% on KiCad Sandbox. Boards A to D have not
+been measured again.
+
 These medians cover the solver on prebuilt problems with a warm worker
 pool. Each run rebuilt the mesh and factors. The two drop columns show
 the largest relative supply-drop change from Accurate, counting loads
@@ -137,12 +211,18 @@ New solves use voltage differences for the final fields. The thermal
 loop retains its original gradient calculation. When opening older
 solutions the reports retain the saved values and flag a rail when setting
 current to zero on exactly equal-voltage faces reduces its peak by
-more than both 1% and 0.001 A/mm². The comparison uses the same 99.9th
-percentile as the reported result, or the maximum for fewer than 100
-faces. Look for the warning at the top of the report and the second
-value beside the copper layer table, or read `peak_j_note` in JSON.
-This check affected one of the six Standard boards and changed no
+more than both 1% and 0.001 A/mm². The comparison uses the same measure
+as the reported result. Look for the warning at the top of the report and
+the second value beside the copper layer table, or read `peak_j_note` in
+JSON. This check affected one of the six Standard boards and changed no
 electrical verdicts. It cannot catch every mesh artefact.
+
+That count was taken when the reported peak was the 99.9th percentile of a
+layer's triangles. The peak is now the mean over the hottest 0.05 mm² of a
+layer's copper, in which a face of 10⁻²⁷ mm² carries no weight: on the
+KiCad Sandbox solve above the original and the corrected fields both read
+48.1 A/mm² and nothing is flagged. The check still runs, for a constant
+face that holds real area.
 
 ### Alternatives
 

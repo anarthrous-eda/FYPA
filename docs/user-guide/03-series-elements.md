@@ -9,6 +9,8 @@ known resistance. Common examples:
 - A **0 Ω jumper** (use the actual measured resistance, not zero - see
   the note below).
 - An **inductor's DCR** (the DC resistance of the windings).
+- A **diode** in a supply path (a forward drop as well as a resistance -
+  see [3.5](#35-diodes-pdn_vf)).
 
 Without a `SERIES` directive, FYPA sees two unconnected nets and the
 solver cannot push current between them. With a `SERIES` directive, the
@@ -224,7 +226,110 @@ PCB instance the same way: each repeated `R63.N` infers from its own
 pads. Rail grouping follows the same rule: a shared local name does not
 create a rail bridge between rooms whose copper is separate on the PCB.
 
-## 3.5 Troubleshooting
+## 3.5 Diodes (`PDN_VF`)
+
+A diode in a supply path (reverse-polarity protection, a diode-OR of two
+supplies) is a `SERIES` part with a forward drop. Add `PDN_VF`:
+
+| Parameter      | Purpose                                                        | Example                   |
+|----------------|----------------------------------------------------------------|---------------------------|
+| `PDN_ROLE`     | `SERIES`                                                       | `SERIES`                  |
+| `PDN_VF`       | Forward drop in volts (must be > 0)                            | `0.45`                    |
+| `PDN_R`        | Slope resistance in ohms while it conducts (must be > 0)       | `0.05`                    |
+| `PDN_P_NET`    | The **anode** net                                              | `+5V_IN`                  |
+| `PDN_N_NET`    | The **cathode** net                                            | `+5V`                     |
+| `PDN_VF_CURVE` | Optional: the datasheet forward curve, `amps:volts` points separated by `;` | `0.1:0.30;1:0.45;10:0.70` |
+
+Unlike a resistor, a diode has a direction: `P` is the anode and `N` the
+cathode. Give both nets (or `PDN_P_PINS` / `PDN_N_PINS`) even on a 2-pin
+part. Left to auto-inference, `P` is simply the first of the part's two
+pads as FYPA reads them, which may be the cathode. A multi-channel part
+takes `PDN1_VF` / `PDN1_VF_CURVE` beside `PDN1_R`.
+
+**While it conducts**, the diode is the straight line `V = Vf + I × R`
+from anode to cathode: with the values above, 2 A drops
+0.45 + 2 × 0.05 = 0.55 V. Take `PDN_VF` and `PDN_R` from a line drawn
+through the datasheet curve around the current you expect.
+
+**With `PDN_VF_CURVE`** you do not have to pick that line. FYPA solves,
+reads the diode's current, moves the line to touch the curve at that
+current and solves again, until line and curve agree within 0.1 mV.
+Between its points the curve is read straight in log current, and beyond
+its ends along its first or last two points. It needs two or more points
+with positive, distinct currents, and is only read when `PDN_VF` is set
+(`PDN_VF` and `PDN_R` are then the first guess).
+
+**Solved as open.** After each solve FYPA compares the voltage from anode
+to cathode with the diode's forward drop. If it is lower by more than
+0.1 mV the diode cannot be conducting (the line would put current through
+it backwards), so it is replaced by 1 MΩ with no forward drop and the
+board is solved again. A diode opened this way is closed again if a later
+solve puts more than its forward drop across it. This is how a diode-OR
+solves: with 5 V and 3.3 V each feeding one rail through a diode, the 5 V
+diode carries the load and the 3.3 V diode is solved as open. FYPA says so:
+
+```text
+Diode D2 is reverse-biased: solved as open (no current through it)
+```
+
+The warning is in **Properties -> Annotation log** and in the design
+report. The part reads `open (reverse-biased)` under **Properties -> PDN
+directives**, and its two nets are no longer joined into one rail.
+
+### A buck's freewheel diode (`PDN_ROLE=FREEWHEEL`)
+
+A non-synchronous buck has a diode where a synchronous one has its
+low-side FET. While the switch is off, the inductor current comes up from
+ground through that diode into the switch node, not out of the regulator's
+switch pin. Declare the regulator's output at its switch pin
+(`PDN_OUT_P_NET` = the switch node), the inductor as a `SERIES` part from
+the switch node to the output rail, and the diode as:
+
+| Parameter       | Purpose                                                       | Example |
+|-----------------|---------------------------------------------------------------|---------|
+| `PDN_ROLE`      | `FREEWHEEL`                                                   | `FREEWHEEL` |
+| `PDN_DUTY`      | The duty cycle D = Vout / Vin (between 0 and 1)               | `0.208` |
+| `PDN_P_NET`     | The **anode** net (ground)                                    | `GND`   |
+| `PDN_N_NET`     | The **cathode** net: the switch node, the regulator's `OUT_P` | `SW`    |
+| `PDN_SMPS_HOST` | Optional: the regulator's designator, when the cathode net is the switch node of more than one regulator channel | `U1` |
+
+Averaged over a switching period the switch pin then delivers D of the
+output current and the diode 1 - D, from its anode pads into the switch
+node. The inductor carries all of it and the input current is unchanged.
+A 24 V to 5 V buck at 2 A (D = 0.208) puts 0.417 A through the switch pin
+and 1.583 A through the diode. Without the annotation the switch pin
+carries the whole 2 A and the diode's ground copper none.
+
+### Limits
+
+- **An open diode is 1 MΩ, and a load is a fixed current.** A load whose
+  only supply is through a diode solved as open still draws its current
+  through that 1 MΩ, and its rail reads about a megavolt below the supply
+  for every amp. The usual cause is `PDN_P_NET` and `PDN_N_NET` the wrong
+  way round.
+- No reverse leakage other than that 1 MΩ, and no reverse breakdown: a
+  Zener or TVS diode is not modelled.
+- `PDN_VF` and the curve are the numbers you enter. They do not follow the
+  board temperature or the electro-thermal solve.
+- A `PDN_VF` of zero or less is ignored without a message, and the part is
+  then a plain resistor.
+- The diode loop stops after 12 solves. If a diode is still off its curve
+  or still changing state, the log says `Diodes did not converge within 12
+  iterations` (with adaptive SMPS gain on, `Adaptive SMPS gain did not
+  converge within 12 iterations`) and the last solve is shown.
+- The FYPA editor has no forward drop: a SERIES part added there has a
+  resistance only.
+- A freewheel diode's forward drop is not modelled: it only carries its
+  share of the current. An optional `PDN_R` on it is the resistance of its
+  connection only.
+- `PDN_DUTY` is the number you enter. It is not worked out from the solved
+  voltages and adaptive SMPS gain does not change it.
+- One freewheel diode per regulator, and only on a regulator with
+  `PDN_REGULATOR_TYPE=SMPS` that has no `PATH` parts (an external-FET stage
+  models its own low side, see
+  [Section 4.7](04-regulators.md#47-external-fet-smps-path--topology)).
+
+## 3.6 Troubleshooting
 
 | Message or symptom                                       | Likely cause                                                                | Fix                                                                          |
 |----------------------------------------------------------|------------------------------------------------------------------------------|------------------------------------------------------------------------------|
@@ -234,6 +339,11 @@ create a rail bridge between rooms whose copper is separate on the PCB.
 | `component … has no pad on net …` on a `SERIES` part | `PDN_P_NET` / `PDN_N_NET` name a net none of this part's pads sit on. | Match the parameter to the PCB net on each pad, or use a [local net name](01-sources-and-sinks.md#local-net-names-hierarchical--reused-sheets) on repeated sheets. |
 | `net … could not be resolved as a local schematic net` on a repeated sheet | Flattened PCB name used instead of the local child-sheet label. | Use the local name (e.g. `VCC_EFUSE`, not `VCC_EFUSE.4`). |
 | The two nets are still not connected in the solve         | The SERIES part was placed on the schematic but does not actually bridge the two nets on the PCB. | Check the PCB netlist: each pad of the SERIES part must be on the corresponding net. |
+| `Diode D2 is reverse-biased: solved as open (no current through it)` | The solve put less than `PDN_VF` across the diode, anode to cathode. Expected for the idle supply of a diode-OR. | If the diode should conduct, check that `PDN_P_NET` is its anode net and `PDN_N_NET` its cathode net. |
+| A rail behind a diode reads about a megavolt negative     | Its load's only supply is through a diode solved as open (see [3.5](#35-diodes-pdn_vf), Limits). | Usually `PDN_P_NET` / `PDN_N_NET` are swapped on the diode.                  |
+| `PDN_VF_CURVE=… - expected two or more amps:volts points with positive, distinct currents` | The curve has one point, a current of zero or less, or text that is not `amps:volts`. | Give two or more points such as `0.1:0.30;1:0.45;10:0.70`.                   |
+| `FREEWHEEL on D1: its cathode is not on the switch node (OUT_P) of …` | The diode's `PDN_N_NET` is not the net of its regulator's `PDN_OUT_P_NET`. The diode is left out. | Put the regulator's `PDN_OUT_P_NET` on the switch node and the diode's `PDN_N_NET` on the same net. |
+| `PDN_DUTY must be between 0 and 1`                        | `PDN_DUTY` on a `FREEWHEEL` diode is not a fraction.                         | Enter Vout / Vin, e.g. `0.208` for 5 V from 24 V.                            |
 
 ## Next steps
 

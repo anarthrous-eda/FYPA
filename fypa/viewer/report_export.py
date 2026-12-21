@@ -126,7 +126,8 @@ class ReportDialog(QDialog):
         self.j_edit.setToolTip(
             "Optional. Copper whose peak current density (per mm² of copper "
             "cross-section) exceeds this is a warning. Leave blank to report "
-            "the peak without checking it.")
+            "the peak without checking it. The peak is the mean over the "
+            "hottest 0.05 mm² of a layer's copper, not the highest triangle.")
         form.addRow("Current density limit (A/mm²)", self.j_edit)
         root.addWidget(limits)
 

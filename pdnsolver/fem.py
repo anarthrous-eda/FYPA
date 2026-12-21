@@ -109,17 +109,19 @@ def triangulate_config(polygon: shapely.geometry.Polygon,
     """Mesh one polygon exactly as :func:`pdnsolver.solver.solve` meshes a
     connected one under ``config``: the variable-density mesher when the
     config asks for it, otherwise a uniform mesh whose size is capped by the
-    polygon's width (:meth:`Mesher.polygon_adaptive_max_size`)."""
+    polygon's width (:meth:`Mesher.polygon_adaptive_max_size`), and in both
+    cases the thin-copper pass when the config has it on."""
     seed_xy = None
     if seeds is not None and len(seeds):
         seed_xy = np.asarray(seeds, dtype=np.float64).reshape(-1, 2)
+    thin = config.thin_copper()
     if config.is_variable_density:
-        out_v, out_t = _mesh._triangulate_adaptive(
+        out_v, out_t, _relaxed = _mesh._triangulate_graded(
             polygon, seed_xy,
             (config.minimum_angle, config.maximum_size,
              config.variable_size_maximum_factor,
              config.variable_density_min_distance,
-             config.variable_density_max_distance))
+             config.variable_density_max_distance), thin)
     else:
         v, s, h = _mesh._prepare_polygon_for_triangle_arrays(polygon, seed_xy)
         if v.shape[0] < 3:
@@ -127,7 +129,7 @@ def triangulate_config(polygon: shapely.geometry.Polygon,
         switches = _mesh.Mesher(config)._build_triangle_switches(
             max_size_override=_mesh.Mesher.polygon_adaptive_max_size(
                 polygon, config.maximum_size))
-        out_v, out_t = _mesh._triangulate_arrays(v, s, h, switches)
+        out_v, out_t, _relaxed = _mesh._triangulate_uniform(v, s, h, switches, thin)
     return _compact(np.asarray(out_v, dtype=np.float64),
                     np.asarray(out_t, dtype=np.int64))
 

@@ -22,6 +22,7 @@ from fypa.altium_geometry import (
     solve_copper_conductivity,
     volume_current_density,
 )
+from fypa.lean_solution import current_density_power
 from fypa.via_kinds import via_record_kind
 from fypa.worst_case import (
     highest_voltage,
@@ -103,6 +104,9 @@ class SolutionSampler:
         # (phys, net) -> (tree, vs, pds_per_vertex, conductance) or
         # (None, None, None, conductance) when the pair has no mesh.
         self._trees: dict[tuple[str, str], tuple] = {}
+        # (phys, net) -> per-vertex density for the current density, only
+        # where it is not the power density (an electro-thermal solve).
+        self._j_power: dict[tuple[str, str], np.ndarray] = {}
 
     def tree(self, phys: str, net: str) -> tuple:
         """``(cKDTree, potentials, power_density_per_vertex, conductance)``
@@ -120,9 +124,13 @@ class SolutionSampler:
         ls = self.solution.layer_solutions[li]
         layer = self.solution.problem.layers[li]
         xs_parts, ys_parts, vs_parts, pd_parts = [], [], [], []
-        for xys, tris_local, pot, pd in zip(
+        # The density the current density is taken from, per vertex. It is
+        # the power density unless the electro-thermal loop ran (see
+        # fypa.lean_solution.current_density_power).
+        pdj_parts, heated = [], False
+        for mesh_i, (xys, tris_local, pot, pd) in enumerate(zip(
             ls.vertex_xys, ls.triangles, ls.potentials, ls.power_densities,
-        ):
+        )):
             xys = np.asarray(xys)
             tris_local = np.asarray(tris_local)
             pot = np.asarray(pot)
@@ -136,11 +144,16 @@ class SolutionSampler:
                     tris_local, np.asarray(pd), n)
             else:
                 pd_per_v = np.zeros(n, dtype=np.float64)
+            pdj = current_density_power(ls, mesh_i, pd, layer.conductance)
+            heated = heated or pdj is not pd
+            pdj_per_v = (pd_per_v if pdj is pd else
+                         face_to_vertex_average(tris_local, pdj, n))
             used = np.unique(tris_local.ravel())
             xs_parts.append(xys[used, 0])
             ys_parts.append(xys[used, 1])
             vs_parts.append(pot[used])
             pd_parts.append(pd_per_v[used])
+            pdj_parts.append(pdj_per_v[used])
         if not xs_parts:
             self._trees[key] = (None, None, None, layer.conductance)
             return self._trees[key]
@@ -151,25 +164,30 @@ class SolutionSampler:
             cKDTree(pts), np.concatenate(vs_parts),
             np.concatenate(pd_parts), layer.conductance,
         )
+        if heated:
+            self._j_power[key] = np.concatenate(pdj_parts)
         return self._trees[key]
 
     def sample_batch(
         self, requests: dict[tuple[str, str], list[tuple[object, float, float]]],
-    ) -> dict[object, tuple[float | None, float | None, float]]:
+    ) -> dict[object, tuple]:
         """Sample many points at once, bucketed by (phys, net).
 
         ``requests[(phys, net)] = [(key, x, y), …]``; returns
         ``{key: (voltage, power_density, sheet_conductance)}`` with ``None``
         for off-mesh or non-finite samples. One vectorised tree query per
-        bucket.
+        bucket. After an electro-thermal solve a sample carries a fourth
+        value, the density to take the current density from in place of
+        the power density.
         """
-        out: dict[object, tuple[float | None, float | None, float]] = {}
+        out: dict[object, tuple] = {}
         for pair, reqs in requests.items():
             tree, vs_arr, pds_arr, cond = self.tree(*pair)
             if tree is None:
                 for (k, _x, _y) in reqs:
                     out[k] = (None, None, cond)
                 continue
+            pdj_arr = self._j_power.get(pair)
             pts = np.array([(r[1], r[2]) for r in reqs], dtype=np.float64)
             distances, indices = tree.query(pts)
             for i, (k, _x, _y) in enumerate(reqs):
@@ -178,9 +196,13 @@ class SolutionSampler:
                     continue
                 v = float(vs_arr[indices[i]])
                 pd_v = float(pds_arr[indices[i]])
-                out[k] = (v if np.isfinite(v) else None,
-                          pd_v if np.isfinite(pd_v) else None,
-                          cond)
+                sample: tuple = (v if np.isfinite(v) else None,
+                                 pd_v if np.isfinite(pd_v) else None,
+                                 cond)
+                if pdj_arr is not None:
+                    pd_j = float(pdj_arr[indices[i]])
+                    sample += (pd_j if np.isfinite(pd_j) else None,)
+                out[k] = sample
         return out
 
     def sample_pin(self, pin: dict) -> float | None:
@@ -285,15 +307,19 @@ def compute_node_rows(sampler: SolutionSampler,
 
     rows: list[dict] = []
     for prep_idx, prep in enumerate(preps):
-        voltage, pd_val, conductance = samples.get(prep_idx, (None, None, 0.0))
+        voltage, pd_val, conductance, *heated = samples.get(
+            prep_idx, (None, None, 0.0))
+        # After an electro-thermal solve the current density is taken from
+        # its own density (see SolutionSampler.sample_batch).
+        pd_j = heated[0] if heated else pd_val
         # Per layer: a resistivity override changes the conductivity, so the
         # thickness behind ``conductance`` has to be backed out with it.
         sigma = solve_copper_conductivity(
             metadata, sampler.id_to_phys.get(prep["layer_id"]))
         cd_val = (volume_current_density(
-                      math.sqrt(max(pd_val * conductance, 0.0)),
+                      math.sqrt(max(pd_j * conductance, 0.0)),
                       conductance, sigma)
-                  if pd_val is not None else None)
+                  if pd_j is not None else None)
         min_v = prep["min_voltage"]
         max_v = prep["max_voltage"]
         limited = prep.pop("limited")

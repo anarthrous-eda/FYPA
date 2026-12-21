@@ -3,17 +3,19 @@
 QUALITY_NOTES = {
     "accurate": (
         "Fine mesh (0.3 mm, 20 degrees). Allow more time and memory. "
-        "Peak current density still depends on the mesh."
+        "Peak current density at a sharp corner or a small pad can still "
+        "change with the mesh."
     ),
     "standard": (
         "Uses the advanced mesh settings (default 0.6 mm, 20 degrees). "
-        "Peak current density depends on the mesh."
+        "Peak current density at a sharp corner or a small pad can change "
+        "with the mesh."
     ),
     "draft": (
         "Approximate. Coarser meshing can change drops, losses and via currents. "
         "On six DC test boards, supply drops of at least 0.1 mV differed from "
-        "Accurate by up to 0.90% and peak current density by up to 93%. "
-        "Other boards can differ more. Hotspots are indicative only. "
+        "Accurate by up to 0.90%. Other boards can differ more. Peak current "
+        "density and other hotspots are indicative only. "
         "Recheck critical results in Accurate."
     ),
 }

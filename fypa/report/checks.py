@@ -12,6 +12,7 @@ import re
 from fypa.report.model import (
     FAIL,
     PASS,
+    PEAK_J_BASIS,
     UNCHECKED,
     WARN,
     Finding,
@@ -202,9 +203,10 @@ def rail_findings(rail: RailReport, s: ReportSettings) -> None:
             WARN,
             f"Peak current density {rail.peak_j_a_per_mm2:.3g} A/mm², limit "
             f"{s.j_limit_a_per_mm2:g} A/mm²",
-            f"On {top.layer} at {fmt_xy(top.peak_j_xy)}."
-            if top.peak_j_xy else "", rail.name,
-            "current density over limit", "current-density"))
+            (f"On {top.layer} at {fmt_xy(top.peak_j_xy)}. "
+             if top.peak_j_xy else "")
+            + f"The peak is {PEAK_J_BASIS}, not the highest triangle.",
+            rail.name, "current density over limit", "current-density"))
 
     dec = rail.decoupling
     if dec is not None and dec.analysed:
@@ -326,6 +328,17 @@ def design_findings(metadata: dict, solution, solve_stale: bool
             "mesh near hot spots and the heat transfer coefficient before "
             "relying on temperature or voltage drop.", None,
             "temperature rise capped", "thermal-clamp"))
+    across = info.get("thin_copper_across")
+    if isinstance(across, (int, float)) and across > 0:
+        out.append(Finding(
+            WARN, "Narrow copper is meshed coarser than intended",
+            "Narrow copper beside sharp inside corners, such as the tracks of "
+            f"a hatched pour, is meshed about {across:.1f} triangles wide. "
+            "The mesher wanted more and stopped at its triangle limit for "
+            "one copper piece. Voltage drop through that copper reads low: "
+            "on a test hatch, 2.3 % low at 2.7 triangles wide and 4.9 % low "
+            "at 1.4.", None,
+            "narrow copper meshed coarse", "thin-copper"))
     return out
 
 

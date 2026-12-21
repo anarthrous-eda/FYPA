@@ -1,6 +1,6 @@
 """The Sources & Sinks tab's page: sources, regulators and sinks as a table.
 
-Modelled on KiPI's PI setup panel: a *Sources & regulators* sub-tab and a
+A *Sources & regulators* sub-tab and a
 *Sinks* sub-tab, each a table with Add / Duplicate / Remove and a form for
 the selected row. Each pin field is a net → part → pins picker: a
 searchable net (rails first), the parts on it (busiest first), and an

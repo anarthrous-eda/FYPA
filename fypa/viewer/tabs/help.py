@@ -378,8 +378,9 @@ diagnostics, warnings / errors.</p>
 mesh settings under Mesh settings). <b>Accurate</b> uses a finer 0.3 mm mesh.
 <b>Draft</b> is approximate. It coarsens planes and traces, which can
 change drops, losses and via currents. Its hotspots are indicative only.
-Check critical results in Accurate. Peak current density depends on the
-mesh in every mode. The title bar marks a displayed Draft result until
+Check critical results in Accurate. Peak current density at a sharp corner
+or a small pad can change with the mesh in every mode. The title bar marks
+a displayed Draft result until
 you solve again or open another solution.</p>
 <p><b>Assembly variant</b> (under the PcbDoc path) picks which build to
 analyse (Altium variants, or KiCad 10 design variants). <i>Altium

@@ -374,7 +374,8 @@ class _Builder:
             "Rails with failures come first, then warnings, then by nominal "
             "voltage. Grey “no limit” and “not analysed” cells were not "
             "checked against anything, so they are not passes. Drop is "
-            "measured from the setpoint and includes the return path."))
+            "measured from the setpoint and includes the return path. "
+            + H.PEAK_J_SUMMARY_NOTE))
         findings = r.all_findings
         main = [f for f in findings if f.severity in (FAIL, WARN)]
         grey = [f for f in findings if f.severity == UNCHECKED]
@@ -632,9 +633,7 @@ class _Builder:
                             "at (mm)", "Loss", "Share"], rows,
                            [20, 24, 10, 12, 13, 17, 11, 9],
                            right={3, 4, 5, 6, 7}),
-                self.note("Peak |J| uses the 99.9th percentile of face values, "
-                          "or the maximum below 100 faces."
-                          + (f" {note}" if note else ""))]
+                self.note(H.PEAK_J_LAYER_NOTE + (f" {note}" if note else ""))]
 
     def sec_vias(self, rail: RailReport) -> list:
         if not rail.vias:
@@ -792,13 +791,41 @@ def _strip_html(text: str) -> str:
             .replace("&#x27;", "'").replace("&quot;", '"'))
 
 
-# A QGuiApplication the CLI creates for SVG text rendering, kept alive here.
+# The Qt application the CLI creates for SVG text rendering, kept alive here.
 _QT_APP: list = []
+
+
+def _qt_app_for_text() -> bool:
+    """Make sure the process has a Qt application that can draw text; False
+    if it has one that cannot.
+
+    A process gets one Qt application object for its whole life, and its kind
+    cannot be changed afterwards. So where there is none this makes a
+    QApplication, not the QGuiApplication that would do for the drawing:
+    whatever runs later in the same process (``export-z``, the viewer, a
+    script, the next test) then finds an application it can build widgets on.
+    On a QGuiApplication the first QWidget ends the process ("Cannot create a
+    QWidget without QApplication")."""
+    from PySide6.QtCore import QCoreApplication
+    from PySide6.QtGui import QGuiApplication
+    app = QCoreApplication.instance()
+    if app is None:
+        from PySide6.QtWidgets import QApplication
+
+        # Windows' own platform plugin runs windowless and has the system
+        # fonts; elsewhere a headless CLI run needs the offscreen one.
+        if sys.platform != "win32":
+            os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        _QT_APP.append(QApplication([]))  # keep alive
+        return True
+    # A bare QCoreApplication has no fonts, and asking for them ends the
+    # process too.
+    return isinstance(app, QGuiApplication)
 
 
 def _svg_to_png(svg: str) -> bytes | None:
     """Rasterise the topology SVG with QtSvg (reportlab can't draw SVG).
-    Needs a QGuiApplication for text; the CLI gets an offscreen one."""
+    Needs a Qt application for text; the CLI gets one of its own."""
     try:
         from PySide6.QtCore import QBuffer, QByteArray, QIODevice
         from PySide6.QtGui import (
@@ -809,12 +836,10 @@ def _svg_to_png(svg: str) -> bytes | None:
             QPainter,
         )
         from PySide6.QtSvg import QSvgRenderer
-        if QGuiApplication.instance() is None:
-            # Windows' own platform plugin runs windowless and has the system
-            # fonts; elsewhere a headless CLI run needs the offscreen one.
-            if sys.platform != "win32":
-                os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-            _QT_APP.append(QGuiApplication([]))  # keep alive
+        if not _qt_app_for_text():
+            log.warning("The PDF has no topology diagram: this process's Qt "
+                        "application cannot draw text")
+            return None
         if "Segoe UI" not in QFontDatabase.families():
             # No system fonts (offscreen platform): the diagram's text would
             # draw as empty boxes. Fall back to matplotlib's DejaVu files.
