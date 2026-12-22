@@ -200,15 +200,11 @@ def via_row():
                - _v_at(sol, 0, pad / 2, w / 2))
     rs_top = 1 / (SIGMA_S_PER_MM * T_1OZ_MM)
     rs_bot = 1 / (SIGMA_S_PER_MM * T_2OZ_MM)
-    # Constriction into each hole less a quarter of the length the hole's
-    # equipotential patch shortens the strip by (see the test of this case).
-    rho = (drill / 2) / pitch
-    constriction = (math.log(1 / (2 * math.pi * rho)) / (2 * math.pi)
-                    - math.pi ** 3 / 36 * rho ** 4)
-    shortening = 2 * math.pi * rho ** 2 / (1 + math.pi ** 2 * rho ** 2 / 3)
+    # Constriction into each hole (see the test of this case).
+    constriction = math.log(pitch / (math.pi * drill)) / (2 * math.pi)
     exact = (rs_top * (x_via - pad) / w + rs_bot * (length - pad - x_via) / w
              + records[0]["resistance_ohm"] / n
-             + (rs_top + rs_bot) * (constriction - shortening / 4) / n)
+             + (rs_top + rs_bot) * constriction / n)
     return [_row("Layer change through a row of 5 vias (1 oz to 2 oz)",
                  drop * 1e3, exact * 1e3, "mΩ")]
 

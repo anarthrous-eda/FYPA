@@ -11,9 +11,10 @@ on this page, because they prove different things:
   reference a reviewer will recognise.
 - **Independent code.** A different program on the same problem: FEMM (a
   third-party finite element program) on one via in 3D and on shapes with
-  no formula, Altium's own Gerber output for the copper geometry, and a
-  separate 3D solve of one via. Shows that the copper and the
-  sheet-per-layer model are right.
+  no formula, Elmer (another, in full 3D) on via arrays, pads and heavy
+  copper, Altium's own Gerber output for the copper geometry, and a
+  separate 3D solve of one via. Shows where the copper and the
+  sheet-per-layer model are right, and where they are not.
 - **Measurement.** A real board on the bench. This is what shows the *model*
   is right: that copper thickness, plating, capacitor models and the things
   FYPA leaves out add up to what a meter reads. None has been made yet.
@@ -63,7 +64,8 @@ The same cases are asserted on every commit by the test suite:
 [test_validation_coverage.py](../tests/test_validation_coverage.py),
 [test_sandbox_test_structures.py](../tests/test_sandbox_test_structures.py),
 [test_study_via_3d.py](../tests/test_study_via_3d.py),
-[test_study_femm.py](../tests/test_study_femm.py) and
+[test_study_femm.py](../tests/test_study_femm.py),
+[test_study_elmer.py](../tests/test_study_elmer.py) and
 [test_acpdn_engine.py](../tests/test_acpdn_engine.py).
 
 ## Summary
@@ -73,9 +75,9 @@ evidence of that kind exists.
 
 | Result | Closed form | Published value | Independent code | Measurement |
 |---|---|---|---|---|
-| **Voltage drop** | 0.49 % at the default mesh on traces, bends, planes and vias. Two exceptions: two pads 1 mm apart, -2.30 % (-0.24 % at 0.15 mm), and the Motz point nearest the singular point, -4.01 % (-1.94 % at 0.15 mm) | Trefethen's polygons: 0.40 % at the default mesh, 0.26 % at 0.15 mm. van der Pauw: 0.00 % | FEMM, at the default mesh: via array -0.06 %, neck-down -1.30 %, thermal relief -1.40 % (-0.10 % and -0.66 % at 0.15 mm), hatched pour -1.07 % (it read 12.6 % low until the mesher learned to refine thin copper; see [Known limits](#known-limits)) | Novak's measured plane (DesignCon 2000): -1.67 % at the default mesh, +0.41 % at 0.15 mm. No bench result of our own |
+| **Voltage drop** | 0.49 % at the default mesh on traces, bends, planes and vias. Two exceptions: two pads 1 mm apart, -2.30 % (-0.24 % at 0.15 mm), and the Motz point nearest the singular point, -4.01 % (-1.94 % at 0.15 mm) | Trefethen's polygons: 0.40 % at the default mesh, 0.26 % at 0.15 mm. van der Pauw: 0.00 % | FEMM, at the default mesh: via array -0.06 %, neck-down -1.30 %, thermal relief -1.40 % (-0.10 % and -0.66 % at 0.15 mm), hatched pour -1.07 % (it read 12.6 % low until the mesher learned to refine thin copper; see [Known limits](#known-limits)). Elmer, in 3D: via arrays within 2.5 %, ladders within 1.3 %, layer changes within 0.2 % (+3.0 % in 4 oz), current past a field of vias -1.4 to -6.2 %. Outside the 5 % mark: that last figure in 2 oz, and half to one square of copper missing at a component pad | Novak's measured plane (DesignCon 2000): -1.67 % at the default mesh, +0.41 % at 0.15 mm. No bench result of our own |
 | **Current density** | At the default mesh, per triangle: 1.85 % in traces and far from features, 5.08 % within a few elements of a small pad, hole or corner. At 0.075 mm: 0.27 % and 2.27 %. A sharp inside corner has no finite value (see [Peak current density](#peak-current-density)) | Not yet | FEMM, at the default mesh: 0.00 % and -0.05 % in a neck, +0.06 % in a hatch track, -0.58 % and -2.80 % at two points in the wide part of a neck-down | Not yet |
-| **Via current** | 0.08 % at the default mesh, 0.06 % at 0.15 mm, on four arrangements. On the Altium Sandbox: series vias 1.0000 A of 1 A; a ring of six, an unequal pair and a ladder of eight within 0.10 % | Not yet | FEMM: nine vias in a plane, each within 0.06 %; the four spokes of a thermal relief within 0.67 %. One via in 3D (FEMM, and a solver written for the study, which agree within 0.42 %): FYPA's model within 0.9 % for half- and one-ounce copper, 2 to 7 % high on heavy copper and microvias | Not yet |
+| **Via current** | 0.14 % at the default mesh, 0.11 % at 0.15 mm, on four arrangements. On the Altium Sandbox: series vias 1.0000 A of 1 A; a ring of six, an unequal pair and a ladder of eight within 0.23 % (or 0.05 mA) | Not yet | FEMM: nine vias in a plane, each within 0.06 %; the four spokes of a thermal relief within 0.67 %. One via in 3D (FEMM, and a solver written for the study, which agree within 0.42 %): FYPA's model within 0.9 % for half- and one-ounce copper, 2 to 7 % high on heavy copper and microvias. Elmer, arrays and ladders in 3D: the busiest via within 0.4 % in 1 oz and 1.2 to 3.5 % low in 2 oz, middle vias high by up to 0.6 % of the total current | Not yet |
 | **Geometry** | - | - | Altium's own Gerbers for the Sandbox, Top and Bottom: 0.0031 % of area, worst edge 1.8 µm | - |
 | **Other features** | Regulators, series parts, diodes, remote sense, What-If, worst case and sensitivity: circuit identities to one part per million. Electrothermal rise +0.43 % | - | Worst case against solving every corner outright: 0.00 % | Not yet |
 | **AC (plane pair)** | Resonances 0.17 %; transfer impedance 3.5 % across 1 MHz to 2 GHz; spreading inductance 2.3 % | Not yet | Not yet | Not yet |
@@ -98,7 +100,7 @@ correctly drawn board; what a manufactured board adds is in
 | Current density at a sharp inside corner | no true value to reach: -20 % at 0.4 mm from the corner of a 4 mm trace | -2.27 % at 0.4 mm on a 0.075 mm mesh |
 | The report's peak current density (the mean over the hottest 0.05 mm² of a layer's copper) | 4.2 % under the true peak beside a 2 mm hole, 18 % beside a 0.5 mm hole. At a bend's inside corner, where the mesh is coarser than the area, 18 % under the mean it settles at | 2.8 % under the true peak beside the 2 mm hole at 0.075 mm; within 0.1 % of the mean it settles at, at the corner |
 | Current through a cut line (Current Cut) | exact | exact |
-| Current in each via | within 0.08 % | within 0.06 % at 0.15 mm |
+| Current in each via | within 0.08 % of the sheet model's own answer. Against a 3D solve, the busiest via of a close array reads 0.6 to 6.7 % low (see [Known limits](#known-limits)) | within 0.06 % at 0.15 mm; the 3D difference stays |
 | Current in each spoke of a thermal relief | within 0.7 % | within 0.3 % at 0.15 mm |
 
 How a finer mesh changes it: current density is first order in the element
@@ -142,19 +144,18 @@ contacts are sampled at mesh points.)
 | Two round pads on a 50 mm disc plane, default mesh | 0.6102 mΩ | 0.6132 mΩ | -0.49 % |
 | Two round pads on a 50 mm disc plane, 0.2 mm mesh | 0.6123 mΩ | 0.6132 mΩ | -0.14 % |
 | Current spreading from a 0.3 mm via into a plane | 0.3160 mΩ | 0.3162 mΩ | -0.06 % |
-| Layer change through a row of 5 vias (1 oz to 2 oz) | 2.2552 mΩ | 2.2550 mΩ | +0.01 % |
+| Layer change through a row of 5 vias (1 oz to 2 oz) | 2.2599 mΩ | 2.2598 mΩ | +0.01 % |
 
 - **Two pads on a disc:** method of images for an insulated circular edge,
   `R = (Rs/π) · ln((2D/a) · (R0² + D²) / (R0² - D²))`.
 - **Via spreading:** `R = Rs/(2π) · ln(R_out / r_drill)`.
 - **Via row:** the two strips, the barrels in parallel, and the holes,
-  `(Rs_top + Rs_bot) · (c - δ/4) / N`. For holes of radius `r` at pitch `p`,
-  `c = ln(p / 2πr) / 2π` is the constriction of current converging on a
-  hole and `δ = 2π (r/p)²` is the length each hole's equipotential patch
-  takes off the strip (both to leading order; the test carries the next
-  terms). Until 19 Dec 2026 this reference kept only the logarithm, and
-  FYPA appeared to read 0.20 % low; the independent re-derivation below
-  found the missing term.
+  `(Rs_top + Rs_bot) · c / N`, where `c = ln(p / 2πr) / 2π` is the
+  constriction of current converging evenly on a hole of radius `r`, for
+  holes at pitch `p`. It is exact for a via whose current enters round its
+  drill circle, as FYPA's does since 22 Dec 2026. Before that FYPA held
+  the circle at one voltage, and the reference carried a second term for
+  the length of strip each circle shorted out.
 
 The vias are built through the same code path a real design uses (drill
 circle, plating by via type, hop length between layer centres). The barrel
@@ -237,15 +238,15 @@ of the rail.
 
 | Structure | Reference | FYPA, default mesh | Difference |
 |---|---|---|---|
-| `P1V_VIA_RING`: six 0.3 mm vias on a ring, fed and collected at the centre | 1/6 A each, by symmetry | 0.16659 to 0.16675 A | -0.04 % to +0.05 % |
-| `P1V_VIA_PAIR`: 0.2 mm via in parallel with a 0.5 mm via, fed and collected by a ring pad at the rim | disc Green's function, 0.35517 A | 0.35483 A | -0.10 % |
-| Same, the 0.5 mm via | 0.64483 A | 0.64517 A | +0.05 % |
-| `P1V_VIA_LADDER`: eight 0.3 mm vias joining two overlapping 1 mm strips, end vias | resistor network, 0.42303 A | 0.42300 A | -0.01 % |
-| Same, second and seventh vias | 0.06513 A | 0.06515 A | +0.04 % |
-| Same, third and sixth vias | 0.01006 A | 0.01006 A | +0.01 % |
-| Same, middle two vias | 1.781 mA | 1.782 mA | +0.7 µA |
+| `P1V_VIA_RING`: six 0.3 mm vias on a ring, fed and collected at the centre | 1/6 A each, by symmetry | 0.16659 to 0.16675 A | -0.05 % to +0.05 % |
+| `P1V_VIA_PAIR`: 0.2 mm via in parallel with a 0.5 mm via, fed and collected by a ring pad at the rim | disc Green's function, 0.35517 A | 0.35480 A | -0.11 % |
+| Same, the 0.5 mm via | 0.64483 A | 0.64520 A | +0.06 % |
+| `P1V_VIA_LADDER`: eight 0.3 mm vias joining two overlapping 1 mm strips, end vias | resistor network, 0.42959 A | 0.42940 A | -0.05 % |
+| Same, second and seventh vias | 0.06050 A | 0.06064 A | +0.23 % |
+| Same, third and sixth vias | 8.542 mA | 8.586 mA | +44 µA |
+| Same, middle two vias | 1.368 mA | 1.380 mA | +11 µA |
 
-In each structure the via currents sum to the 1 A load to 1e-8 A. The
+In each structure the via currents sum to the 1 A load to 4e-8 A. The
 references share no code with FYPA, but two of their inputs are FYPA's own
 model: each via's barrel resistance (the hop resistance the solve used,
 from its plating and the stackup; 0.44 mΩ for a 0.3 mm via on this thin
@@ -361,7 +362,7 @@ finite differences). The two sets agree:
 | Round hole, `J/J0` 1.1, 1.5 and 3 radii out | 1.841643, 1.456516, 1.120707 | 1.841671, 1.456524, 1.120708 |
 | Bend, `J/J0` at 0.1, 0.25, 0.5 and 1 widths along the diagonal | 1.585016, 1.105478, 0.761425, 0.326055 | 1.585016, 1.105478, 0.761425, 0.326055 |
 | Bend, corner worth | 0.5587 squares | 0.558729 squares |
-| Ladder, vias 1 to 4 | 0.359670, 0.101153, 0.028981, 0.010197 A | 0.359669, 0.101153, 0.028981, 0.010197 A |
+| Ladder, vias 1 to 4, each drill circle held at one voltage (see below) | 0.359670, 0.101153, 0.028981, 0.010197 A | 0.359669, 0.101153, 0.028981, 0.010197 A |
 | Unequal vias, 0.2 mm and 0.5 mm | 0.317165, 0.682835 A | 0.317179, 0.682821 A |
 | Two pads on a rectangle | 0.786234 mΩ | 0.786194 mΩ |
 | Two pads close together | 0.523389 mΩ | 0.523389 mΩ |
@@ -371,9 +372,16 @@ finite differences). The two sets agree:
 The second derivation changed three references by under 0.1 % each (a
 hole's own term in the unequal-via case, the next term of the
 constriction in the ladder, and the effect of a pad's size on the
-rectangle), and found that the via-row reference already on this page
-left out the strip-shortening term (see
-[Planes and vias](#planes-and-vias)).
+rectangle).
+
+The ladder and the via row have changed since. Both were derived twice for
+a via that holds its drill circle at one voltage, which is how FYPA then
+modelled it. FYPA now feeds a via's current in round the circle, and both
+references follow: the same resistor network with a simpler leg,
+`Rs · ln(W / 2πa) / 2π` and nothing else. The four ladder vias become
+0.365877, 0.098306, 0.026852 and 0.008966 A. This form has not been through
+a second derivation. The tests against it are FYPA's own convergence
+(below) and Elmer, which has no part in either.
 
 | Case | Default mesh | Reference | Error | 0.075 mm mesh | Reference | Error | Pass mark (default / fine) |
 |---|---|---|---|---|---|---|---|
@@ -546,26 +554,26 @@ over the hop's resistance.
 - **A ladder of eight vias** joining two overlapping strips fed at opposite
   ends: each rung is the barrel plus the constriction into a hole in a strip,
   and the ladder is then solved as a resistor network that shares no code
-  with FYPA. The end vias carry 0.36 A each, the middle pair 0.010 A:
+  with FYPA. The end vias carry 0.37 A each, the middle pair 0.009 A:
   adding vias in the middle of a long overlap does little.
 - **One via through three layers**, 1 A in at the top, 0.4 A taken off at
   the middle layer: the hops carry 1 A and 0.6 A (Kirchhoff's current law).
 
 | Case | Default mesh | Reference | Error | 0.15 mm mesh | Reference | Error | Pass mark (default / fine) |
 |---|---|---|---|---|---|---|---|
-| Six vias on a ring, largest | 0.1667 A | 0.1667 A | +0.02% | 0.1667 A | 0.1667 A | +0.00% | 0.5% / 0.5% |
-| Six vias on a ring, smallest | 0.1666 A | 0.1667 A | -0.02% | 0.1666 A | 0.1667 A | -0.01% | 0.5% / 0.5% |
-| Six vias on a ring, one via read from a cut round it in the copper | 0.1666 A | 0.1666 A | -0.00% | 0.1666 A | 0.1666 A | +0.00% | 0.1% / 0.1% |
-| Unequal vias in parallel, 0.2 mm via | 0.3169 A | 0.3172 A | -0.08% | 0.3170 A | 0.3172 A | -0.04% | 0.5% / 0.5% |
-| Unequal vias in parallel, 0.5 mm via | 0.6831 A | 0.6828 A | +0.04% | 0.6830 A | 0.6828 A | +0.02% | 0.5% / 0.5% |
-| Ladder of 8 vias, via 1 | 0.3597 A | 0.3597 A | +0.02% | 0.3597 A | 0.3597 A | +0.02% | 0.5% / 0.5% |
-| Ladder of 8 vias, via 2 | 0.1011 A | 0.1012 A | -0.02% | 0.1011 A | 0.1012 A | -0.03% | 0.5% / 0.5% |
-| Ladder of 8 vias, via 3 | 0.0290 A | 0.0290 A | -0.08% | 0.0290 A | 0.0290 A | -0.05% | 0.5% / 0.5% |
-| Ladder of 8 vias, via 4 | 0.0102 A | 0.0102 A | -0.000 A | 0.0102 A | 0.0102 A | -0.000 A | 0.002 A / 0.002 A |
-| Ladder of 8 vias, via 5 | 0.0102 A | 0.0102 A | -0.000 A | 0.0102 A | 0.0102 A | -0.000 A | 0.002 A / 0.002 A |
-| Ladder of 8 vias, via 6 | 0.0290 A | 0.0290 A | -0.08% | 0.0290 A | 0.0290 A | -0.06% | 0.5% / 0.5% |
-| Ladder of 8 vias, via 7 | 0.1011 A | 0.1012 A | -0.02% | 0.1011 A | 0.1012 A | -0.03% | 0.5% / 0.5% |
-| Ladder of 8 vias, via 8 | 0.3597 A | 0.3597 A | +0.02% | 0.3597 A | 0.3597 A | +0.02% | 0.5% / 0.5% |
+| Six vias on a ring, largest | 0.1667 A | 0.1667 A | +0.02% | 0.1667 A | 0.1667 A | +0.01% | 0.5% / 0.5% |
+| Six vias on a ring, smallest | 0.1666 A | 0.1667 A | -0.02% | 0.1667 A | 0.1667 A | -0.00% | 0.5% / 0.5% |
+| Six vias on a ring, one via read from a cut round it in the copper | 0.1667 A | 0.1667 A | -0.00% | 0.1667 A | 0.1667 A | -0.00% | 0.1% / 0.1% |
+| Unequal vias in parallel, 0.2 mm via | 0.3169 A | 0.3172 A | -0.08% | 0.3170 A | 0.3172 A | -0.07% | 0.5% / 0.5% |
+| Unequal vias in parallel, 0.5 mm via | 0.6831 A | 0.6828 A | +0.04% | 0.6830 A | 0.6828 A | +0.03% | 0.5% / 0.5% |
+| Ladder of 8 vias, via 1 | 0.3658 A | 0.3659 A | -0.03% | 0.3660 A | 0.3659 A | +0.02% | 0.5% / 0.5% |
+| Ladder of 8 vias, via 2 | 0.0984 A | 0.0983 A | +0.05% | 0.0983 A | 0.0983 A | -0.04% | 0.5% / 0.5% |
+| Ladder of 8 vias, via 3 | 0.0269 A | 0.0269 A | +0.14% | 0.0268 A | 0.0269 A | -0.11% | 0.5% / 0.5% |
+| Ladder of 8 vias, via 4 | 0.0090 A | 0.0090 A | +0.000 A | 0.0089 A | 0.0090 A | -0.000 A | 0.002 A / 0.002 A |
+| Ladder of 8 vias, via 5 | 0.0090 A | 0.0090 A | +0.000 A | 0.0089 A | 0.0090 A | -0.000 A | 0.002 A / 0.002 A |
+| Ladder of 8 vias, via 6 | 0.0269 A | 0.0269 A | +0.14% | 0.0268 A | 0.0269 A | -0.11% | 0.5% / 0.5% |
+| Ladder of 8 vias, via 7 | 0.0984 A | 0.0983 A | +0.05% | 0.0983 A | 0.0983 A | -0.05% | 0.5% / 0.5% |
+| Ladder of 8 vias, via 8 | 0.3658 A | 0.3659 A | -0.03% | 0.3660 A | 0.3659 A | +0.03% | 0.5% / 0.5% |
 | Via through three layers, upper hop | 1.0000 A | 1.0000 A | +0.00% | 1.0000 A | 1.0000 A | +0.00% | 0.1% / 0.1% |
 | Via through three layers, lower hop | 0.6000 A | 0.6000 A | +0.00% | 0.6000 A | 0.6000 A | +0.00% | 0.1% / 0.1% |
 
@@ -579,13 +587,14 @@ that is the only way out of its pour shows 1.0000 A
 ([test_validation_sandbox_vias.py](../tests/test_validation_sandbox_vias.py)).
 The ring of six, the unequal pair and the ladder above are also drawn on the
 Sandbox, Top to Bottom with a part on each side; there every via is within
-0.10 % of its reference at the default mesh (see [The Sandbox example
+0.23 % of its reference at the default mesh, or 0.05 mA for the four that
+carry under 1 % of the rail (see [The Sandbox example
 design](#the-sandbox-example-design)).
 
 ### One via in true 3D
 
 FYPA models a via as a lumped barrel between layer centres that lands on
-each copper sheet as an equipotential circle of the drill radius. To see
+each copper sheet round a circle of the drill radius. To see
 what that costs, the same via was solved as a solid of revolution: two
 planes with real thickness, a plated hollow barrel, current in at one
 plane's rim and out at the other's. It was solved by two programs that
@@ -631,8 +640,9 @@ half-ounce copper and up to 0.84 % high on one-ounce). For 2 oz and heavier
 copper, for 2 oz on a thin (0.2 mm) dielectric, and for a microvia, the
 model reads the via's resistance 2 to 7 % high: it counts half of each
 copper layer's thickness as barrel, and on a short hop that half is a large
-part of it. A drop through such vias is therefore over-stated a little; how
-current divides between like vias is not affected.
+part of it. A drop through such vias is therefore over-stated a little.
+(How current divides between vias close together is another matter: see
+[Copper that is truly three-dimensional](#copper-that-is-truly-three-dimensional-against-elmer).)
 
 ## Shapes with no formula, against FEMM
 
@@ -658,9 +668,10 @@ them again, install FEMM 4.2 and run
 fed from one edge, each joined through its barrel (0.99 mΩ) to one node
 below. FEMM gives the plane's conductance matrix between the feed edge and
 the nine drill circles (ten solves); the barrels are then added as a
-resistor network, which is exact for a linear problem. The vias share
-unequally: the three nearest the feed carry 0.12 to 0.13 A, the others 0.10
-to 0.11 A.
+resistor network, which is exact for a linear problem. FEMM holds each drill
+circle at one voltage, so FYPA's vias are made solid for this one case. The
+vias share unequally: the three nearest the feed carry 0.12 to 0.13 A, the
+others 0.10 to 0.11 A.
 
 | Figure | FEMM | FEMM, coarser | FYPA, default mesh | Error | FYPA, 0.15 mm | Error |
 |---|---|---|---|---|---|---|
@@ -747,6 +758,193 @@ elements wide already, and the relief's spokes are too short to count as
 thin copper; in both, the error is at the corners. See
 [Known limits](#known-limits).
 
+## Copper that is truly three-dimensional, against Elmer
+
+The FEMM comparisons above are flat, or bodies of revolution. Three things
+FYPA assumes can only be tested in full 3D: a layer is a sheet, a via's
+current enters each layer evenly round its drill circle, and a component pad
+is one voltage. For these FYPA is compared with **Elmer FEM 26.1**, the finite
+element program of CSC, Finland (elmerfem.org), on solid models of the same
+copper ([studies/elmer_cases.py](../studies/elmer_cases.py), asserted by
+[test_study_elmer.py](../tests/test_study_elmer.py)).
+
+Elmer shares nothing with FYPA: the plan view is meshed by gmsh and extruded
+to quadratic wedges, thin slices through every copper layer. Each case is
+solved on three meshes, each 1.5 times finer than the last, up to 250,000
+wedges. The last refinement moves no resistance by more than 0.05 % and no
+via current by more than 0.19 %, so the differences below are FYPA's.
+Copper is 5.95e4 S/mm in both. Elmer is not needed to run the tests: its
+answers are stored with their mesh sizes in
+[studies/elmer_reference.json](../studies/elmer_reference.json), and
+`studies/elmer_cases.py` prints the whole comparison. The planned pass mark
+is 5 %.
+
+**In short.** In 1 oz copper, vias of ordinary size are inside the mark in
+everything tried: the busiest via of every array within 0.4 %, every via within
+2 %, resistance within 1.7 %. A single 0.1 mm microvia reads 7 % high. In 2 oz copper the busiest via reads 1.2 to
+3.5 % low and the lightly loaded middle vias read high; heavy copper on a
+thin dielectric is the weak case. Outside the mark whatever the copper:
+the last half to one square of copper in a component pad is left out.
+
+These comparisons changed FYPA. Until 22 Dec 2026 it held each via's drill
+circle at one voltage, and this section showed what that cost; see
+[What was changed](#what-was-changed-the-drill-circle).
+
+**The set-up, checked first.** A plain bar and a square bend in 4 oz copper,
+both exact by formula: Elmer is within 0.001 %. The four vias below were
+already solved in FEMM: Elmer is within 0.02 % of it. The bend is 0.2 mm
+wide and 0.14 mm thick, and FYPA reads it +0.14 %: nothing varies through
+the thickness, so thick copper alone is no difficulty for a sheet.
+
+| Case | Elmer | Its last two refinements | FYPA | FYPA against Elmer |
+|---|---|---|---|---|
+| One via: 35 µm copper, 0.3 mm drill, 25 µm plating, 1.5 mm dielectric | 1.7244 mΩ | +0.020 %, +0.010 % | 1.7304 mΩ | +0.35 % |
+| One via: 140 µm copper, 0.3 mm drill, 25 µm plating, 1.5 mm dielectric | 1.3378 mΩ | +0.020 %, +0.010 % | 1.4102 mΩ | +5.40 % |
+| One via: 70 µm copper, 0.3 mm drill, 25 µm plating, 0.2 mm dielectric | 0.4508 mΩ | +0.063 %, +0.031 % | 0.4781 mΩ | +6.05 % |
+| One via: 35 µm copper, 0.1 mm drill, 12 µm plating, 0.1 mm dielectric | 1.2952 mΩ | +0.062 %, +0.044 % | 1.3878 mΩ | +7.15 % |
+
+**Via arrays.** Vias of 0.3 mm drill at a 1 mm pitch. "Plane to plane": two
+round planes 8 mm in radius, in at the rim of one and out at the rim of the
+other. "Pad to plane": the top is only a square pad (3 or 5 mm), its whole
+face held at one voltage. Amps are per amp through the array.
+
+| Array | Resistance, Elmer | FYPA | Corner via, Elmer | FYPA | Centre via, Elmer | FYPA |
+|---|---|---|---|---|---|---|
+| 3 x 3, plane to plane, 35 µm, 1.5 mm | 0.4226 mΩ | +0.65 % | 0.12207 A | -0.15 % | 0.08773 A | +0.46 % |
+| 3 x 3, plane to plane, 35 µm, 0.2 mm | 0.3060 mΩ | +1.13 % | 0.14479 A | -0.10 % | 0.04169 A | +0.75 % |
+| 3 x 3, plane to plane, 70 µm, 0.2 mm | 0.1647 mΩ | +2.43 % | 0.13594 A | -1.77 % | 0.05899 A | +8.67 % |
+| 3 x 3, pad to plane, 35 µm, 1.5 mm | 0.2783 mΩ | +0.37 % | 0.11718 A | -0.07 % | 0.09810 A | +0.18 % |
+| 3 x 3, pad to plane, 35 µm, 0.2 mm | 0.1645 mΩ | +0.68 % | 0.13556 A | -0.14 % | 0.05987 A | +0.84 % |
+| 3 x 3, pad to plane, 70 µm, 0.2 mm | 0.0941 mΩ | +2.46 % | 0.12676 A | -1.20 % | 0.07778 A | +4.30 % |
+| 5 x 5, plane to plane, 35 µm, 1.5 mm | 0.2433 mΩ | +1.07 % | 0.05963 A | -0.39 % | 0.02066 A | +1.20 % |
+| 5 x 5, plane to plane, 35 µm, 0.2 mm | 0.1943 mΩ | +1.65 % | 0.08775 A | -0.06 % | 0.00355 A | +1.50 % |
+| 5 x 5, plane to plane, 70 µm, 0.2 mm | 0.1027 mΩ | +2.40 % | 0.07802 A | -3.46 % | 0.00777 A | +21.52 % |
+| 5 x 5, pad to plane, 35 µm, 1.5 mm | 0.1469 mΩ | +0.78 % | 0.05161 A | -0.23 % | 0.02793 A | +0.49 % |
+| 5 x 5, pad to plane, 35 µm, 0.2 mm | 0.1025 mΩ | +1.23 % | 0.07764 A | -0.15 % | 0.00805 A | +1.87 % |
+| 5 x 5, pad to plane, 70 µm, 0.2 mm | 0.0563 mΩ | +2.18 % | 0.06641 A | -3.04 % | 0.01516 A | +11.19 % |
+
+In 1 oz copper every via of every array is inside 2 %. In 2 oz on 0.2 mm the
+corner via, which decides whether the array is big enough, reads 1.2 to
+3.5 % low, and the middle vias read high by up to 22 % of their own small
+current, or 0.5 % of the array's. What is left there is the hole itself,
+which FYPA does not cut out of the sheet, and the barrel, which it counts
+half a layer too long at each end; both grow with the copper's thickness.
+The second is also why resistance reads 0.4 to 2.5 % high.
+
+**Current passing a field of vias.** Two planes joined by a regular grid of 0.3 mm vias, both fed alike, so the
+vias carry nothing and only stand in the way.
+
+| Pitch | Copper | Dielectric | No vias at all | Elmer | FYPA | FYPA against Elmer |
+|---|---|---|---|---|---|---|
+| 1 mm | 35 µm | 1.5 mm | 2.4010 mΩ | 2.4347 mΩ | 2.3998 mΩ | -1.43 % |
+| 0.6 mm | 35 µm | 1.5 mm | 2.4010 mΩ | 2.4960 mΩ | 2.4054 mΩ | -3.63 % |
+| 1 mm | 70 µm | 0.2 mm | 1.2005 mΩ | 1.2787 mΩ | 1.1999 mΩ | -6.16 % |
+
+Real vias raise a plane's resistance a little (1 to 7 % here). FYPA has them
+do nothing, because the hole is not cut out of the sheet, so it reads low by
+that much. It applies only to the ground the vias cover, not to the whole
+plane.
+
+The closed forms and the FEMM via array earlier on this page did not find
+the old fault: their references held the drill circle at one voltage too.
+Only a 3D solve could.
+
+**The ladder of eight vias** ([Via current](#via-current)) as a solid model.
+The first column is copper and dielectric.
+
+| Ladder | Resistance, Elmer | FYPA | End via, Elmer | FYPA | Second via, Elmer | FYPA | Fourth via, Elmer | FYPA |
+|---|---|---|---|---|---|---|---|---|
+| 35 µm, 1.5 mm | 8.5118 mΩ | -0.31 % | 0.36692 A | -0.31 % | 0.09781 A | +0.55 % | 0.00877 A | +2.48 % |
+| 70 µm, 1.5 mm | 4.4468 mΩ | -1.06 % | 0.31169 A | -1.28 % | 0.11846 A | +0.91 % | 0.02308 A | +5.85 % |
+| 70 µm, 0.2 mm | 4.1689 mΩ | -1.28 % | 0.44116 A | -1.90 % | 0.05192 A | +12.09 % | 0.00080 A | +48.59 % |
+
+The resistance and the end vias, which carry most of the current, are within
+2 % and read low. The inner vias read high: by up to 2.5 % of their own
+current in 1 oz, 5.9 % in 2 oz on 1.5 mm, and 49 % (0.04 % of the ladder's)
+in 2 oz on 0.2 mm, where the second via, at 12 % high, is out by 0.6 % of
+the ladder's.
+
+**A pad under a component lead.** A 1.5 x 0.6 mm pad at the end of a 2 mm
+trace; a gull-wing lead 0.4 mm wide and 0.2 mm thick, its 0.8 mm foot 0.3 mm
+in from where the trace arrives, on 50 µm of solder. Solder is taken as
+7.7e3 S/mm (SAC305) and the lead as 3.6e4 S/mm (C194 alloy); both are
+handbook figures. FYPA holds the whole pad at one voltage, so its resistance
+stops at the pad's edge. Where the current goes up the lead, it is compared
+with the board copper's share of Elmer's loss; where it crosses the pad to
+a second trace, with the whole.
+
+| Trace | Copper | Solder | Current | Elmer | FYPA | Error | Missing | Pad's voltage range |
+|---|---|---|---|---|---|---|---|---|
+| 0.3 mm | 35 µm | fillets | up the lead | 3.4673 mΩ | 3.2180 mΩ | -7.19 % | 0.249 mΩ (0.52 squares) | 0.44 mV per A |
+| 0.3 mm | 35 µm | under the foot | up the lead | 3.6055 mΩ | 3.2180 mΩ | -10.75 % | 0.388 mΩ (0.81 squares) | 0.53 mV per A |
+| 0.6 mm | 35 µm | fillets | up the lead | 1.8193 mΩ | 1.6016 mΩ | -11.97 % | 0.218 mΩ (0.45 squares) | 0.37 mV per A |
+| 0.3 mm | 140 µm | fillets | up the lead | 0.9157 mΩ | 0.8045 mΩ | -12.14 % | 0.111 mΩ (0.93 squares) | 0.16 mV per A |
+| 0.3 mm | 35 µm | fillets | crosses the pad | 7.2151 mΩ | 6.4477 mΩ | -10.64 % | 0.767 mΩ (1.60 squares) | 0.84 mV per A |
+
+The copper between the pad's edge and the lead is missing from FYPA: half a
+square to one square of the layer per pad, 0.11 to 0.39 mΩ here, and 1.6
+squares if the current crosses the pad. The percentage depends on how long
+the trace is (2 mm here); the milliohms do not. This is on the optimistic
+side. FYPA also leaves out the solder and the lead themselves, by design:
+0.04 to 0.08 mΩ and 0.32 mΩ here on 1 oz.
+
+**A narrow trace changing layer.** Two 2 mm traces joined by one via (0.3 mm
+drill, 0.6 mm pads), where the copper is up to two thirds as thick as the
+trace is wide.
+
+| Trace | Copper | Dielectric | Lower trace | Elmer | FYPA | FYPA against Elmer |
+|---|---|---|---|---|---|---|
+| 0.3 mm | 35 µm | 1.5 mm | straight on | 7.2418 mΩ | 7.2431 mΩ | +0.02 % |
+| 0.3 mm | 70 µm | 1.5 mm | straight on | 4.2412 mΩ | 4.2460 mΩ | +0.11 % |
+| 0.3 mm | 140 µm | 1.5 mm | straight on | 2.7347 mΩ | 2.7883 mΩ | +1.96 % |
+| 0.3 mm | 140 µm | 1.5 mm | turns back | 2.7347 mΩ | 2.7883 mΩ | +1.96 % |
+| 0.2 mm | 140 µm | 1.5 mm | straight on | 3.4438 mΩ | 3.4962 mΩ | +1.52 % |
+| 0.3 mm | 70 µm | 0.2 mm | straight on | 3.2385 mΩ | 3.2344 mΩ | -0.13 % |
+| 0.3 mm | 140 µm | 0.2 mm | straight on | 1.7259 mΩ | 1.7767 mΩ | +2.95 % |
+
+Within 0.2 % in 1 and 2 oz. In 4 oz it reads 1.5 to 3.0 % high, because the
+barrel is counted half a layer too long at each end.
+
+**What was not covered.** Filled and capped vias, a via at the edge of a
+plane, planes with clearance holes round other nets' vias, copper with
+sloping etched sides, and solder voids.
+
+### What was changed: the drill circle
+
+FYPA used to tie the whole drill circle to one voltage on each layer, as if
+it were a disc of perfect conductor. Current passing a via was then shorted
+across it. The real thing is a hole with a thin plated wall. FYPA now feeds
+the via's current into the sheet evenly round the circle and takes the mean
+voltage there as the barrel's end, so the copper inside the circle conducts
+like any other. The two models on the same cases:
+
+| Case | Drill circle at one voltage | Fed round the circle (now) |
+|---|---|---|
+| Busiest via of an array, 1 oz | -0.6 to -3.5 % | -0.1 to -0.4 % |
+| Busiest via of an array, 2 oz | -2.4 to -6.7 % | -1.2 to -3.5 % |
+| Centre via of a 5 x 5, 1 oz on 0.2 mm | +26 and +46 % | +1.9 and +1.5 % |
+| Resistance of an array | -0.5 to +1.5 % | +0.4 to +2.5 % |
+| Plane crossed by a field of vias | -14 to -34 % | -1.4 to -6.2 % |
+| Ladder, resistance | -3.5 to -4.5 % | -0.3 to -1.3 % |
+| Layer change, 1 and 2 oz | -1.1 to -1.7 % | -0.1 to +0.1 % |
+| Layer change, 4 oz | +0.7 to +1.5 % | +1.5 to +3.0 % |
+
+Two rows are worse: the resistance of an array and the layer change in 4 oz.
+In both the old model's short across the circle happened to cancel
+part of the over-long barrel. The error that is left is on the pessimistic
+side.
+
+The cause had been isolated before the change. Elmer was given the old
+model (a solid conductor in the drill circle on each layer, a barrel from
+layer centre to layer centre) for the first array in the table above, and FYPA
+still agrees with it within 0.06 % on every share when its vias are solid.
+
+Some vias are solid, and are still held at one voltage: a hole with a pin
+soldered in it, a via filled with copper or conductive paste, one plated
+shut. So is a via inside a component pad (it is part of the pad), and one
+whose drill circle is cut by a pad's edge, holds a point contact, or
+overlaps another via.
+
 ## Geometry against Altium's Gerbers
 
 The copper FYPA meshes is compared with the Gerbers Altium itself writes for
@@ -830,7 +1028,7 @@ report and to the Messages log.
 
 | Check | What must hold | Limit |
 |---|---|---|
-| Current in the copper | The solver's own conductance matrix times the solved voltages is the current entering the copper at each mesh vertex. It must be zero at every vertex that is not under a pad, in a via's drill circle or a point contact. On each separate piece of copper the current in through its pads and vias must equal the current out. | 1 µA per amp of load current |
+| Current in the copper | The solver's own conductance matrix times the solved voltages is the current entering the copper at each mesh vertex. It must be zero at every vertex that is not under a pad, on a via's drill circle or a point contact. On each separate piece of copper the current in through its pads and vias must equal the current out. | 1 µA per amp of load current |
 | Loads | The current the copper carries to a load's pads equals the load's set current. A load on several pads is checked on all of them together. | same |
 | Vias and series resistors | The current into one end equals the current out of the other, and both equal the voltage across the part over its resistance. Hops of one via that share a drill circle are checked together on that layer. | same |
 | Sources against loads | The solver's reference node carries no current, so the current out of the sources equals the current into the loads. | same |
@@ -874,7 +1072,7 @@ electrothermal solve and on a board with a regulator
 it notices a fault: a 10 nV change at three vertices, a load current 0.1 %
 out, a via resistance 5 % out and a current density map 1 % out are each
 flagged. So is a map worked out with unheated copper after an
-electrothermal solve (6.2 % out on the via ladder at an 82 K rise), the
+electrothermal solve (6.1 % out on the via ladder at an 82 K rise), the
 fault this check found (see [Known limits](#known-limits)).
 
 **Round-off.** The balances close to the round-off of the arithmetic, not to
@@ -1409,8 +1607,7 @@ whether it gives a wrong number or stops the program.
    0.9 % of FEMM's 3D solve for half- and one-ounce copper; +1.87 % at 2 oz,
    +5.41 % at 4 oz on a 1.5 mm dielectric, +6.04 % for 2 oz on 0.2 mm, and
    +7.16 % for a 0.1 mm microvia (see [One via in true 3D](#one-via-in-true-3d)).
-   Drops through such vias are over-stated; current sharing between like
-   vias is not affected.
+   Drops through such vias are over-stated.
 7. **Gerber import of negative planes.** A negative plane film is flooded
    over the artwork's bounding box plus 0.5 mm, not the board outline. A
    wrong plane outline (too large) on a Gerber import with negative plane
@@ -1458,13 +1655,38 @@ whether it gives a wrong number or stops the program.
     round-off allowance is about 41 µA on the KiCad Sandbox's 5 V load
     pad, so a smaller real imbalance there would pass. Voltage sources and
     regulators are never checked.
+12. **A via's hole is not cut out of the copper, and its barrel is counted
+    half a layer too long at each end.** Both are small for an ordinary
+    via in 1 oz copper and grow with the copper's thickness. A wrong number with no
+    warning ([against Elmer](#copper-that-is-truly-three-dimensional-against-elmer)):
+    - In 2 oz copper on a 0.2 mm dielectric the busiest via of an array
+      reads 1.2 to 3.5 % low, and the lightly loaded middle ones high.
+    - A plane crossed by current through a field of its own net's vias
+      reads low there: -1.4 % for 0.3 mm drills at a 1 mm pitch in 1 oz,
+      -6.2 % in 2 oz, -3.6 % at a 0.6 mm pitch in 1 oz.
+    - A single via's resistance reads up to 5 to 7 % high in heavy copper
+      and in microvias, a layer change in 4 oz up to 3 % high.
+
+    A finer mesh does not help: it is the model, not the mesh. Until
+    22 Dec 2026 a via was also a perfect conductor to current going past
+    it, which was much the larger error (up to -34 % and -6.7 % on the
+    figures above). It still is one where it is solid, or where its drill
+    circle meets a pad, a point contact or another via.
+13. **A component pad has no resistance of its own.** The whole pad is one
+    voltage, so the copper between its edge and the lead is left out: half
+    a square to one square of the layer per pad (0.22 to 0.39 mΩ in 1 oz,
+    0.11 mΩ in 4 oz, on a 1.5 x 0.6 mm pad), and 1.6 squares if the current
+    crosses the pad to another trace. The drop reads low, with no warning.
+    It matters for a short, narrow connection at a high current: 10 A into
+    such a pad in 1 oz is 2 to 4 mV more than FYPA shows. Solder and leads are not
+    modelled at all.
 
 ## Not yet validated
 
-- **No full 3D solver.** FEMM covers two dimensions and bodies of
-  revolution. A via that is not axisymmetric (beside a plane edge, two
-  vias close together, a via in a pad) is checked only through the sheet
-  model, not in 3D. A 3D code (Elmer) has not been run.
+- **Some 3D shapes.** Elmer covers via arrays, a ladder, a lead on a pad
+  and a layer change. A via at a plane's edge, filled and capped vias,
+  clearance holes round other nets' vias and sloping etched sides have not
+  been solved in 3D.
 - **No bench measurement.** There is no fabricated board. The protocols
   above are ready.
 - **No per-via comparison with a commercial solver** on a real layout.

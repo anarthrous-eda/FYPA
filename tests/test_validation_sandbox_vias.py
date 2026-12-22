@@ -112,7 +112,7 @@ def test_ring_of_six_vias_shares_the_load_equally(via_rows):
 
 
 def test_unequal_vias_in_parallel(solved):
-    """0.2 mm via -0.10 %, 0.5 mm via +0.05 % at the default mesh. The
+    """0.2 mm via -0.11 %, 0.5 mm via +0.06 % at the default mesh. The
     barrels alone would give 0.27 / 0.73 A; with the spreading into each
     hole the split is 0.355 / 0.645 A."""
     from fypa.validation.core import TOL_VIA
@@ -134,8 +134,8 @@ def test_unequal_vias_in_parallel(solved):
 
 
 def test_ladder_of_eight_vias(solved):
-    """Within 0.04 % of the network at the default mesh: 0.42 A in each end
-    via, 1.8 mA in each of the middle two. A via under 2 % of the rail is
+    """Within 0.23 % of the network at the default mesh: 0.43 A in each end
+    via, 1.4 mA in each of the middle two. A via under 2 % of the rail is
     judged against the rail current, as the code-built ladder is."""
     from fypa.validation.core import TOL_VIA
     from fypa.validation.via_current import _ladder_reference

@@ -479,7 +479,7 @@ def test_electrothermal_solve_balances_with_its_own_conductance():
 def test_a_map_worked_out_with_unheated_copper_is_flagged():
     """The fault this check found: the voltages solved with the heated
     copper's conductance, the saved density worked out with the layer's.
-    On the ladder that map sums 6.7 % high."""
+    On the ladder that map sums 6.5 % high."""
     layers, solution = _heated_ladder()
     for layer, ls in zip(layers, solution.layer_solutions, strict=True):
         for power, heated in zip(ls.power_densities, ls.tri_conductances, strict=True):
@@ -487,8 +487,7 @@ def test_a_map_worked_out_with_unheated_copper_is_flagged():
     check = selfcheck.check_solution(solution)
     assert check.status == selfcheck.WARN
     assert any("current density map" in s for s in check.issues)
-    # (8.938 - 8.380) / 8.938 mW.
-    assert check.field_mismatch == pytest.approx(0.0624, abs=0.001)
+    assert check.field_mismatch == pytest.approx(0.0606, abs=0.001)
 
 
 # --- the summary that travels with a solve ----------------------------------------------

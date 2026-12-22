@@ -193,16 +193,13 @@ def test_layer_change_through_a_row_of_vias():
 
         R = Rs_top·(x_via − pad)/W + Rs_bot·(L − pad − x_via)/W   (strips)
           + R_barrel / N                                          (barrels)
-          + (Rs_top + Rs_bot) · (c − δ/4) / N                     (the holes)
+          + (Rs_top + Rs_bot) · c / N                             (the holes)
 
-    For holes of radius r in a row, ``c = ln(p / 2πr) / 2π − (π³/36)(r/p)⁴``
-    is the constriction of current converging on a hole, and
-    ``δ = 2π (r/p)² / (1 + π² r² / 3p²)`` is how far each hole's
-    equipotential patch shortens the strip; all the current stops at the
-    row, so a quarter of that shortening comes off on each layer. (An
-    earlier form of this reference kept only the logarithm, which left
-    FYPA reading 0.2 % low; with the shortening included it is within
-    0.02 %.) The row is symmetric, so every via carries I/N."""
+    Current entering a row of holes of radius r evenly round their edges
+    gives the potential ``(Rs/2π) ln|2 sinh(π z/p)|`` outside them, whose
+    mean round a hole is exactly ``c = ln(p / 2πr) / 2π`` below the strip's
+    straight line (the rest of it is harmonic inside the hole and vanishes
+    at the centre). The row is symmetric, so every via carries I/N."""
     n, pitch, drill = 5, 1.0, 0.3
     w = n * pitch
     length, pad, x_via = 30.0, 1.0, 15.0
@@ -226,10 +223,8 @@ def test_layer_change_through_a_row_of_vias():
     r_strips = rs_top * (x_via - pad) / w + rs_bot * (length - pad - x_via) / w
     r_barrel = records[0]["resistance_ohm"] / n
     rho = (drill / 2) / pitch
-    constriction = (math.log(1 / (2 * math.pi * rho)) / (2 * math.pi)
-                    - math.pi ** 3 / 36 * rho ** 4)
-    shortening = 2 * math.pi * rho ** 2 / (1 + math.pi ** 2 * rho ** 2 / 3)
-    r_holes = (rs_top + rs_bot) * (constriction - shortening / 4) / n
+    constriction = math.log(1 / (2 * math.pi * rho)) / (2 * math.pi)
+    r_holes = (rs_top + rs_bot) * constriction / n
     assert drop == pytest.approx(r_strips + r_barrel + r_holes, rel=2e-3)
 
     # Equal sharing: each hop's current from the potentials across it.

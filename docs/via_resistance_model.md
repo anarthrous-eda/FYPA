@@ -18,14 +18,32 @@ triangulated as an independent 2-D Laplace problem. Vias and PTH pads are
 the only objects that couple voltages between layers. For each via, FYPA
 inserts a chain of small `Resistor` elements (one per layer-to-layer
 "hop") into the padne `Problem`. Each end of a hop lands on the **drill
-circle** of the via on that layer: every mesh vertex inside the drill is
-tied to one potential (an equipotential patch), because the plated wall
-shorts the whole hole edge together. Current therefore spreads into the
-plane from the drill radius, as it does in copper.
+circle** of the via on that layer. The hop's current enters the sheet evenly
+round the circle, and the voltage at that end of the barrel is the mean
+round the circle. Current therefore spreads into the plane from the drill
+radius, as it does in copper, and current that is only passing by is not
+shorted across the hole.
 
-The via copper on each layer is a solid disc (the hole is not cut out), so
-the patch catches the disc's centre vertex plus seeds placed on the drill
-circle. Around each patch the mesh is graded: rings of Steiner seeds at
+The via copper on each layer is a solid disc (the hole is not cut out). The
+disc has a vertex at its centre and seeds on the drill circle. The share of
+the current each ring vertex takes is worked out from the triangles inside
+the circle, so that the centre vertex reads exactly the mean the hop sees.
+That is why a via's current can be read as the difference of its centre
+voltages over the hop's resistance.
+
+The older contact, every vertex inside the drill tied to one voltage (an
+equipotential patch), is kept where it is right or where the ring cannot be
+used:
+
+- the barrel is solid: a hole with a pin soldered in it, a via filled with
+  copper or conductive paste, or one whose plating closes the hole;
+- a pad's edge crosses the drill circle, a point contact lies inside it, or
+  another via's circle overlaps it.
+
+It was used for every via until 22 Dec 2026. A 3D solve showed what it cost
+([validation.md](validation.md#what-was-changed-the-drill-circle)).
+
+Around each drill circle the mesh is graded: rings of Steiner seeds at
 1.4×, 1.4²×, … the drill radius, spaced to keep the triangles near
 equilateral, stopping at the global element size or half-way to the next
 via. The field just outside a barrel falls off as 1/r, so this is where the
@@ -38,7 +56,7 @@ Why it matters (a 0.3 mm via into a 10 mm plane, against the analytical
 |---|---|---|---|
 | Point at the via centre (before) | +78.5 % | +80.8 % | +84.3 % - diverges |
 | Drill-circle patch, no grading | −4.1 % | −2.5 % | +0.3 % |
-| Drill-circle patch + grading (now) | −0.02 % | | |
+| Drill circle + grading (now; the same whether held at one voltage or fed round) | −0.06 % | | |
 
 A point contact is a log singularity: its "spreading resistance" depends on
 the mesh, grows without bound as the mesh is refined, and added about

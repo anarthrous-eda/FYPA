@@ -21,6 +21,7 @@ def test_the_load_sits_one_forward_drop_and_one_slope_drop_below_the_source():
     class _Indexer:
         node_to_global_index = idx
         extra_source_to_global_index = {src: len(nodes)}
+        rings: dict = {}
 
     n = len(nodes) + 1
     rows, cols, vals, rhs = [], [], [], np.zeros(n)

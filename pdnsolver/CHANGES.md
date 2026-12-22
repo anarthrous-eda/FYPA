@@ -306,6 +306,29 @@ STRtree query per layer, which made seed placement *faster* than before on
 boards with many signal vias. `barrel` is part of the mesh-assembly
 fingerprint.
 
+### `solver.py` / `problem.py` - hollow vias fed round the drill circle
+
+A drill-circle contact tied every vertex inside the drill to one node, a
+perfect conductor to current passing the via. Against 3D solves that made
+closely spaced vias share too evenly and a plane full of vias read 14 to
+34 % low. `Connection(hollow=True)` marks a barrel that is really a hole.
+Its hop is then stamped as `g·u·uᵀ`, where `u` holds weights on the ring
+vertices of the two ends (+ at one, - at the other): the current goes in
+round each circle and the hop sees the mean voltage there. No unknown is
+added and the matrix stays symmetric.
+
+The weights are the discrete harmonic measure of the triangles inside the
+circle (`_ring_feeds`), so the centre vertex equals the weighted mean on any
+mesh and everything that reads a via's current from its centre voltages is
+unchanged. The hop's node still maps to the centre vertex.
+
+The old patch stays where a ring is not possible: `hollow` false, under six
+ring vertices or a gap over 75° between them, a pad or a point terminal
+inside the circle, or two circles that overlap. Drill outlines are seeded
+at 0.1 mm or 0.4 x the element size, whichever is less, so that fine meshes
+keep a round ring; the default mesh is seeded as before. `hollow` is part of
+the mesh-assembly fingerprint. See `tests/test_via_ring_feed.py`.
+
 ### `solver.py` / `problem.py` - remote sense
 
 `VoltageSource` and `VoltageRegulator` take optional `sense_p` / `sense_n`

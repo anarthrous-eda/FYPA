@@ -545,7 +545,12 @@ def _add_grading_seeds(
             cx, cy = float(xy[i, 0]), float(xy[i, 1])
             minx, _miny, maxx, _maxy = region.bounds
             # The drill outline itself (and its centre), then the rings.
-            ring_xy.append(_pad_seed_xy(region, cx, cy))
+            # On a mesh finer than the usual seed spacing the outline
+            # follows it, so a hollow via's feed stays even round the circle.
+            ring_xy.append(_pad_seed_xy(
+                region, cx, cy,
+                min(_PAD_SEED_SPACING_MM, 0.4 * max_size_mm) if max_size_mm > 0.0
+                else _PAD_SEED_SPACING_MM))
             pts = _barrel_grading_xy(
                 cx, cy, 0.5 * (maxx - minx), max_size_mm, max_radius_mm=lim)
         else:
@@ -569,10 +574,103 @@ def _add_grading_seeds(
     }
 
 
+# A hollow via's ring of drill-circle vertices must go most of the way round
+# to stand for the circle: fewer vertices, or a wider gap (a drill over a
+# copper edge), and the via keeps the one-potential patch.
+_RING_MIN_VERTICES: int = 6
+_RING_MAX_GAP_RAD: float = math.radians(75.0)
+
+
+def _goes_round(xy: np.ndarray, cx: float, cy: float, radius_mm: float,
+                ) -> np.ndarray | None:
+    """The positions in ``xy`` (vertices under a drill circle) that lie
+    inside the circle, off its edge, or ``None`` when those on the edge do
+    not go round it."""
+    dx, dy = xy[:, 0] - cx, xy[:, 1] - cy
+    # The seeds lie on a polygon inscribed in the circle.
+    rel = np.hypot(dx, dy) / radius_mm
+    edge = np.abs(rel - 1.0) < 0.03
+    if np.count_nonzero(edge) < _RING_MIN_VERTICES:
+        return None
+    ang = np.sort(np.arctan2(dy[edge], dx[edge]))
+    if np.diff(ang, append=ang[0] + 2.0 * math.pi).max() > _RING_MAX_GAP_RAD:
+        return None
+    return np.flatnonzero(rel < 0.97)
+
+
+def _ring_feeds(meshes: list, offsets: np.ndarray, inside: dict[int, np.ndarray],
+                ) -> dict[int, tuple[np.ndarray, np.ndarray]]:
+    """How each hollow via's current is fed round its drill circle:
+    ``{centre vertex: (vertices, weights)}`` from ``{centre vertex: the
+    vertices inside the circle}`` (global indices, disjoint).
+
+    With no current fed inside the circle the potential at its centre is a
+    weighted mean of the potentials round it, and the weights follow from the
+    triangles inside alone: ``-K_ii⁻¹ K_ib`` for the cotangent Laplacian K.
+    They are the mean value property of a harmonic function as this mesh has
+    it, equal on a regular ring. Feeding and reading the via with these same
+    weights makes the centre vertex hold the via's potential exactly,
+    whatever the mesh, so a via's current can be read there."""
+    if not inside:
+        return {}
+    n = int(offsets[-1])
+    owner = np.full(n, -1, dtype=np.int64)
+    for centre, members in inside.items():
+        owner[members] = centre
+    ends_i: list[np.ndarray] = []
+    ends_j: list[np.ndarray] = []
+    weights: list[np.ndarray] = []
+    for k, msh in enumerate(meshes):
+        base = int(offsets[k])
+        mine = owner[base:int(offsets[k + 1])] >= 0
+        if not mine.any():
+            continue
+        tris = np.asarray(msh._source_tris)
+        tris = tris[mine[tris].any(axis=1)]
+        w = _laplace_weights(np.asarray(msh._source_xys), tris).reshape(6, -1)
+        a, b, c = (tris[:, m].astype(np.int64) + base for m in range(3))
+        ends_i += [b, c, c, a, a, b]
+        ends_j += [c, b, a, c, b, a]
+        weights += [w[0], w[0], w[2], w[2], w[4], w[4]]
+    i, j, k_ij = (np.concatenate(x) for x in (ends_i, ends_j, weights))
+    keep = owner[i] >= 0
+    i, j, k_ij = i[keep], j[keep], k_ij[keep]
+    own = owner[i]
+    order = np.argsort(own, kind="stable")
+    i, j, k_ij, own = i[order], j[order], k_ij[order], own[order]
+    cut = np.concatenate(([0], np.flatnonzero(np.diff(own)) + 1, [own.size]))
+    out: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+    for s, e in zip(cut[:-1].tolist(), cut[1:].tolist()):
+        centre = int(own[s])
+        ii, jj, kk = i[s:e], j[s:e], k_ij[s:e]
+        outer = owner[jj] != centre
+        ring, at_b = np.unique(jj[outer], return_inverse=True)
+        members = np.unique(ii)
+        at_i = np.searchsorted(members, ii)
+        m = members.size
+        k_ib = np.zeros((m, ring.size))
+        np.add.at(k_ib, (at_i[outer], at_b), kk[outer])
+        if m == 1:
+            feed = k_ib[0]
+        else:
+            k_ii = np.zeros((m, m))
+            np.add.at(k_ii, (at_i[~outer], np.searchsorted(members, jj[~outer])),
+                      -kk[~outer])
+            k_ii[np.arange(m), np.arange(m)] = np.bincount(at_i, weights=kk, minlength=m)
+            unit = np.zeros(m)
+            unit[int(np.searchsorted(members, centre))] = 1.0
+            feed = np.linalg.solve(k_ii, unit) @ k_ib
+        total = float(feed.sum())
+        if np.isfinite(feed).all() and total > 0.0:
+            out[centre] = (ring, feed / total)
+    return out
+
+
 def _pad_seed_xy(
     region: shapely.geometry.Polygon,
     cx: float,
     cy: float,
+    spacing_mm: float = _PAD_SEED_SPACING_MM,
 ) -> np.ndarray:
     """:func:`_pad_seed_points` as an ``(n, 2)`` coordinate array - the same
     values, without a shapely Point per seed."""
@@ -583,7 +681,7 @@ def _pad_seed_xy(
     perimeter = exterior.length
     if perimeter <= 0.0:
         return centre
-    n = int(perimeter / _PAD_SEED_SPACING_MM)
+    n = int(perimeter / spacing_mm)
     n = max(_PAD_SEED_MIN_POINTS, min(_PAD_SEED_MAX_POINTS, n))
     # Written as ``perimeter * i / n`` for the reason given in
     # _pad_seed_points.
@@ -2300,6 +2398,8 @@ class _Attachments:
     groups: tuple[np.ndarray, ...]
     size: int
     remap: tuple[np.ndarray, int] | None = None
+    # Per connection: a hollow via's (vertices, weights), else None.
+    rings: tuple = ()
 
 
 @dataclass
@@ -2312,6 +2412,13 @@ class NodeIndexer:
     # each group into a single variable so the pad behaves as an ideal
     # conductor. Empty when no Connection carries a pad region.
     vertex_groups: list[np.ndarray] = field(default_factory=list)
+    # Hollow vias: node -> (global vertices round the drill circle, weights
+    # summing to 1; see _ring_feeds). The node stands for their weighted mean potential and
+    # its current divides among them by weight. Its entry in
+    # ``node_to_global_index`` is the vertex at the via's centre, which
+    # carries no current and so sits at that mean.
+    rings: dict[problem.NodeID, tuple[np.ndarray, np.ndarray]] = field(
+        default_factory=dict)
     _attachments: _Attachments | None = field(default=None, repr=False)
 
     def _contraction(self, n: int) -> tuple[np.ndarray, int] | None:
@@ -2473,6 +2580,7 @@ class NodeIndexer:
         # any mesh vertex) falls back to the single nearest vertex - the
         # original point-coupling behaviour.
         vertex_groups: list[np.ndarray] = []
+        rings: dict[problem.NodeID, tuple[np.ndarray, np.ndarray]] = {}
         connections = [
             conn for network in filtered_networks for conn in network.connections
         ]
@@ -2495,8 +2603,11 @@ class NodeIndexer:
                     assembly.attachments = None
                 for conn, vertex in zip(connections, plan.vertices, strict=True):
                     _assign(conn.node_id, vertex)
+                rings = {conn.node_id: ring for conn, ring
+                         in zip(connections, plan.rings, strict=True)
+                         if ring is not None}
                 return cls._finish(vindex, filtered_networks, node_to_global_index,
-                                   list(plan.groups), plan)
+                                   list(plan.groups), plan, rings)
             assembly.attachments = None
 
         # Global vertex indices already assigned to a pad group. Keeping
@@ -2511,7 +2622,8 @@ class NodeIndexer:
         # then finds its drill vertices already claimed, falls back to the
         # nearest vertex, and so joins the pad's group - one node, as the
         # copper really is - instead of carving a separate patch out of it.
-        connections.sort(key=lambda c: c.barrel)
+        # Solid barrels come before hollow ones for the same reason.
+        connections.sort(key=lambda c: c.barrel + (c.barrel and c.hollow))
 
         # Most connections are plain points that just attach to their nearest
         # mesh vertex (only pad-region directives become equipotential patches).
@@ -2521,6 +2633,10 @@ class NodeIndexer:
         # Same result as the per-connection loop: identical nearest vertices,
         # ``claimed`` mask, and ``vertex_groups``.
         deferred: list = []  # (conn, globals_arr, kdtree, xy)
+        # Hollow vias: centre vertex -> the vertices inside its drill circle,
+        # and every connection that lands on one.
+        ring_inside: dict[int, np.ndarray] = {}
+        ring_conns: list = []  # (conn, centre, globals_arr, kdtree, xy, sel)
         # Which vertices lie under each pad does not depend on the visiting
         # order, so find that for every pad up front, a layer at a time
         # (see _pad_members_batch); only the order-sensitive part - the
@@ -2566,6 +2682,29 @@ class NodeIndexer:
             # indexing returns the global vertex index, no tuple unpack.
             globals_arr = layer_to_globals[layer_i]
 
+            if conn.barrel and conn.hollow and conn.region is not None:
+                sel = pad_members.get(id(conn))
+                if sel is not None and sel.size:
+                    xy_in = kdtree.data[sel]
+                    d2 = (xy_in[:, 0] - xy[0]) ** 2 + (xy_in[:, 1] - xy[1]) ** 2
+                    mid = int(np.argmin(d2))
+                    centre = int(globals_arr[sel[mid]])
+                    minx, _miny, maxx, _maxy = conn.region.bounds
+                    radius = 0.5 * (maxx - minx)
+                    if centre in ring_inside:       # the via's next hop
+                        ring_conns.append((conn, centre, globals_arr, kdtree, xy, sel))
+                        continue
+                    # A via in a pad joins the pad, and one that a pad's edge
+                    # cuts keeps the one-potential patch (both below): with a
+                    # pad's potential inside the circle, the centre no longer
+                    # reads the mean round it.
+                    if (not claimed[globals_arr[sel]].any()
+                            and d2[mid] < (0.5 * radius) ** 2):
+                        within = _goes_round(xy_in, xy[0], xy[1], radius)
+                        if within is not None:
+                            ring_inside[centre] = globals_arr[sel[within]].astype(np.int64)
+                            ring_conns.append((conn, centre, globals_arr, kdtree, xy, sel))
+                            continue
             if conn.region is not None:
                 group = _vertices_under_pad(
                     kdtree, globals_arr, conn.region, conn.point, claimed,
@@ -2601,6 +2740,37 @@ class NodeIndexer:
                 q_dist[di] = float(dists[j])
                 q_idx[di] = int(vidxs[j])
 
+        # A hollow via's centre reads the mean round its circle only while
+        # nothing else feeds the copper inside. A point terminal in there, or
+        # another via's circle across it, and the via keeps the one-potential
+        # patch.
+        if ring_conns:
+            fed = np.zeros(vindex.n_vertices, dtype=np.int32)
+            for di, entry in enumerate(deferred):
+                fed[int(entry[1][q_idx[di]])] += 2
+            for members in ring_inside.values():
+                fed[members] += 1
+            solid = {c for c, members in ring_inside.items() if (fed[members] > 1).any()}
+            feeds = _ring_feeds(meshes, np.asarray(vindex.mesh_vertex_offsets),
+                                {c: m for c, m in ring_inside.items() if c not in solid})
+            fed[:] = 0
+            for ring_at, _w in feeds.values():
+                fed[ring_at] = 1
+            for centre in [c for c in feeds if fed[ring_inside[c]].any()]:
+                del feeds[centre]
+            for conn, centre, globals_arr, kdtree, xy, sel in ring_conns:
+                ring = feeds.get(centre)
+                if ring is not None:
+                    rings[conn.node_id] = ring
+                elif not claimed[centre]:
+                    group = _vertices_under_pad(
+                        kdtree, globals_arr, conn.region, conn.point, claimed,
+                        sel_local=sel, point_xy=xy)
+                    claimed[group] = True
+                    if group.size >= 2:
+                        vertex_groups.append(group)
+                _assign(conn.node_id, centre)
+
         # Assign the deferred point connections in their original order.
         for di, (conn, globals_arr, _kdtree, _xy) in enumerate(deferred):
             vertex_global_idx = int(globals_arr[q_idx[di]])
@@ -2627,25 +2797,31 @@ class NodeIndexer:
         # current NodeID, including duplicate-assignment checks, on a hit.
         plan = None
         if reusable and assembly is not None:
-            size = 512 + 48 * len(connections) + sum(256 + g.nbytes for g in vertex_groups)
+            size = (512 + 48 * len(connections)
+                    + sum(256 + g.nbytes for g in vertex_groups)
+                    + sum(320 + 2 * i.nbytes for i, _w in rings.values()))
             if size <= _ATTACHMENT_CACHE_BYTES and _available_memory() >= 2 << 30:
                 try:
                     vertices = tuple(node_to_global_index[c.node_id]
                                      for net in filtered_networks for c in net.connections)
                     groups = tuple(np.frombuffer(g.tobytes(), dtype=g.dtype)
                                    for g in vertex_groups)
-                    plan = _Attachments(key, vertices, groups, size)
+                    plan = _Attachments(key, vertices, groups, size, rings=tuple(
+                        rings.get(c.node_id)
+                        for net in filtered_networks for c in net.connections))
                 except MemoryError:
                     pass
                 else:
                     assembly.attachments = plan
                     assembly.pad_members.clear()
-        return cls._finish(vindex, filtered_networks, node_to_global_index, vertex_groups, plan)
+        return cls._finish(vindex, filtered_networks, node_to_global_index, vertex_groups, plan,
+                           rings)
 
     @classmethod
     def _finish(cls, vindex: VertexIndexer, filtered_networks: list[problem.Network],
                 node_to_global_index: dict[problem.NodeID, int],
-                vertex_groups: list[np.ndarray], plan: _Attachments | None) -> "NodeIndexer":
+                vertex_groups: list[np.ndarray], plan: _Attachments | None,
+                rings: dict) -> "NodeIndexer":
         # Next, we allocate new indices for all the yet-to-be-allocated nodes.
         # Dedupe across networks: a NodeID shared by two filtered networks would
         # otherwise be listed twice and get two indices, the first structurally
@@ -2685,8 +2861,32 @@ class NodeIndexer:
             extra_source_to_global_index=extra_source_to_global_index,
             internal_node_count=internal_node_count,
             vertex_groups=vertex_groups,
+            rings=rings,
             _attachments=plan,
         )
+
+
+_ONE = np.ones(1)
+
+
+def _ring_hop_stamps(hops: list) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """COO ``(rows, cols, vals)`` of the hollow vias' hops, each given as
+    ``(vertices, u, conductance)``. ``u·v`` is the difference of the two
+    ends' mean potentials, and the current ``g·(u·v)`` divides among the
+    vertices the same way, so the hop's stamp is ``-g·u·uᵀ``: symmetric, and
+    no extra unknown."""
+    by_size: dict[int, list] = {}
+    for hop in hops:
+        by_size.setdefault(hop[0].size, []).append(hop)
+    rows, cols, vals = [], [], []
+    for n, group in by_size.items():
+        at = np.stack([h[0] for h in group])
+        u = np.stack([h[1] for h in group])
+        g = np.asarray([h[2] for h in group], dtype=DTYPE)
+        rows.append(np.repeat(at, n, axis=1).ravel())
+        cols.append(np.tile(at, (1, n)).ravel())
+        vals.append((-g[:, None, None] * u[:, :, None] * u[:, None, :]).ravel())
+    return np.concatenate(rows), np.concatenate(cols), np.concatenate(vals)
 
 
 def stamp_network_into_system(network: problem.Network,
@@ -2695,10 +2895,15 @@ def stamp_network_into_system(network: problem.Network,
                               cols: list,
                               vals: list,
                               r: np.ndarray,
-                              low_rank: list | None = None) -> None:
+                              low_rank: list | None = None,
+                              ring_hops: list | None = None) -> None:
     """Append each network element's MNA stamp to the global COO row/col/val
     accumulators (in-place ``extend`` on the lists; ``r`` is a numpy array
     and is mutated directly).
+
+    With ``ring_hops`` (a list), a hollow via's hop is appended to it for
+    :func:`_ring_hop_stamps` to stamp all of them at once; without it the hop
+    is stamped here.
 
     With ``low_rank`` (a list), only the *symmetric* part of each stamp goes
     into the accumulators and every unsymmetric entry is appended to the
@@ -2727,6 +2932,18 @@ def stamp_network_into_system(network: problem.Network,
                 i_a = node_indexer.node_to_global_index[a]
                 i_b = node_indexer.node_to_global_index[b]
                 g = 1.0 / resistance
+                ring_a = node_indexer.rings.get(a)
+                ring_b = node_indexer.rings.get(b)
+                if ring_a is not None or ring_b is not None:
+                    ia, wa = ring_a if ring_a is not None else (np.array([i_a]), _ONE)
+                    ib, wb = ring_b if ring_b is not None else (np.array([i_b]), _ONE)
+                    hop = (np.concatenate((ia, ib)), np.concatenate((wa, -wb)), g)
+                    if ring_hops is not None:
+                        ring_hops.append(hop)
+                    else:
+                        for out, new in zip((rows, cols, vals), _ring_hop_stamps([hop])):
+                            out.extend(new.tolist())
+                    continue
                 # (V_b - V_a) / R contribution at node a; mirror at node b.
                 rows.extend((i_a, i_a, i_b, i_b))
                 cols.extend((i_a, i_b, i_b, i_a))
@@ -4180,7 +4397,8 @@ def _mesh_assembly_fingerprint(
         raise ValueError("Every connection requires a non-empty point")
     h.update(points)
     h.update(shapely.get_precision(locations))
-    h.update(bytes(0 if c.region is None else 2 if c.barrel else 1 for c in conns))
+    h.update(bytes(0 if c.region is None else 1 if not c.barrel
+                   else 3 if c.hollow else 2 for c in conns))
     patches = {id(c.region): c.region for c in conns if c.region is not None}
     if patches:
         shapes = np.asarray(list(patches.values()), dtype=object)
@@ -5756,9 +5974,9 @@ def solve(prob: problem.Problem,
 
     # Network stamps are small (a handful of entries per element) - plain
     # Python list .extend is fine; we'll concatenate once at the end.
-    net_rows: list = []
-    net_cols: list = []
-    net_vals: list = []
+    net_rows: list | np.ndarray = []
+    net_cols: list | np.ndarray = []
+    net_vals: list | np.ndarray = []
 
     _t0 = time.monotonic()
     log.info("Processing networks")
@@ -5776,10 +5994,11 @@ def solve(prob: problem.Problem,
     if (_HAVE_PARDISO and 0 < n_unsym <= _LOW_RANK_MAX
             and not (requested_gpu and not run_thermal)):
         terms = []
+    ring_hops: list = []
     for network in filtered_networks:
         stamp_network_into_system(
             network, node_indexer, net_rows, net_cols, net_vals, r,
-            low_rank=terms,
+            low_rank=terms, ring_hops=ring_hops,
         )
     _record_stage(timings, "Network stamping", _t0)
 
@@ -5800,7 +6019,14 @@ def solve(prob: problem.Problem,
         else:
             log.debug(f"  ground reference at internal node {i_gnd}")
     setup_ground_nodes(ground_indices, N, net_rows, net_cols, net_vals, r)
-
+    # Arrays from here on: the hollow vias' stamps are a few hundred entries a
+    # hop, too many to pass through Python lists.
+    if ring_hops:
+        ring_rows, ring_cols, ring_vals = _ring_hop_stamps(ring_hops)
+        net_rows = np.concatenate((np.asarray(net_rows, dtype=np.int64), ring_rows))
+        net_cols = np.concatenate((np.asarray(net_cols, dtype=np.int64), ring_cols))
+        net_vals = np.concatenate((np.asarray(net_vals, dtype=DTYPE), ring_vals))
+        del ring_hops, ring_rows, ring_cols, ring_vals
 
     # Equipotential-patch contraction. Each directive terminal couples into
     # its pad as an equipotential patch: node_indexer.vertex_groups lists,
