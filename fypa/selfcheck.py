@@ -430,6 +430,67 @@ def _attachable(net, P, layer_to_index: dict, trees: dict):
 
 
 @dataclass
+class _Rings:
+    """The hollow vias' hops, each fed evenly round its drill circle."""
+    hops: int = 0              # resistors with such an end
+    ends: int = 0              # distinct drill circles
+    amps: float = 0.0          # current they put into the copper
+    loss_w: float = 0.0
+    into: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    touched: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=bool))
+
+
+def _ring_hops(live, indexer, P, v, inj, noise, n_vert: int) -> _Rings:
+    """Take every hollow via's hop current, from the mean potentials of its
+    two drill circles over its resistance, off ``inj`` at the vertices it
+    was fed to, and add its round-off to ``noise`` (both in place)."""
+    out = _Rings(into=np.zeros(n_vert), touched=np.zeros(n_vert, dtype=bool))
+    if not indexer.rings:
+        return out
+    n2g = indexer.node_to_global_index
+    at: list[np.ndarray] = []
+    amps: list[np.ndarray] = []
+    fuzz: list[np.ndarray] = []
+    centres: set[int] = set()
+    one = np.ones(1)
+    for net in live:
+        for el in net.elements:
+            if not isinstance(el, P.Resistor):
+                continue
+            ends = []
+            for node in (el.a, el.b):
+                ring = indexer.rings.get(node)
+                if ring is not None:
+                    centres.add(n2g[node])
+                    out.touched[ring[0]] = True
+                    ends.append(ring)
+                else:
+                    ends.append((np.array([n2g[node]]), one))
+            if not any(node in indexer.rings for node in (el.a, el.b)):
+                continue
+            if any(idx[0] >= n_vert for idx, _w in ends):
+                raise _NotReproducible("a via has an end without copper")
+            (ia, wa), (ib, wb) = ends
+            g = 1.0 / el.resistance
+            va, vb = float(wa @ v[ia]), float(wb @ v[ib])
+            into_a = (vb - va) * g
+            lump = 4.0 * np.finfo(np.float64).eps * g * (abs(va) + abs(vb))
+            at += [ia, ib]
+            amps += [into_a * wa, -into_a * wb]
+            fuzz += [lump * wa, lump * wb]
+            out.hops += 1
+            out.amps += abs(into_a)
+            out.loss_w += into_a * (vb - va)
+    out.ends = len(centres)
+    if at:
+        where = np.concatenate(at)
+        out.into = np.bincount(where, weights=np.concatenate(amps), minlength=n_vert)
+        inj -= out.into
+        noise += np.bincount(where, weights=np.concatenate(fuzz), minlength=n_vert)
+    return out
+
+
+@dataclass
 class _Hub:
     """A network node with no copper of its own."""
     delivered: float = 0.0     # current the loads on it put into it
@@ -472,6 +533,7 @@ def _check(solution) -> SelfCheck:
         prob, meshes, mesh_layer, vindex, live, layer_to_index=layer_to_index,
         off_copper_threshold_mm=None, prebuilt_kdtrees=trees)
     n2g = indexer.node_to_global_index
+    rings = _ring_hops(live, indexer, P, v, inj, noise, n_vert)
 
     # A terminal's vertices share one row of the solved system. ``row_of``
     # names it by the group's first vertex.
@@ -484,11 +546,16 @@ def _check(solution) -> SelfCheck:
             np.fromiter((g[0] for g in groups), dtype=np.int64, count=len(groups)),
             np.fromiter((len(g) for g in groups), dtype=np.int64, count=len(groups)))
         terminal[members] = True
-    on_copper = np.fromiter((i for i in n2g.values() if i < n_vert), dtype=np.int64)
+    # A hollow via is no terminal: its current is spread round the drill
+    # circle and has already been taken off ``inj`` there, so those vertices
+    # must balance like any other.
+    on_copper = np.fromiter((i for node, i in n2g.items()
+                             if i < n_vert and node not in indexer.rings),
+                            dtype=np.int64)
     if on_copper.size:
         terminal[on_copper] = True
     term_idx = np.flatnonzero(terminal)
-    if term_idx.size == 0:
+    if term_idx.size == 0 and not rings.hops:
         return not_checked("the solve has no terminals on copper")
     # Guard 1: every vertex of a pad holds the pad's potential, to the bit.
     if not np.array_equal(v[term_idx], v[row_of[term_idx]]):
@@ -505,15 +572,16 @@ def _check(solution) -> SelfCheck:
     rows = np.unique(term_rows)
 
     out = SelfCheck(status=OK, thermal=copper.thermal, triangles=copper.triangles,
-                    vertices=n_vert, terminals=int(rows.size),
+                    vertices=n_vert, terminals=int(rows.size) + rings.ends,
                     terminal_vertices=int(term_idx.size))
-    out.terminal_current_a = float(np.sum(np.maximum(i_row[rows], 0.0)))
+    out.terminal_current_a = float(np.sum(np.maximum(i_row[rows], 0.0))) + rings.amps
     # Power into the copper, with each piece's potentials taken from its own
     # mean: the same sum when current is conserved, without multiplying the
     # round-off in the currents by the rail voltage.
     v_rel = v - _per_mesh(np.add.reduceat, v, offsets) / _per_mesh(
         np.add.reduceat, np.ones(n_vert), offsets)
-    out.terminal_power_w = float(np.sum(v_rel[rows] * i_row[rows]))
+    out.terminal_power_w = (float(np.sum(v_rel[rows] * i_row[rows]))
+                            + float(np.sum(v_rel * rings.into)))
 
     # ---- lumped elements, as Kirchhoff's law on each terminal row -----------
     # ``delivered[row]``: the current the elements on that row put into the
@@ -552,6 +620,8 @@ def _check(solution) -> SelfCheck:
         for el in net.elements:
             if isinstance(el, P.Resistor):
                 out.resistors += 1
+                if el.a in indexer.rings or el.b in indexer.rings:
+                    continue                    # in ``rings``
                 ia, ib = n2g[el.a], n2g[el.b]
                 on_a, on_b = ia < n_vert, ib < n_vert
                 if on_a and on_b:
@@ -662,6 +732,18 @@ def _check(solution) -> SelfCheck:
             _count(out.resistors_skipped, _ROW_REASON[code],
                    int(np.count_nonzero(left == code)))
 
+    # Hollow vias: what is left at the vertices round each drill circle once
+    # the hop's own current is taken off.
+    on_ring = rings.touched & ~terminal
+    if rings.hops:
+        left_over = np.where(on_ring, np.abs(inj), 0.0)
+        out.resistors_checked += rings.hops
+        out.resistor_mismatch_a = max(out.resistor_mismatch_a, float(left_over.max()))
+        out.resistor_loss_w += rings.loss_w
+        bad = left_over > lim + ROUNDOFF_FACTOR * noise
+        if bad.any():
+            worst_bad_resistor = max(worst_bad_resistor, float(left_over[bad].max()))
+
     # Loads. An end on copper closes on its row. An end on a node without
     # copper closes over the node: the pads its links reach must together
     # carry what the loads put into it.
@@ -744,7 +826,7 @@ def _check(solution) -> SelfCheck:
     out.leak_total_a = float(mag.sum())
     # The vertex furthest over its own allowance is the one to point at.
     over = mag - ROUNDOFF_FACTOR * noise
-    over[terminal] = -np.inf
+    over[terminal | on_ring] = -np.inf
     worst = int(np.argmax(over))
     # Each piece of copper: what goes in through its terminals comes out.
     # Round-off adds up over a piece's vertices as a random walk.

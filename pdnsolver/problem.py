@@ -64,12 +64,19 @@ class Connection:
     ~80% and diverges under mesh refinement). Barrel patches are claimed
     *after* every pad patch, so a via inside a terminal pad joins that pad's
     group instead of splitting it.
+
+    ``hollow`` (with ``barrel``) marks a barrel that is a thin plated wall
+    round an empty hole. Its current is fed evenly round the drill circle
+    and its node takes the mean potential there, instead of the circle being
+    held at one potential: a hole does not short current going past it, a
+    solid conductor does. Only a :class:`Resistor` may end on such a node.
     """
     layer: Layer
     point: shapely.geometry.Point
     node_id: NodeID = field(default_factory=NodeID)
     region: shapely.geometry.Polygon | None = None
     barrel: bool = False
+    hollow: bool = False
 
 
 # eq=False on every lumped element: they are always handled as instances and

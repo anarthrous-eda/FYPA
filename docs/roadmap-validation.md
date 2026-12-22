@@ -11,7 +11,7 @@
 | 2. Via current | Done | Ring, unequal pair, ladder of eight, via through three layers, all within 0.15 %; cut read equals barrel read to six figures; Sandbox series vias 1.0000 A through the Vias table's code. The ring, the unequal pair and the ladder are also drawn on the Altium Sandbox, Top to Bottom with a bottom-side sink, and read through the Vias table's code: every via within 0.10 % of its reference at the default mesh (`tests/test_validation_sandbox_vias.py`) | Ladder of ten and four layers were built as eight and three |
 | 3. Self-check on every solve | Done | `fypa/selfcheck.py` runs when a solve is packaged (0.34 s on the Sandbox); block in the report (HTML, PDF, JSON) and a warning finding; ok on both Sandbox designs, every code-built case, an electrothermal and a regulator board; four tampered solutions flagged (`tests/test_selfcheck.py`); reciprocity to 3e-14; `tools/mesh_sensitivity.py` | Pass the warning to Messages on the separate-process solve path; sources and regulators are not checked; decide whether to skip it on value-only re-solves |
 | 4. More closed-form voltage cases | Done | Trefethen polygons, van der Pauw, two pads on a rectangle, two pads close together, Motz, arc and wedge (`tests/test_validation_shapes.py`) | Hall's slit and notch tables; temperature row |
-| 5. Independent solvers | Partly | FEMM 4.2 installed and run (`studies/femm_cases.py`, answers stored in `studies/femm_reference.json`, `tests/test_study_femm.py`): one via in 3D on eleven geometries (FEMM and the study's own solver agree within 0.42 %; FYPA's model within 0.9 % at 0.5 and 1 oz, 2 to 7 % high on heavy copper and microvias); via array within 0.06 %; thermal relief spokes within 0.67 %; neck-down -1.3 %; hatched pour -1.1 % (it read 12.6 % low when first run, which found the mesher's sizing fault, since fixed) | Elmer for a via that is not axisymmetric |
+| 5. Independent solvers | Done | FEMM 4.2 installed and run (`studies/femm_cases.py`, answers stored in `studies/femm_reference.json`, `tests/test_study_femm.py`): one via in 3D on eleven geometries (FEMM and the study's own solver agree within 0.42 %; FYPA's model within 0.9 % at 0.5 and 1 oz, 2 to 7 % high on heavy copper and microvias); via array within 0.06 %; thermal relief spokes within 0.67 %; neck-down -1.3 %; hatched pour -1.1 % (it read 12.6 % low when first run, which found the mesher's sizing fault, since fixed). Elmer FEM 26.1 installed and run in full 3D (`studies/elmer_cases.py`, `studies/elmer_reference.json`, `tests/test_study_elmer.py`): resistance of via arrays within 2.5 %, ladders within 1.3 %, layer changes within 0.2 % in 1 and 2 oz and 3 % in 4 oz; the busiest via of an array within 0.4 % in 1 oz, up to 3.5 % low in 2 oz. The first run found FYPA's drill circle acting as a perfect conductor (busiest via up to 6.7 % low, a plane through a field of vias 14 to 34 % low), since corrected. Outside the 5 % mark: a field of vias in 2 oz (-6.2 %), and half to one square of copper left out at a component pad | Decide whether to give a component pad its own resistance (known limit 13 in validation.md), and whether heavy copper is worth cutting the hole out of the sheet (limit 12) |
 | 6. Geometry against Gerbers | Partly | Top and Bottom against Altium's Gerbers (0.0031 %, 1.8 µm); both import routes agree to 0.005 %; outline-stroke importer fault fixed | Internal planes and drill files need fresh Gerbers; negative plane film flooded over the artwork's bounding box |
 | 7. Published results | Partly | A (Trefethen), B (Motz), D (Novak, -1.67 % default, +0.41 % fine) built; E quoted in validation.md | - |
 | 8. Error budget | Done | `tools/error_budget.py`, tables in validation.md | - |
@@ -314,8 +314,9 @@ axisymmetric.
 **Build.** A `studies/` folder, as FYTA has, with one script per case that
 writes the same geometry for both tools. Store each reference result as a
 small data file under `tests/data/`, with the tool version and mesh, so the
-test suite compares against it without needing the tool installed. Neither
-tool is installed on the development machine yet.
+test suite compares against it without needing the tool installed. Both are
+done; the results are kept in `studies/` beside the scripts, not under
+`tests/data/`.
 
 **Not independent.** padne and tools derived from it share FYPA's solver
 ancestry. Agreement with them is a regression check, not evidence, and
@@ -524,5 +525,5 @@ see that every feature has some evidence behind it.
    shapes are worth having on the board.
 5. **Item 5, FEMM first.** The single 3D via is the most valuable case in it.
 6. **Items 7 and 8, and the coverage map**, as they fit.
-7. **Item 5, Elmer.**
+7. **Item 5, Elmer.** Done.
 8. **Item 10**, if a board is ever made.

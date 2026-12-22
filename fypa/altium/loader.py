@@ -1804,14 +1804,19 @@ def _coupling_networks(
         fill_rho = (
             conductive_fill_resistivity_ohm_mm if is_conductive_fill else None
         )
-        # The plated wall ties the whole drill circle to one potential on
-        # each layer, so the hop lands on that circle (an equipotential
-        # patch), not on a point at the centre. A point contact adds a
-        # spurious log-singular spreading resistance (~+80% on a 0.3 mm via
-        # into a plane) that grows as the mesh is refined. No drill size →
-        # keep the point contact (the hop is on the fallback R anyway).
+        # The hop lands on the drill circle on each layer, not on a point at
+        # the centre. A point contact adds a spurious log-singular spreading
+        # resistance (~+80% on a 0.3 mm via into a plane) that grows as the
+        # mesh is refined. No drill size → keep the point contact (the hop is
+        # on the fallback R anyway).
         plating_mm = (plating_override if plating_override is not None
                       else _plating_for_kind(site.kind))
+        # A plain via is a thin wall round a hole: its current enters evenly
+        # round the circle, which does not short current going past. A
+        # barrel that is solid (a pin soldered in, a conductive fill, plated
+        # shut) does short it, and holds the circle at one potential.
+        hollow = (site.kind != "pth" and not is_conductive_fill
+                  and site.drill_diameter_mm > 2.0 * plating_mm)
         for lid_a, lid_b in zip(layers_for_net, layers_for_net[1:]):
             la = layer_by_layer_and_net[(lid_a, site.net_index)]
             lb = layer_by_layer_and_net[(lid_b, site.net_index)]
@@ -1836,9 +1841,9 @@ def _coupling_networks(
                                    heat_source=True)
             conns = [
                 _pp.Connection(layer=la, point=pt, node_id=node_a,
-                               region=drill_region, barrel=True),
+                               region=drill_region, barrel=True, hollow=hollow),
                 _pp.Connection(layer=lb, point=pt, node_id=node_b,
-                               region=drill_region, barrel=True),
+                               region=drill_region, barrel=True, hollow=hollow),
             ]
             networks.append(_pp.Network(connections=conns, elements=[element]))
             segment_records.append({

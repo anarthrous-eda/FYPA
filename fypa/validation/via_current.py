@@ -14,8 +14,7 @@ Sources of the references:
   potential (method of images), which gives the spreading resistance into
   each hole and the coupling between the two, plus the two barrels.
 * Ladder: each rung is the barrel plus the constriction into a hole in a
-  strip, and each strip segment is shortened by the hole's equipotential
-  patch (see :func:`_ladder_reference`). The ladder itself is then solved as
+  strip (see :func:`_ladder_reference`). The ladder itself is then solved as
   a resistor network that shares no code with FYPA.
 * Via through three layers: Kirchhoff's current law.
 """
@@ -192,35 +191,24 @@ def _ladder_reference(n: int, pitch: float, width: float, drill: float,
     strip and out at the last rung on the bottom strip.
 
     One via in the middle of a strip of width ``W`` is, by its images in the
-    strip's edges, one of a row at pitch ``W``. Split the flow past it into
-    the part that goes by and the part that goes in:
+    strip's edges, one of a row at pitch ``W``. Its current enters the strip
+    evenly round the hole (radius ``a``), so the potential outside it is that
+    of a row of point sources, ``(Rs/2π) ln|2 sinh(π z/W)|``. Its mean round
+    the hole's edge is exactly ``Rs ln(W / 2πa) / 2π`` per amp below the
+    straight-line potential of the strip extended to the via's position: what
+    is left after ``ln|2πz/W|`` is harmonic inside the hole and zero at its
+    centre. Current going by crosses the via undisturbed, and its mean round
+    the hole is its value at the centre.
 
-    * Going in, half from each side, the hole (radius ``a``) sits
-      ``Rs [ln(W / 2πa) / 2π - (π³/36) (a/W)⁴]`` per amp below the
-      straight-line potential of the strip extended to the via's position.
-      (Source row: ``(Rs/2π) ln|2 sinh(π z/W)|``; the second term is the
-      first correction for the hole being a circle and not a point.)
-    * Going by, the hole's equipotential patch shortens the strip by ``δ``
-      on each side, ``δ = π μ / W`` with ``μ = a² / (1 + (π a/W)²/3)``. (A
-      conducting cylinder in a row: ``z - μ (π/W) coth(π z/W)``.)
-
-    Together these are a T at each rung on each layer: ``-Rs δ / W`` in the
-    strip on each side and the going-in term plus ``Rs δ/(2W)`` down to the
-    hole. The strip between two rungs is then ``Rs (pitch - 2δ) / W`` and a
-    rung is the barrel plus both layers' legs. What is left out is of order
-    ``(a/W)⁶`` and ``exp(-2π pitch/W)``. An independent solve of the same
-    ladder (multipole collocation for the two constants, then a
-    finite-difference solve of both layers) gives the same currents to
-    1e-5 A.
+    So a rung is the barrel plus that leg on both layers, and the strip
+    between two rungs is ``Rs pitch / W``. What is left out is of order
+    ``exp(-2π pitch/W)``.
     """
     a = drill / 2
-    mu = a * a / (1.0 + (math.pi * a / width) ** 2 / 3.0)
-    delta = math.pi * mu / width
-    going_in = (math.log(width / (2 * math.pi * a)) / (2 * math.pi)
-                - math.pi ** 3 / 36 * (a / width) ** 4)
-    leg = [rs * (going_in + delta / (2 * width)) for rs in (rs_top, rs_bot)]
+    leg = [rs * math.log(width / (2 * math.pi * a)) / (2 * math.pi)
+           for rs in (rs_top, rs_bot)]
     rung = r_barrel + leg[0] + leg[1]
-    seg = [rs * (pitch - 2 * delta) / width for rs in (rs_top, rs_bot)]
+    seg = [rs * pitch / width for rs in (rs_top, rs_bot)]
 
     # Nodes: top T-centres 0..n-1, bottom T-centres n..2n-1.
     size = 2 * n
@@ -299,9 +287,13 @@ def via_through_three_layers(mesh_size: float | None = None) -> list[Check]:
         _sites([(0.0, 0.0, drill)], span=(TOP, MID, BOTTOM)), layers, z)
     rim = _ring_pad(r_disc, ring)
     top, mid, bot = layers[TOP], layers[MID], layers[BOTTOM]
+    # Both feeds share the top rim. The rim's centroid is the via, and the
+    # second feed finds the rim taken and attaches at its nominal point, so
+    # that point is given, on the rim.
+    at = Point(r_disc - ring / 2, 0.0)
     sol = solve([top, mid, bot], nets + [
-        drive([(top, rim)], [(mid, rim)], 0.4 * I_A),
-        drive([(top, rim)], [(bot, rim)], 0.6 * I_A)], mesh_size)
+        drive([(top, rim, at)], [(mid, rim, at)], 0.4 * I_A),
+        drive([(top, rim, at)], [(bot, rim, at)], 0.6 * I_A)], mesh_size)
     index = {TOP: 0, MID: 1, BOTTOM: 2}
     hops = {}
     for rec in records:
