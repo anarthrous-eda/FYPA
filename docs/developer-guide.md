@@ -124,7 +124,7 @@ FYPA\
   FYPA.exe
   README.md
   ExampleDesigns\
-    Sandbox\  KiCad_Sandbox\  KiCad_HeavyCopper\
+    Sandbox\  KiCad_Sandbox\  KiCad_HeavyCopper\  KiCad_CapMounting\
   _internal\
     [DLLs, .pyd files, Python runtime, ...]
     assets\

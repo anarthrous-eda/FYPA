@@ -53,15 +53,15 @@ class CapLoopSettings:
     # Pad-centre → escape-via distance beyond which the "long-escape" flag is
     # raised (the escape trace term starts to dominate the mount).
     long_escape_warn_mm: float = 1.0
-    # Mounting-surface → nearest-reference-plane depth beyond which the
-    # "far-plane" flag is raised.
+    # Dielectric between the outer copper and the nearest reference plane
+    # beyond which the "far-plane" flag is raised.
     far_plane_warn_mm: float = 0.4
     # Table red-highlight threshold for the best available loop L.
     cap_l_warn_nh: float = 2.0
 
     # --- Tier-2 cavity geometry --------------------------------------------
-    # Extra clearance added around a via bore when punching anti-pads into a
-    # cavity sheet that the extraction didn't already perforate.
+    # A part's port on the plane pair is a disc of the drill's radius plus this
+    # at every via. The holes in the planes are the design's own.
     plane_antipad_clearance_mm: float = 0.25
 
     # --- reference-plane detection -------------------------------------------

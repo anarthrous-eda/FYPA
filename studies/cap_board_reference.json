@@ -1,0 +1,234 @@
+{
+ "program": "FastHenry 3.0wr (29Sep96, mod 082514), WRCad branch of github.com/ediloren/FastHenry2 at commit 06c2ab71, 64-bit Windows build",
+ "script": "studies/cap_board_cases.py --run-fasthenry",
+ "settings": "-m direct -p off -c 1 -d MZMt -k matlab: FastHenry's equations, solved by LAPACK (scipy.linalg.solve)",
+ "copper": {
+  "conductivity_s_per_m": 58000000.0,
+  "shell_um": 3.0,
+  "thickness_um": 35.0,
+  "frequency_hz": 10000000000.0
+ },
+ "note": "Inductances in pH, of the whole loop. grids: the planes' grid and the cell at the edges of the top copper in mm; the finest, listed last, is the reference. ph_body is the strip that stands for the capacitor. case: the case of fasthenry_cases.py by this code, on that study's grid and on the finest here. steps: the loop less the strip, from the case to the board, on the coarsest grid. holes: the same for the board with holes of other radii (mm) in its planes, on the coarsest grid.",
+ "lapack_check": {
+  "fasthenry_ph": 445.10544624624185,
+  "lapack_ph": 445.10623914681247
+ },
+ "caps": {
+  "C1": {
+   "grids": [
+    [
+     1.4,
+     0.08
+    ],
+    [
+     1.0,
+     0.055
+    ],
+    [
+     0.7,
+     0.04
+    ]
+   ],
+   "ph": [
+    415.80914280251477,
+    414.97003563440234,
+    409.86365231534313
+   ],
+   "filaments": [
+    12238,
+    15981,
+    22311
+   ],
+   "ph_body": 123.49999170749504
+  },
+  "C2": {
+   "grids": [
+    [
+     1.4,
+     0.08
+    ],
+    [
+     1.0,
+     0.055
+    ],
+    [
+     0.7,
+     0.04
+    ]
+   ],
+   "ph": [
+    780.5252668448607,
+    783.0232919641413,
+    778.1966348579549
+   ],
+   "filaments": [
+    13262,
+    16754,
+    22514
+   ],
+   "ph_body": 123.49999170749504
+  },
+  "C3": {
+   "grids": [
+    [
+     1.4,
+     0.08
+    ],
+    [
+     1.0,
+     0.055
+    ],
+    [
+     0.7,
+     0.04
+    ]
+   ],
+   "ph": [
+    549.7180619215537,
+    552.2590891305757,
+    550.0327437106428
+   ],
+   "filaments": [
+    13218,
+    17501,
+    24614
+   ],
+   "ph_body": 123.49999170749504
+  },
+  "C4": {
+   "grids": [
+    [
+     1.4,
+     0.08
+    ],
+    [
+     1.0,
+     0.055
+    ],
+    [
+     0.7,
+     0.04
+    ]
+   ],
+   "ph": [
+    380.0719750846721,
+    381.47360108515494,
+    379.61991818888345
+   ],
+   "filaments": [
+    15554,
+    19361,
+    26367
+   ],
+   "ph_body": 123.49999170749504
+  },
+  "C5": {
+   "grids": [
+    [
+     1.4,
+     0.08
+    ],
+    [
+     1.0,
+     0.055
+    ],
+    [
+     0.7,
+     0.04
+    ]
+   ],
+   "ph": [
+    1234.6857750084735,
+    1240.9829370000996,
+    1235.8885764955521
+   ],
+   "filaments": [
+    13326,
+    17591,
+    24617
+   ],
+   "ph_body": 123.49999170749504
+  }
+ },
+ "case": {
+  "C1": {
+   "ph_study_grid": 431.41198865369165,
+   "ph_finest_grid": 424.34942174437265,
+   "ph_body": 128.6433489517481
+  },
+  "C2": {
+   "ph_study_grid": 807.7663319403869,
+   "ph_finest_grid": 803.226209843526,
+   "ph_body": 128.6433489517481
+  },
+  "C3": {
+   "ph_study_grid": 572.5847815583378,
+   "ph_finest_grid": 578.0817636405199,
+   "ph_body": 128.6433489517481
+  },
+  "C4": {
+   "ph_study_grid": 401.63755634674936,
+   "ph_finest_grid": 406.57632992583075,
+   "ph_body": 128.6433489517481
+  },
+  "C5": {
+   "ph_study_grid": 1274.3209963839056,
+   "ph_finest_grid": 1291.9953215075877,
+   "ph_body": 128.6433489517481
+  }
+ },
+ "steps": {
+  "C1": {
+   "case": 307.23056398349115,
+   "planes": 288.04405956725725,
+   "round lands": 287.32463592655745,
+   "load's return via": 286.9922037765384,
+   "thick plane": 295.93559988363825,
+   "thick traces": 292.30915109501973
+  },
+  "C2": {
+   "case": 685.0197145161396,
+   "planes": 668.3912683399888,
+   "round lands": 666.156507868739,
+   "load's return via": 666.2154398804365,
+   "thick plane": 676.837445980594,
+   "thick traces": 657.0252751373656
+  },
+  "C3": {
+   "case": 457.01103907309846,
+   "planes": 438.1189561710951,
+   "round lands": 434.1325818944233,
+   "load's return via": 434.8214822437269,
+   "thick plane": 444.0249714245281,
+   "thick traces": 426.2180702140587
+  },
+  "C4": {
+   "case": 283.31644093234513,
+   "planes": 264.9035470304964,
+   "round lands": 261.78641145377446,
+   "load's return via": 263.03976058941976,
+   "thick plane": 267.4786693919333,
+   "thick traces": 256.57198337717705
+  },
+  "C5": {
+   "case": 1174.041439100726,
+   "planes": 1159.5486012475446,
+   "round lands": 1165.4705930568814,
+   "load's return via": 1165.0185981468076,
+   "thick plane": 1176.0422796475527,
+   "thick traces": 1111.1857833009785
+  }
+ },
+ "holes": {
+  "C1": {
+   "0.35": 292.31,
+   "0.45": 303.91,
+   "0.55": 323.35
+  },
+  "C3": {
+   "0.35": 426.22,
+   "0.45": 434.05,
+   "0.55": 447.5
+  }
+ }
+}

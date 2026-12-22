@@ -11,9 +11,8 @@ neither is needed here. The marks were set before the comparison was run:
 plane spreading and for one via pair, 20 % for via pairs in parallel, 25 %
 for a whole capacitor mounting.
 
-The mounting model was fixed before FastHenry was run on the ``blind`` and
-``unseen`` layouts, the second lot after the model's last change, so those
-are the honest test of it. Every case is inside its mark. The tests say by
+The mounting model was fixed before FastHenry was run on the ``fresh`` layouts,
+so those are the honest test of it. Every case is inside its mark. The tests say by
 how much each mounting is off, so that a change to the model shows up here.
 """
 from __future__ import annotations
@@ -35,7 +34,8 @@ LUMPED = ln.load_reference()
 MOUNT = {c.name: c for c in fh.MOUNT}
 BLIND = {c.name: c for c in fh.MOUNT_BLIND}
 UNSEEN = {c.name: c for c in fh.MOUNT_UNSEEN}
-ALL_MOUNT = MOUNT | BLIND | UNSEEN
+FRESH = {c.name: c for c in fh.MOUNT_FRESH}
+ALL_MOUNT = MOUNT | BLIND | UNSEEN | FRESH
 
 
 # ------------------------------------------------- the network, scikit-rf
@@ -71,6 +71,8 @@ def test_fasthenry_reference_says_what_made_it():
     assert set(REF["mount"]) == set(MOUNT)
     assert set(REF["mount_blind"]) == set(BLIND)
     assert set(REF["mount_unseen"]) == set(UNSEEN)
+    assert set(REF["mount_fresh"]) == set(FRESH)
+    assert set(surface.load_reference()["ph"]) == set(ALL_MOUNT)
 
 
 @pytest.mark.parametrize("name", list(fh.CALIBRATION))
@@ -85,6 +87,7 @@ def test_fasthenry_matches_formulas(name):
     *(("mount", c.name) for c in fh.MOUNT),
     *(("mount_blind", c.name) for c in fh.MOUNT_BLIND),
     *(("mount_unseen", c.name) for c in fh.MOUNT_UNSEEN),
+    *(("mount_fresh", c.name) for c in fh.MOUNT_FRESH),
     *(("one_plane", c.name) for c in fh.ONE_PLANE)])
 def test_fasthenry_grids_are_settled(group, name):
     row = REF[group][name]
@@ -156,24 +159,36 @@ def test_escape_run_per_mm(depth):
         want, rel=0.02)
 
 
-@pytest.mark.parametrize(("name", "low", "high"), [
-    ("end_0.2", 0.01, 0.05), ("end_0.5", 0.01, 0.05),
-    ("end_1.0", 0, 0.04), ("long_0.2", 0.03, 0.07),
-    ("side_0.2", 0.1, 0.14), ("in_pad_0.2", -0.01, 0.03),
-    ("in_pad_1.0", 0, 0.04), ("double_0.2", 0.1, 0.14),
-    ("double_1.0", 0.1, 0.14), ("0201_shallow", 0.05, 0.09),
-    ("0603_two_end", -0.13, -0.09), ("0603_in_pad", -0.02, 0.02),
-    ("0805_beside", -0.05, -0.01), ("1206_three", -0.09, -0.05),
-    ("0603_both_sides", -0.01, 0.03), ("0201_both_sides", 0.08, 0.12),
-    ("0201_thick", 0.02, 0.06), ("0402_thick", -0.01, 0.03),
-    ("0402_in_pad_mid", -0.03, 0.01), ("0805_two_in_pad", -0.06, -0.02),
-    ("0603_end_deep", -0.03, 0.01), ("0201_beside", 0.08, 0.12),
-    ("1206_beside", -0.03, 0.01), ("0402_end_thick", 0.03, 0.07)])
-def test_capacitor_mounting(name, low, high):
-    assert max(abs(low), abs(high)) <= fh.TOL_MOUNT
-    row = (REF["mount"] | REF["mount_blind"] | REF["mount_unseen"])[name]
+# FYPA over FastHenry, in percent.
+@pytest.mark.parametrize(("name", "known"), [
+    ("end_0.2", 3), ("end_0.5", 3), ("end_1.0", 2), ("long_0.2", 11),
+    ("side_0.2", 6), ("in_pad_0.2", -4), ("in_pad_1.0", -1), ("double_0.2", 6),
+    ("double_1.0", 5), ("0201_shallow", 7), ("0603_two_end", 2),
+    ("0603_in_pad", 2), ("0805_beside", 9), ("1206_three", 3),
+    ("0603_both_sides", 6), ("0201_both_sides", 14), ("0201_thick", 2),
+    ("0402_thick", 0), ("0402_in_pad_mid", -3), ("0805_two_in_pad", 2),
+    ("0603_end_deep", 1), ("0201_beside", 9), ("1206_beside", 7),
+    ("0402_end_thick", 6), ("0603_beside", 8), ("0402_both_shallow", 4),
+    ("0805_two_end", 5), ("1206_both_sides", 9), ("0201_long", 10),
+    ("1206_in_pad", 2)])
+def test_capacitor_mounting(name, known):
+    row = (REF["mount"] | REF["mount_blind"] | REF["mount_unseen"]
+           | REF["mount_fresh"])[name]
     want = row["ph"][-1] - row["ph_body"]
-    assert low < ALL_MOUNT[name].fypa()["total_ph"] / want - 1 < high
+    error = ALL_MOUNT[name].fypa()["total_ph"] / want - 1.0
+    assert error == pytest.approx(known / 100, abs=0.015)
+    assert abs(error) < fh.TOL_MOUNT
+
+
+@pytest.mark.parametrize("name", list(ALL_MOUNT))
+def test_capacitor_mounting_over_one_plane(name):
+    """The same against surface currents, which have no grid to be coarse
+    across a small pad."""
+    coarse, fine = surface.load_reference()["ph"][name]
+    # Still falling: by 2 to 4 % on 0201 parts, 1.6 % at most elsewhere.
+    assert 0.0 < coarse / fine - 1.0 < (0.04 if name.startswith("0201") else 0.017)
+    assert -0.03 < ALL_MOUNT[name].fypa_one_plane_ph() / fine - 1.0 < 0.055
+
 
 
 @pytest.mark.parametrize("name", ["in_pad_0.2", "in_pad_1.0"])

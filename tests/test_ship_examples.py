@@ -50,6 +50,10 @@ SHIPPED = {
     "KiCad_HeavyCopper/KiCad_HeavyCopper.kicad_pro",
     "KiCad_HeavyCopper/KiCad_HeavyCopper.kicad_sch",
     "KiCad_HeavyCopper/README.md",
+    "KiCad_CapMounting/KiCad_CapMounting.kicad_pcb",
+    "KiCad_CapMounting/KiCad_CapMounting.kicad_pro",
+    "KiCad_CapMounting/KiCad_CapMounting.kicad_sch",
+    "KiCad_CapMounting/README.md",
 }
 
 

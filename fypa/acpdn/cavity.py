@@ -69,6 +69,7 @@ from pdnsolver import fem
 
 from fypa.caploop.constants import MU0_H_PER_MM
 from fypa.caploop.impedance import DEFAULT_DK, EPS0_F_PER_MM
+from fypa.caploop.tier2_fem import fill_port_holes
 
 log = logging.getLogger(__name__)
 
@@ -352,12 +353,22 @@ def build_cavity(shape, physics: Physics, ports: list[PortSpec],
     _tick("Meshing the plane pair")
     meshes: list[fem.TriMesh] = []
     true_areas: list[float] = []
+    kept: list[shapely.geometry.Polygon] = []
+    sheets: list[shapely.geometry.Polygon] = []
     for poly in polys:
         if poly.area < 4 * size * size:
             continue      # slivers carry no port current worth modelling
         filled = _fill_small_holes(poly, 2.0 * size * size, 0.1 * size)
         if filled.is_empty or filled.area <= 0:
             continue
+        kept.append(poly)
+        sheets.append(filled)
+    # A hole big enough to be kept is still filled round a port's own via, as
+    # in Tier 2: the port's radius is set, not the hole's.
+    sheets = fill_port_holes(
+        sheets, [xy for p in ports for xy in p.xys],
+        [max(4.0 * p.radius_mm, size) for p in ports for _ in p.xys])
+    for poly, filled in zip(kept, sheets):
         seeds = _port_seeds(filled, ports, size)
         try:
             m = fem.triangulate(filled, seeds if seeds.shape[0] else None,

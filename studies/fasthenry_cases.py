@@ -37,9 +37,10 @@ program's version and the size of each model, in
     python studies/fasthenry_cases.py --run-fasthenry  # solve again and store
     python studies/fasthenry_cases.py --run-fasthenry blind  # only the groups named
 
-The ``blind`` and ``unseen`` groups are layouts FYPA's via and escape model was not
-developed on. The model was fixed, and its answers for them written down,
-before FastHenry was run on them.
+The ``blind``, ``unseen`` and ``fresh`` groups were each chosen after a change
+to FYPA's model, and its answers for them written down before FastHenry was run
+on them. Only ``fresh`` came after the last one, the current spreading over the
+pads, so that is the honest test of it.
 
 ``--run-fasthenry`` needs ``C:\\fasthenry\\bin\\fasthenry.exe``, or the path
 in the environment variable ``FASTHENRY_EXE``. docs/validation.md says how
@@ -86,9 +87,9 @@ from fypa.caploop.identify import (  # noqa: E402
 )
 from fypa.caploop.partial import (  # noqa: E402
     microstrip_h_per_mm,
-    mount_loop_h,
     via_group_loop_h,
 )
+from fypa.caploop.sheet import sheet_loop_h
 from fypa.caploop.tier1 import (  # noqa: E402
     Tier1Result,
     _branches,
@@ -812,7 +813,13 @@ class MountCase:
             target_pins=({"x_mm": SHORT_X, "y_mm": 0.0, "layer_id": 1},),
             target_pins_n=(), target_is_override=False, flags=(),
             body_ends=((-self.gap / 2, 0.0), (self.gap / 2, 0.0)),
-            body_width_mm=wp)
+            body_width_mm=wp, pad_outlines=self.pad_outlines())
+
+    def pad_outlines(self):
+        x0, x1, y = self.gap / 2, self.gap / 2 + self.pad[0], self.pad[1] / 2
+        return tuple((tuple((s * a, b) for a, b in
+                            ((x0, -y), (x1, -y), (x1, y), (x0, y))),)
+                     for s in (-1, 1))
 
     def fypa(self) -> dict:
         cap, settings = self.instance(), CapLoopSettings()
@@ -839,11 +846,16 @@ class MountCase:
         capacitor's strip put back."""
         cap = self.instance()
         assert cap.body_ends is not None
-        loop = mount_loop_h(
-            _branches(cap.vias_rail, cap.body_ends[0], cap.pad_width_rail_mm),
+        assert cap.pad_outlines is not None
+        loop = sheet_loop_h(
+            _branches(cap.vias_rail, cap.body_ends[0], cap.pad_width_rail_mm,
+                      True),
             _branches(cap.vias_return, cap.body_ends[1],
-                      cap.pad_width_return_mm),
+                      cap.pad_width_return_mm, True),
+            cap.pad_outlines, ([v.land_mm for v in cap.vias_rail],
+                               [v.land_mm for v in cap.vias_return]),
             cap.body_ends, self.pad[1], self.depth)
+        assert loop is not None
         return 1e12 * (loop.total_h + self.gap * microstrip_h_per_mm(
             self.pad[1], self.depth))
 
@@ -926,9 +938,9 @@ MOUNT_BLIND = (
               pad=(0.5, 0.5), gap=0.5, via_x=0.5, via_y=(0.0,), trace=0.0,
               depth=0.12, h=0.6),
 )
-# Chosen, and FYPA's answers written down, after the last change to the model
-# (one net's barrels in the plane gap, December 2026) and before FastHenry was
-# run on them.
+# Chosen, and FYPA's answers written down, after one net's barrels were taken
+# out of the plane gap (December 2026) and before FastHenry was run on them.
+# They were known when the current was let spread over the pads.
 MOUNT_UNSEEN = (
     MountCase("0402_in_pad_mid", "0402, vias in the pads, 0.25 mm dielectric",
               pad=(0.5, 0.5), gap=0.5, via_x=0.5, via_y=(0.0,), trace=0.0,
@@ -948,6 +960,28 @@ MOUNT_UNSEEN = (
     MountCase("0402_end_thick", "0402, 0.3 mm trace, 0.9 mm dielectric",
               pad=(0.5, 0.5), gap=0.5, via_x=1.2, via_y=(0.0,), trace=0.3,
               depth=0.1, h=0.9),
+)
+# The same again after the current was let spread over the pads
+# (``fypa/caploop/sheet.py``, December 2026), the last change to the model.
+MOUNT_FRESH = (
+    MountCase("0603_beside", "0603, one 0.3 mm trace beside each pad",
+              pad=(0.8, 0.95), gap=0.7, via_x=0.75, via_y=(0.8,), trace=0.3,
+              depth=0.15),
+    MountCase("0402_both_shallow", "0402, a via on both sides, shallow planes",
+              pad=(0.5, 0.5), gap=0.5, via_x=0.5, via_y=(-0.6, 0.6), trace=0.3,
+              depth=0.1, h=0.2),
+    MountCase("0805_two_end", "0805, two vias off each pad's end",
+              pad=(1.0, 1.4), gap=1.0, via_x=1.9, via_y=(-0.45, 0.45),
+              trace=0.3, depth=0.2),
+    MountCase("1206_both_sides", "1206, a via on both sides of each pad",
+              pad=(1.2, 1.8), gap=2.0, via_x=1.6, via_y=(-1.3, 1.3), trace=0.4,
+              depth=0.4),
+    MountCase("0201_long", "0201, 0.8 mm of 0.15 mm trace to each via",
+              pad=(0.3, 0.3), gap=0.3, via_x=1.4, via_y=(0.0,), trace=0.15,
+              depth=0.2),
+    MountCase("1206_in_pad", "1206, one via in each pad, shallow planes",
+              pad=(1.2, 1.8), gap=2.0, via_x=1.6, via_y=(0.0,), trace=0.0,
+              depth=0.1),
 )
 
 
@@ -972,12 +1006,14 @@ def lu_check() -> dict:
 
 
 def run_blind(workers: int = 5) -> dict:
-    out: dict = {"parallel_blind": {}, "mount_blind": {}, "mount_unseen": {}}
+    out: dict = {"parallel_blind": {}, "mount_blind": {}, "mount_unseen": {},
+                 "mount_fresh": {}}
     with ThreadPoolExecutor(workers) as pool:
         futures = {(g, c.name): pool.submit(c.reference)
                    for g, cases in (("parallel_blind", PARALLEL_BLIND),
                                     ("mount_blind", MOUNT_BLIND),
-                                    ("mount_unseen", MOUNT_UNSEEN))
+                                    ("mount_unseen", MOUNT_UNSEEN),
+                                    ("mount_fresh", MOUNT_FRESH))
                    for c in cases}
         for (group, name), fut in futures.items():
             out[group][name] = fut.result()
@@ -1064,8 +1100,10 @@ def main(argv: list[str]) -> int:
             ("Mounting", "mount", MOUNT),
             ("Mounting the model was not developed on", "mount_blind",
              MOUNT_BLIND),
+            ("Mounting chosen after the plane gap was put right",
+             "mount_unseen", MOUNT_UNSEEN),
             ("Mounting chosen after the last change to the model",
-             "mount_unseen", MOUNT_UNSEEN)):
+             "mount_fresh", MOUNT_FRESH)):
         print(f"{title}: FYPA, FastHenry less the capacitor's strip (pH)")
         for c in cases:
             r, f = ref[group][c.name], c.fypa()

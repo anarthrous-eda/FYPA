@@ -1093,6 +1093,11 @@ class _CapacitorsTabMixin(_AcStateMixin):
                 f"  vias ({t1.n_pairs} pair{'s' * (t1.n_pairs != 1)}): "
                 f"{t1.via_loop_h * 1e9:.3g} nH\n"
                 f"  spreading (closed form): {t1.spread_cf_h * 1e9:.3g} nH"
+                + ("" if t1.is_spread else
+                   "\nThe current could not be spread over these pads (vias "
+                   "too close together, too many, or no pad outline). "
+                   "Straight strips were used: escape and vias may be off by "
+                   "about 13 %.")
                 if not t1.is_fallback else
                 "Geometry too degenerate for the closed forms (no escape "
                 "via or no reference cavity) - settings fallback value.")

@@ -288,22 +288,39 @@ def test_mounted_inductance_typical_geometry_in_nh_band():
         res.escape_rail_h + res.escape_return_h
         + res.via_loop_h + res.spread_cf_h)
     # Fixture geometry: clusters at x≈∓0.975 → s≈1.95 mm; 4 escapes of
-    # 0.3 mm drill → r=0.15; cavity GND(z=.2525)/PWR(z=.5875), h_cav=0.3,
-    # depth=0.2525 → h_via = 0.4025.
+    # 0.3 mm drill → r=0.15; h_cav=0.3, and the top dielectric is 0.2 mm
+    # thick, so depth=0.2 → h_via = 0.35.
     assert res.s_mm == pytest.approx(1.95)
     assert res.r_eff_mm == pytest.approx(0.15)
-    assert res.h_via_mm == pytest.approx(0.4025)
+    assert res.h_via_mm == pytest.approx(0.35)
     assert res.n_pairs == 2
 
 
 def test_mounted_inductance_single_via_is_larger():
     import dataclasses
     cap = _identify(_standard_cap_project())[0]
+
+    def apart(vias):
+        """The fixture draws the second hole across the first."""
+        first, second = vias
+        return first, dataclasses.replace(
+            second, x_mm=second.x_mm * 1.4 / 1.05)
+    cap = dataclasses.replace(cap, vias_rail=apart(cap.vias_rail),
+                              vias_return=apart(cap.vias_return))
     both = mounted_inductance(cap)
     single = mounted_inductance(
         dataclasses.replace(cap, vias_rail=cap.vias_rail[:1],
                             vias_return=cap.vias_return[:1]))
+    assert both.is_spread and single.is_spread
     assert single.via_loop_h > both.via_loop_h
+    assert single.total_h - single.spread_cf_h > both.total_h - both.spread_cf_h
+
+
+def test_overlapping_vias_are_done_with_straight_strips():
+    """The fixture as it is: the current cannot be let spread, and the answer
+    says so."""
+    res = mounted_inductance(_identify(_standard_cap_project())[0])
+    assert not res.is_spread and not res.is_fallback
 
 
 def test_mounted_inductance_without_pad_outlines():

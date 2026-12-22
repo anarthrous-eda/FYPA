@@ -18,9 +18,14 @@ inductance in henries. No scaling anywhere else.
 
 **Ports.** A capacitor's port is the place its escape vias carry current
 between the two planes - a single port in the 2-D cavity field, not one port
-per side. The cavity sheet (the intersection of the two planes' copper) has
-anti-pad holes exactly there, so a port region covering the hole ties the
-mesh vertices ringing it into one equipotential node: a finite-size port.
+per side. It is a disc of a set radius round every via, one equipotential
+node. The cavity sheet (the intersection of the two planes' copper) has an
+anti-pad hole exactly there, of whatever size the design rules gave it. The
+port must not depend on that size: the via term of
+:mod:`fypa.caploop.partial` carries on from the port's radius down to the
+barrel, so a port of any other radius leaves a gap or counts some twice. The
+hole round a port's own via is therefore filled in before the sheet is meshed
+(:func:`fill_port_holes`). The field between the planes goes on across it.
 
 **The port matrix.** Injecting 1 A at one capacitor and reading ``Φ`` at
 *every* port gives a column of the N-port transfer inductance matrix
@@ -59,8 +64,11 @@ from fypa.caploop.tier1 import _MIN_PORT_RADIUS_MM, _via_radius
 
 log = logging.getLogger(__name__)
 
-# Successive multipliers tried when a port region catches no cavity copper.
-_PORT_GROW_FACTORS = (1.0, 2.0, 4.0, 8.0)
+# How far from a via its cavity copper may be, in port radii.
+_PORT_REACH = 8.0
+# The fill of a port's hole, in distances from the via to the nearest copper.
+# At 1.0 it would only touch the sides of a slot; a round hole is filled whole.
+_HOLE_FILL = 1.5
 
 
 class Tier2Error(Exception):
@@ -110,7 +118,7 @@ class _Port:
     into one degree of freedom (:func:`_port_groups`).
     """
     label: str
-    points: tuple[shapely.geometry.Point, ...]   # one per attached disc
+    points: tuple[shapely.geometry.Point, ...]   # the via of each disc
     region: shapely.geometry.base.BaseGeometry   # their union
     discs: tuple[shapely.geometry.Polygon, ...]
     geom_index: int      # which cavity polygon it sits on
@@ -174,38 +182,62 @@ def build_cavity_sheet(
                      conductance=sheet_coefficient(h_cav_mm))
 
 
+def fill_port_holes(polys: list[shapely.geometry.Polygon],
+                    xys, reaches) -> list[shapely.geometry.Polygon]:
+    """``polys`` with the hole round each port via filled in.
+
+    A via that lies off the copper is joined to the nearest polygon, if that
+    is within its ``reach``, by a disc half as wide again as the distance.
+    A disc is kept clear of the other polygons, so a split in a plane is never
+    bridged. A via on copper changes nothing."""
+    polys = list(polys)
+    if not polys or not len(xys):
+        return polys
+    pts = shapely.points(np.asarray(xys, dtype=float).reshape(-1, 2))
+    gap = shapely.distance(np.asarray(polys, dtype=object)[:, None], pts)
+    nearest = np.argmin(gap, axis=0)
+    gap = gap[nearest, np.arange(len(pts))]
+    off = (gap > 0.0) & (gap <= np.asarray(reaches, dtype=float))
+    for i in np.unique(nearest[off]).tolist():
+        mine = off & (nearest == i)
+        fill = shapely.union_all(
+            shapely.buffer(pts[mine], _HOLE_FILL * gap[mine]))
+        others = [p for k, p in enumerate(polys)
+                  if k != i and p.intersects(fill)]
+        if others:
+            fill = fill.difference(shapely.union_all(others).buffer(0.01))
+        joined = _as_multipolygon(polys[i].union(fill))
+        poly = max(joined.geoms, key=lambda g: g.area)
+        # What is left of a hole that was not round is copper too when it is
+        # only a sliver: it would cost thousands of tiny elements.
+        sliver = 0.05 * math.pi * float(np.max(_HOLE_FILL * gap[mine])) ** 2
+        keep = [r for r in poly.interiors
+                if not fill.intersects(r)
+                or shapely.geometry.Polygon(r).area > sliver]
+        polys[i] = shapely.geometry.Polygon(poly.exterior, keep)
+    return polys
+
+
 def _make_port(label: str, xys: list[tuple[float, float]], radius_mm: float,
                cavity: shapely.geometry.MultiPolygon) -> _Port:
-    """A finite-size port over a via cluster: one disc per via.
-
-    Each via sits in an anti-pad hole, so its disc is grown until it catches
-    cavity copper - the mesh vertices ringing the hole are what the solver
-    ties into the port's equipotential node. Each disc's seed point is forced
-    onto copper; a seed inside a hole reads as an off-copper terminal and gets
-    the whole network dropped. Discs that find no copper even when fully grown
-    are dropped individually; the port survives as long as one disc lands.
+    """A finite-size port over a via cluster: one disc per via, always of the
+    radius asked for. The hole each via sits in is filled when the sheet is
+    meshed (:func:`_mesh_island`). A via with no cavity copper near it is
+    dropped; the port survives as long as one lands.
     """
     radius = max(radius_mm, _MIN_PORT_RADIUS_MM)
     points: list[shapely.geometry.Point] = []
     discs: list[shapely.geometry.Polygon] = []
     geom_index = -1
-
     for (x, y) in xys:
         centre = shapely.geometry.Point(x, y)
-        for factor in _PORT_GROW_FACTORS:
-            disc = centre.buffer(radius * factor)
-            on_copper = disc.intersection(cavity)
-            if not on_copper.is_empty:
-                break
-        else:
+        gap = shapely.distance(np.asarray(cavity.geoms, dtype=object), centre)
+        if gap.min() > _PORT_REACH * radius:
             continue
-        points.append(on_copper.representative_point())
-        discs.append(disc)
+        points.append(centre)
+        discs.append(centre.buffer(radius))
         if geom_index < 0:
-            for i, g in enumerate(cavity.geoms):
-                if g.intersects(on_copper):
-                    geom_index = i
-                    break
+            geom_index = int(np.argmin(gap))
 
     if not points:
         raise Tier2Error(f"port {label!r} finds no cavity copper nearby")
@@ -310,10 +342,14 @@ def _mesh_island(sheet: _pp.Layer, geom_index: int, ports: list[_Port],
                  mesher_config) -> fem.TriMesh:
     """Mesh the cavity polygon the target sits on, refined at every port disc
     the way the DC solver refines at a pad (:func:`pdnsolver.fem.
-    patch_seed_xy`): a vertex at the disc's seed point (already on copper,
-    see :func:`_make_port`), its outline resolved, and grading outward. Other
+    patch_seed_xy`): a vertex at the via, the disc's outline resolved, and
+    grading outward. The holes the vias sit in are filled first. Other
     polygons are islands with no path to the target and are not solved."""
-    poly = sheet.shape.geoms[geom_index]
+    poly = fill_port_holes(
+        list(sheet.shape.geoms),
+        [(pt.x, pt.y) for port in ports for pt in port.points],
+        [_PORT_REACH * math.sqrt(disc.area / math.pi) * 1.01
+         for port in ports for disc in port.discs])[geom_index]
     sites = [(disc, pt, k) for k, port in enumerate(ports)
              for disc, pt in zip(port.discs, port.points)]
     centres = np.array([(d.centroid.x, d.centroid.y) for d, _, _ in sites])
@@ -341,7 +377,7 @@ def _mesh_island(sheet: _pp.Layer, geom_index: int, ports: list[_Port],
 
 def _port_groups(mesh: fem.TriMesh, ports: list[_Port]) -> list[np.ndarray]:
     """The mesh vertices each port ties into its one equipotential node: every
-    vertex under any of its discs, plus the vertex at its seed point (a disc
+    vertex under any of its discs, plus the vertex at its first via (a disc
     clamped for disjointness is often smaller than a cell and covers none).
     A vertex already claimed by an earlier port stays with it, so the groups
     are disjoint; a port left with no vertex of its own gets an empty group."""

@@ -83,6 +83,12 @@ If you want a harder one, the drop: 30 squares of strip plus two barrels of
   up to 3.5 % low and the quiet ones high. The right answers, from a 3D
   solver, are printed on the board. This is a known limit; in 1 oz copper
   the busiest via is within 0.4 %.
+- **The AC side**, on another board:
+  [ExampleDesigns/KiCad_CapMounting](../../ExampleDesigns/KiCad_CapMounting/README.md)
+  has one 0402 capacitor mounted five ways. The inductance of each, from a field
+  solver, is printed on the board, and its README shows which lines of FYPA's
+  tooltip to add up. FYPA is within 4 % on four of them and 5 % low on
+  the fifth, and puts all five in the right order.
 - **Run the validation cases on your own machine.** From a command prompt in
   FYPA's folder:
 

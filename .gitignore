@@ -57,6 +57,14 @@ ExampleDesigns/KiCad_HeavyCopper/*
 !ExampleDesigns/KiCad_HeavyCopper/*.kicad_pro
 !ExampleDesigns/KiCad_HeavyCopper/README.md
 
+# ...and KiCad_CapMounting, written by tools/kicad_cap_mounting_board.py
+!ExampleDesigns/KiCad_CapMounting/
+ExampleDesigns/KiCad_CapMounting/*
+!ExampleDesigns/KiCad_CapMounting/*.kicad_pcb
+!ExampleDesigns/KiCad_CapMounting/*.kicad_sch
+!ExampleDesigns/KiCad_CapMounting/*.kicad_pro
+!ExampleDesigns/KiCad_CapMounting/README.md
+
 # Editor metadata
 .vscode/
 .idea/

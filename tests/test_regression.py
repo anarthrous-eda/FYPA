@@ -141,7 +141,8 @@ def test_example_design_solution_matches_golden(design, tmp_path):
     _compare_to_golden(design, current)
 
 
-@pytest.mark.parametrize("design", ["KiCad_Sandbox", "KiCad_HeavyCopper"])
+@pytest.mark.parametrize("design", ["KiCad_Sandbox", "KiCad_HeavyCopper",
+                                    "KiCad_CapMounting"])
 def test_kicad_example_design_solution_matches_golden(design, tmp_path):
     # KiCad paths are dispatched inside extract_project, so `FYPA.py solve`
     # on a .kicad_pcb runs the whole extract -> annotations -> solve pipeline.

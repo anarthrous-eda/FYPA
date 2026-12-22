@@ -98,6 +98,9 @@ class EscapeVia:
     # when not worked out - a device's vias, or no pad outline.
     entry_xy: tuple[float, float] | None = None
     width_mm: float | None = None
+    # The same short of the copper round the via, and that copper's radius.
+    trace_mm: float | None = None
+    land_mm: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,8 +116,10 @@ class CavityRef:
     z_rail_mm: float
     z_return_mm: float
     h_cav_mm: float           # dielectric gap between the two copper faces
-    depth_mm: float           # mounting surface → nearer cavity layer centre
+    depth_mm: float           # dielectric between the outer copper and the
+                              # nearer plane, plus any layers in between
     both_planes: bool         # both layers are Altium internal planes
+    near_copper_mm: float = 0.0    # thickness of the nearer plane
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,6 +175,11 @@ class CapInstance:
     # that line. None when the pads have no outline.
     body_ends: tuple[tuple[float, float], tuple[float, float]] | None = None
     body_width_mm: float | None = None
+    # Outlines of the pads, rail side then return side, and the thickness of
+    # the copper they are in.
+    pad_outlines: tuple[tuple[tuple[tuple[float, float], ...], ...],
+                        tuple[tuple[tuple[float, float], ...], ...]] | None = None
+    mount_copper_mm: float = 0.0
 
 
 # --- part-value parsing ---------------------------------------------------
@@ -638,6 +648,13 @@ def _pad_outlines(pads: list[RawPad]) -> list:
     return out
 
 
+def _outline_xy(outlines: list) -> tuple[tuple[tuple[float, float], ...], ...]:
+    """The corners of pads, a rounded one's to a hundredth of a millimetre."""
+    return tuple(tuple((float(x), float(y)) for x, y in
+                       p.simplify(0.01).exterior.coords[:-1])
+                 for p in outlines if p.geom_type == "Polygon")
+
+
 def _body_end(outlines: list, other_xy: tuple[float, float]):
     """The pad of one side nearest the other side, and the point of it that
     is: the middle of the end the part's current comes from."""
@@ -659,14 +676,21 @@ def _with_runs(vias: tuple[EscapeVia, ...], outlines: list,
         entry = (float(p.x), float(p.y))
         run = math.hypot(v.x_mm - entry[0], v.y_mm - entry[1])
         # In the pad the current needs no more than the pad's own width.
-        width = None
+        width = trace = None
+        reach = 0.5 * (extracted.vias[v.via_index].diameter_mm
+                       if v.via_index >= 0 else v.drill_mm)
         if run > 1e-6:
             across = _extent_across(pad, (v.x_mm - entry[0]) / run,
                                     (v.y_mm - entry[1]) / run)
-            reach = 0.5 * (extracted.vias[v.via_index].diameter_mm
-                           if v.via_index >= 0 else v.drill_mm)
-            width = copper.width(entry, v, reach, layer, nets, across)
-        out.append(dataclasses.replace(v, entry_xy=entry, width_mm=width))
+            width = trace = copper.width(entry, v, reach, layer, nets, across)
+            if run > reach + 0.05:
+                k = 1.0 - reach / run
+                short = dataclasses.replace(
+                    v, x_mm=entry[0] + k * (v.x_mm - entry[0]),
+                    y_mm=entry[1] + k * (v.y_mm - entry[1]))
+                trace = copper.width(entry, short, reach, layer, nets, across)
+        out.append(dataclasses.replace(v, entry_xy=entry, width_mm=width,
+                                       trace_mm=trace, land_mm=reach))
     return tuple(out)
 
 
@@ -837,8 +861,11 @@ def select_reference_cavity(
     if not rail_layers or not return_layers:
         return None
 
-    z_mount = 0.0 if mount_layer_id == TOP_LAYER_ID \
-        else max(z_centers.values())
+    z_mount = z_centers.get(
+        mount_layer_id, min(z_centers.values())
+        if mount_layer_id == TOP_LAYER_ID else max(z_centers.values()))
+    mount = stackup_by_id.get(mount_layer_id)
+    t_mount = mount.copper_thickness_mm if mount else 0.0
 
     best: tuple | None = None
     for la in rail_layers:
@@ -854,8 +881,11 @@ def select_reference_cavity(
                 continue
             plane_penalty = 2 - int(bool(sa and sa.is_plane)) \
                 - int(bool(sb and sb.is_plane))
-            depth = min(abs(z_centers[la] - z_mount),
-                        abs(z_centers[lb] - z_mount))
+            # Between the faces that look at each other: that is where the
+            # current of the escape and its image in the plane run.
+            depth = max(0.0, min(
+                abs(z_centers[la] - z_mount) - 0.5 * (t_cu_a + t_mount),
+                abs(z_centers[lb] - z_mount) - 0.5 * (t_cu_b + t_mount)))
             # Depth dominates (quantised, so near-ties fall through to the
             # tighter cavity); see the docstring.
             key = (round(depth / 0.05), round(h_cav, 4), plane_penalty)
@@ -876,6 +906,9 @@ def select_reference_cavity(
         z_return_mm=z_centers[lb],
         h_cav_mm=h_cav,
         depth_mm=depth,
+        near_copper_mm=((sa if abs(z_centers[la] - z_mount)
+                         <= abs(z_centers[lb] - z_mount) else sb)
+                        .copper_thickness_mm if sa and sb else 0.0),
         both_planes=both_planes,
     )
 
@@ -1087,6 +1120,7 @@ def identify_capacitors(
     net_names = [n.name for n in extracted.nets]
     enabled_layers = extracted.enabled_copper_layer_ids()
     z_centers = _layer_z_centers_mm(extracted, enabled_layers)
+    copper_mm = {s.layer_id: s.copper_thickness_mm for s in extracted.stackup}
 
     # net name → rail-group primary. Un-grouped GND aliases count as their
     # own rail so boards whose directives never name GND still classify
@@ -1194,7 +1228,7 @@ def identify_capacitors(
             mount_layer_id, extracted, enabled_layers, z_centers,
             rail_idx_set, return_idx_set, net_layer_shapes, settings)
 
-        body_ends = body_width_mm = None
+        body_ends = body_width_mm = pad_outlines = None
         out_rail = _pad_outlines([extracted.pads[pi] for pi in pads_rail])
         out_return = _pad_outlines([extracted.pads[pi] for pi in pads_return])
         if out_rail and out_return:
@@ -1208,6 +1242,7 @@ def identify_capacitors(
                                mid_return.y - mid_rail.y)
             if along > 0.0:
                 body_ends = (end_a, end_b)
+                pad_outlines = (_outline_xy(out_rail), _outline_xy(out_return))
                 ux = (mid_return.x - mid_rail.x) / along
                 uy = (mid_return.y - mid_rail.y) / along
                 body_width_mm = 0.5 * (_extent_across(pad_a, ux, uy)
@@ -1312,6 +1347,8 @@ def identify_capacitors(
             part_number=part_number,
             body_ends=body_ends,
             body_width_mm=body_width_mm,
+            pad_outlines=pad_outlines,
+            mount_copper_mm=copper_mm.get(mount_layer_id, 0.0),
         ))
 
     caps.sort(key=lambda c: (c.rail_group, c.designator))

@@ -416,6 +416,23 @@ def test_step_response_keeps_a_high_frequency_peak():
 # --- vias joining two plane pairs ---------------------------------------------
 
 
+@pytest.mark.parametrize("hole", [0.35, 0.4, 0.405, 0.5])
+def test_port_does_not_follow_the_size_of_its_own_hole(hole):
+    """On a small plane the elements are fine enough for the holes to be kept.
+    A port in a hole as big as itself then held on by a vertex or two."""
+    ends = [(-4.0, 0.0), (4.0, 0.0)]
+    plane = g.box(-8, -6, 8, 6)
+
+    def loop(shape):
+        ports = [PortSpec(n, (xy,), 0.4) for n, xy in zip("ab", ends)]
+        m = build_cavity(shape, Physics(h_mm=0.1), ports, level="quasi")
+        return m.g0[0, 0] + m.g0[1, 1] - 2.0 * m.g0[0, 1]
+    holed = plane
+    for xy in ends:
+        holed = holed.difference(g.Point(xy).buffer(hole))
+    assert loop(holed) == pytest.approx(loop(plane), rel=0.02)
+
+
 def _links(vias, key_b=(40, 32)):
     from shapely.geometry import box
 

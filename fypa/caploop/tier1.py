@@ -4,12 +4,14 @@ Pure geometry over :class:`~fypa.caploop.identify.CapInstance`; no solve, so
 the Capacitors tab can populate on project load. The mounted loop decomposes
 per TI SWPA222A §3 / Fig. 6:
 
-* **escape** - each pad's run from the part's end of the pad to its vias, a
-  flat strip over the nearest reference plane, shared between the vias.
+* **escape** - from the part's end of each pad over the pad and the copper
+  beyond it to the vias, over the nearest reference plane.
 * **vias** - the barrels down to the reference cavity, every one coupled to
   every other from their positions. Both terms come from one calculation,
-  :func:`fypa.caploop.partial.mount_loop_h`, which says where its formulas
-  are from. It closes a finite loop over the plane, so the two terms are not
+  :func:`fypa.caploop.sheet.sheet_loop_h`, in which the current spreads over
+  the pads as it will. Where the copper is of a shape that cannot do,
+  :func:`fypa.caploop.partial.mount_loop_h` serves instead, with one straight
+  strip to each via. It closes a finite loop over the plane, so the two terms are not
   independent: the via term carries what the loop's ends add or take away.
 * **spreading** - a radial closed-form stand-in for the plane-pair term,
   ``L = (μ0 · h_cav / π) · ln(r_far / r_port)``, replaced by the FEM value
@@ -35,6 +37,7 @@ from dataclasses import dataclass
 from fypa.caploop.constants import MU0_H_PER_MM, CapLoopSettings
 from fypa.caploop.identify import BOTTOM_LAYER_ID, CapInstance, EscapeVia
 from fypa.caploop.partial import Branch, mount_loop_h
+from fypa.caploop.sheet import sheet_loop_h
 
 # Minimum port radius. A port smaller than this is numerically a point
 # source (the log singularity swamps the mesh), and no real via cluster is.
@@ -60,6 +63,9 @@ class Tier1Result:
     h_via_mm: float           # vertical run, mounting surface → cavity middle
     n_pairs: int
     is_fallback: bool = False
+    # False when the escape is one straight strip to each via, which is out by
+    # up to 13 %, and not the current's own way over the pads.
+    is_spread: bool = False
 
 
 def via_pair_loop_h(h_mm: float, s_mm: float, r_mm: float) -> float:
@@ -97,12 +103,16 @@ def _centroid(vias: tuple[EscapeVia, ...]) -> tuple[float, float]:
 
 
 def _branches(vias: tuple[EscapeVia, ...], end: tuple[float, float],
-              pad_width_mm: float) -> list[Branch]:
-    return [Branch(
-        entry=v.entry_xy if v.entry_xy is not None else end,
-        via=(v.x_mm, v.y_mm, 0.5 * v.drill_mm),
-        width_mm=v.width_mm if v.width_mm is not None else pad_width_mm)
-        for v in vias]
+              pad_width_mm: float, land_apart: bool = False) -> list[Branch]:
+    """``land_apart``: the run's width short of the via's land."""
+    out = []
+    for v in vias:
+        width = v.trace_mm if land_apart else v.width_mm
+        out.append(Branch(
+            entry=v.entry_xy if v.entry_xy is not None else end,
+            via=(v.x_mm, v.y_mm, 0.5 * v.drill_mm),
+            width_mm=width if width is not None else pad_width_mm))
+    return out
 
 
 def _assumed_body_ends(cap: CapInstance, a: tuple[float, float],
@@ -124,10 +134,9 @@ def mounted_inductance(
 
     Every via is taken at its own position with its own drill. Barrels run
     from the mounting surface to the nearer plane of the reference cavity,
-    and those of the net on the further plane go on through the gap. Each
-    via's run starts at the
-    end of the pad that faces the other pad, crosses the pad and goes on to
-    the via over the copper's own width. The part between the two pads is
+    and those of the net on the further plane go on through the gap. The
+    current starts at the end of the pad that faces the other pad, spreads over
+    the pad and goes on to the vias over the copper's own width. The part between the two pads is
     left out: its ESL is counted elsewhere. ``s_mm``, ``r_eff_mm`` and
     ``n_pairs`` in the result only describe the layout. Degenerate geometry (a
     side with no escape at all, or no reference cavity) can't be modelled by
@@ -164,15 +173,26 @@ def mounted_inductance(
                   else dataclasses.replace(v, drill_mm=known) for v in side]
                  for side in (cap.vias_rail, cap.vias_return))
     ends = cap.body_ends or _assumed_body_ends(cap, cx_rail, cx_return, s_mm)
-    loop = mount_loop_h(
-        _branches(tuple(rail), ends[0], cap.pad_width_rail_mm),
-        _branches(tuple(ret), ends[1], cap.pad_width_return_mm),
-        ends,
-        cap.body_width_mm
-        or 0.5 * (cap.pad_width_rail_mm + cap.pad_width_return_mm),
-        cav.depth_mm, cav.h_cav_mm, _via_radius(all_escapes, settings),
-        rail_crosses=(cav.z_rail_mm > cav.z_return_mm)
-        != (cap.mount_layer_id == BOTTOM_LAYER_ID))
+    body_width = cap.body_width_mm \
+        or 0.5 * (cap.pad_width_rail_mm + cap.pad_width_return_mm)
+    port = _via_radius(all_escapes, settings)
+    crosses = (cav.z_rail_mm > cav.z_return_mm) \
+        != (cap.mount_layer_id == BOTTOM_LAYER_ID)
+    loop = None
+    if cap.pad_outlines is not None and cap.body_ends is not None:
+        loop = sheet_loop_h(
+            _branches(tuple(rail), ends[0], cap.pad_width_rail_mm, True),
+            _branches(tuple(ret), ends[1], cap.pad_width_return_mm, True),
+            cap.pad_outlines,
+            ([v.land_mm for v in rail], [v.land_mm for v in ret]),
+            ends, body_width, cav.depth_mm, cav.h_cav_mm, port, crosses,
+            cap.mount_copper_mm, cav.near_copper_mm)
+    is_spread = loop is not None
+    if loop is None:
+        loop = mount_loop_h(
+            _branches(tuple(rail), ends[0], cap.pad_width_rail_mm),
+            _branches(tuple(ret), ends[1], cap.pad_width_return_mm),
+            ends, body_width, cav.depth_mm, cav.h_cav_mm, port, crosses)
 
     if cap.target_pins:
         tx = sum(p["x_mm"] for p in cap.target_pins) / len(cap.target_pins)
@@ -195,4 +215,5 @@ def mounted_inductance(
         r_eff_mm=r_eff_mm,
         h_via_mm=h_via_mm,
         n_pairs=n_pairs,
+        is_spread=is_spread,
     )
