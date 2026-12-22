@@ -324,6 +324,15 @@ def _build_parser() -> argparse.ArgumentParser:
             help="Read the board and schematics afresh instead of from the "
                  "extract caches a previous run or the viewer left. The "
                  "caches are still refreshed.")
+        solve_parser.add_argument(
+            "--self-check", dest="self_check", type=str.lower,
+            choices=("always", "normal", "off"), default=None,
+            help="When to run the solve self-check (current and power "
+                 "balance): always; normal (the default) skips it on a "
+                 "value-only re-solve, one that reuses the previous solve's "
+                 "mesh, such as the second and later --load-scale levels; "
+                 "off. Given here it wins over FYPA_SELFCHECK=0, which "
+                 "otherwise turns the check off.")
 
     sp = sub.add_parser("solve", help="Solve the FEM problem and pickle the solution")
     _add_solve_args(sp)
@@ -2724,6 +2733,19 @@ def main(argv: list[str] | None = None) -> int:
     if isinstance(prj, Path):
         _warn_if_board_only(args)
     dispatch = _DISPATCH[args.command]
+    self_check = getattr(args, "self_check", None)
+    if self_check is not None:
+        # Scoped to this invocation, like --backend below.
+        from fypa import selfcheck
+        selfcheck.set_mode(self_check)
+        try:
+            return _dispatch_backend(dispatch, args)
+        finally:
+            selfcheck.set_mode(None)
+    return _dispatch_backend(dispatch, args)
+
+
+def _dispatch_backend(dispatch, args: argparse.Namespace) -> int:
     if getattr(args, "backend", None) is None:
         return dispatch(args)
 

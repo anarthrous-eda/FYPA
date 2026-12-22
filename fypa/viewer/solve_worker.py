@@ -1722,10 +1722,13 @@ class _SolveWorker(QThread):
 
         Returns ``(new_solution, metadata)``; ``None`` on cancel or on a child
         failure (which emits ``failed`` itself so ``run`` just returns)."""
+        from fypa.selfcheck import mode_and_source
         from fypa.solve_subprocess import (
             SolveJob, SolveSubprocessError, run_solve_in_subprocess,
         )
         job = SolveJob(
+            # The child follows this window's Settings > Solver choice.
+            self_check_mode=mode_and_source(),
             loaded=loaded,
             mesher_config=mesher_config,
             settings=self._settings,

@@ -625,6 +625,7 @@ class _SettingsTabMixin:
         perf_form.addRow("Fusion backend", self._settings_fuse_combo)
         perf_form.addRow("Mesh worker processes", self._settings_mesh_workers_spin)
         perf_form.addRow("Iterative-solver timeout", self._settings_minres_spin)
+        perf_form.addRow("Solve self-check", self._build_self_check_combo())
         section("solver", perf_box)
 
         # ----- Experimental group -----
@@ -878,6 +879,56 @@ class _SettingsTabMixin:
         refresh = getattr(self, "_refresh_solve_button", None)
         if callable(refresh):
             refresh()
+
+    # Settings > Solver > Solve self-check: (stored value, label).
+    _SELF_CHECK_CHOICES = (
+        ("always", "Every solve"),
+        ("normal", "Skip value-only re-solves (default)"),
+        ("off", "Off"),
+    )
+
+    def _build_self_check_combo(self) -> QComboBox:
+        """Settings > Solver > Performance: when the solve self-check runs
+        (fypa.selfcheck). Saved at once; acts from the next solve, in this
+        process and in a solve subprocess."""
+        from fypa import selfcheck
+
+        combo = self._settings_self_check_combo = QComboBox()
+        combo.setAccessibleName("Solve self-check")
+        for key, label in self._SELF_CHECK_CHOICES:
+            combo.addItem(label, key)
+        combo.setCurrentIndex(max(0, combo.findData(prefs.load_self_check_mode())))
+        tip = (
+            "After a solve, the self-check confirms that current and power "
+            "balance at every vertex, load, via and series part and over the "
+            "whole board. It takes 0.3 to 0.5 s per million mesh triangles, "
+            "a little more on a board with many thousands of vias: 3 to 19 % of a "
+            "first solve on the boards measured, but up to 2.4 times the "
+            "solve itself on a value-only re-solve.\n"
+            "- Every solve: run it after every solve.\n"
+            "- Skip value-only re-solves (default): run it after every solve "
+            "that meshes - a design's first solve, or one with new copper, "
+            "vias or mesh size - and skip it when a solve reuses the previous "
+            "mesh and only values change (a What-If, a load-scale case, a "
+            "Re-run after changing a current, voltage or resistance).\n"
+            "- Off: never run it.\n"
+            "A skipped check is not a pass: the report says \"Skipped\" and "
+            "why, and has no self-check figures for that solve. Applies to "
+            "the next solve; persists across launches.")
+        if selfcheck.legacy_off():
+            combo.setEnabled(False)
+            tip += (f"\n\n{selfcheck.LEGACY_ENV}=0 is set in the environment, "
+                    "so the check is off in this session whatever is chosen "
+                    "here.")
+        combo.setToolTip(tip)
+        self._fit_combo_width(combo)
+
+        def _on_changed(_idx: int) -> None:
+            prefs.save_self_check_mode(combo.currentData())
+            _apply_performance_prefs()
+
+        combo.currentIndexChanged.connect(_on_changed)
+        return combo
 
     def _build_result_dir_row(self) -> QHBoxLayout:
         """Settings > Experimental: where a subprocess solve leaves its
@@ -1135,6 +1186,11 @@ class _SettingsTabMixin:
         combo = getattr(self, "_settings_fuse_combo", None)
         if combo is not None:
             idx = combo.findData(prefs.load_fuse_backend())
+            if idx >= 0 and idx != combo.currentIndex():
+                combo.setCurrentIndex(idx)
+        combo = getattr(self, "_settings_self_check_combo", None)
+        if combo is not None:
+            idx = combo.findData(prefs.load_self_check_mode())
             if idx >= 0 and idx != combo.currentIndex():
                 combo.setCurrentIndex(idx)
 

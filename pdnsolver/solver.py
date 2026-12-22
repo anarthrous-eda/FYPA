@@ -1151,6 +1151,11 @@ class SolverInfo:
     # use fewer than ``width_refinement_factor``; 0 when it did not (see
     # ``mesh._refine_thin_copper``). Defaulted for older pickles.
     thin_copper_across: float = 0.0
+    # True when this solve reused the mesh of the solve before it in this
+    # process (the mesh + Laplacian assembly cache, ``_MeshAssembly``): the
+    # copper, its triangles and its terminals are those of that solve and
+    # only values changed. False when it meshed. Defaulted for older pickles.
+    mesh_reused: bool = False
 
 
 @dataclass(frozen=True)
@@ -5572,6 +5577,7 @@ def solve(prob: problem.Problem,
     _fp = _mesh_assembly_fingerprint(
         prob, mesher.config, mesh_disconnected=mesh_disconnected)
     _cached = _lookup_mesh_assembly(_fp)
+    mesh_reused = _cached is not None
     _record_stage(timings, "Mesh fingerprint", _t0)
 
     if _cached is not None:
@@ -6338,6 +6344,7 @@ def solve(prob: problem.Problem,
         thermal_clamped=clamped_any,
         max_temperature_rise_c=max_rise_c,
         thin_copper_across=assembly.thin_copper_across,
+        mesh_reused=mesh_reused,
         sensitivity_skipped=sensitivity_skipped,
         cudss_skipped=cudss_skipped or (
             "retry" if requested_gpu and not solver_method.startswith("cudss") else ""),

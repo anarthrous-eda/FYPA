@@ -93,7 +93,9 @@ If you want a harder one, the drop: 30 squares of strip plus two barrels of
   `156 checks, 0 outside their pass mark`.
 - **On your own board.** Every design report carries a *Solve self-check*
   in its appendix: current and power must balance on any board, and FYPA
-  checks that they do after every solve. To see whether the mesh is fine
+  checks that they do after every solve that meshes (a re-solve that only
+  changes values is skipped unless you choose *Every solve* in Settings →
+  Solver). To see whether the mesh is fine
   enough, solve again at **Accurate** quality and compare, or from a
   source checkout run `uv run python tools/mesh_sensitivity.py
   path/to/Board.PrjPcb`, which does it for you and prints how far each

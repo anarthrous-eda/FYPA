@@ -28,6 +28,16 @@ KICAD_SANDBOX = (REPO_ROOT / "ExampleDesigns" / "KiCad_Sandbox"
                  / "KiCad_Sandbox.kicad_pcb")
 
 
+@pytest.fixture(autouse=True)
+def _check_every_solve(monkeypatch):
+    """These tests solve the same boards again and again in one process, so
+    with the default choice every solve after the first would reuse a mesh
+    and skip the check. The choices are tested in test_selfcheck_mode.py."""
+    monkeypatch.delenv(selfcheck.LEGACY_ENV, raising=False)
+    monkeypatch.setenv(selfcheck.MODE_ENV, selfcheck.ALWAYS)
+    monkeypatch.setattr(selfcheck, "_override", None)
+
+
 def _build(module, case):
     """Run one validation case and return what it solved, as
     ``(layers, networks, Solved)`` per solve."""
@@ -259,7 +269,14 @@ def _solve_design(path: Path):
         loaded, problem, mesher_config=cfg, solver_info=solution.solver_info,
         via_segment_records=segments, settings=SolveSettings(),
         stub_pieces_by_pair=stubs, per_net_layers=per_net_layers)
-    return solution, to_lean_solution(solution), metadata
+    # Module-scoped callers set up before the autouse fixture above, and an
+    # earlier test may have solved this board already: check every solve.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delenv(selfcheck.LEGACY_ENV, raising=False)
+        patch.setenv(selfcheck.MODE_ENV, selfcheck.ALWAYS)
+        patch.setattr(selfcheck, "_override", None)
+        lean = to_lean_solution(solution)
+    return solution, lean, metadata
 
 
 @pytest.fixture(scope="module")
@@ -511,10 +528,12 @@ def test_lean_conversion_carries_the_check(monkeypatch):
     # A full solution is checked on the spot.
     assert selfcheck.for_report(solved.solution).status == selfcheck.OK
 
+    # FYPA_SELFCHECK=0 still turns it off, and says so: skipped, no figures.
     monkeypatch.setenv("FYPA_SELFCHECK", "0")
     off = to_lean_solution(solved.solution)
-    assert "self_check" not in off.solver_info
-    assert selfcheck.for_report(off).reason == selfcheck.NOT_AVAILABLE
+    assert off.solver_info["self_check"] == selfcheck.skipped(
+        "turned off by FYPA_SELFCHECK=0").to_dict()
+    assert selfcheck.for_report(off).status == selfcheck.SKIPPED
 
 
 def test_warning_is_logged_when_the_solve_is_converted(caplog):

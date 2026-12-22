@@ -1701,6 +1701,32 @@ def save_result_dir_custom(path: str) -> None:
     _save_pref(_RESULT_DIR_CUSTOM_QS_KEY, str(path or ""))
 
 
+# When the solve self-check runs (fypa.selfcheck): "always", "normal" (skip
+# value-only re-solves; the default) or "off". A machine preference: it
+# trades solve time for a check, and changes no answer.
+_SELF_CHECK_QS_KEY = "solve/self_check"
+
+
+def load_self_check_mode() -> str:
+    from fypa.selfcheck import DEFAULT_MODE, MODES
+    try:
+        from PySide6.QtCore import QSettings
+        val = str(QSettings(_THEME_QS_ORG, _THEME_QS_APP).value(
+            _SELF_CHECK_QS_KEY, DEFAULT_MODE)).strip().lower()
+        if val in MODES:
+            return val
+    except Exception as e:
+        logging.getLogger(__name__).debug(
+            "Could not read self-check preference (%s); using default.", e)
+    return DEFAULT_MODE
+
+
+def save_self_check_mode(mode: str) -> None:
+    from fypa.selfcheck import MODES
+    if mode in MODES:
+        _save_pref(_SELF_CHECK_QS_KEY, str(mode))
+
+
 def _apply_performance_prefs() -> None:
     """Apply the persisted Performance preferences to both execution paths:
 
@@ -1732,6 +1758,11 @@ def _apply_performance_prefs() -> None:
     os.environ["FYPA_SOLVE_RESULT_DIR"] = (
         custom if mode == "custom" and custom
         else ("temp" if mode == "temp" else "app"))
+
+    # When the solve self-check runs (Settings > Solver). FYPA_SELFCHECK=0
+    # in the environment still wins (fypa.selfcheck.mode_and_source).
+    from fypa.selfcheck import MODE_ENV
+    os.environ[MODE_ENV] = load_self_check_mode()
 
     try:
         from pdnsolver import solver as _solver

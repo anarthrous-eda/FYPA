@@ -61,12 +61,17 @@ coupling was off for this solve.*) rather than disappearing.
 
 **A · Appendix.** Stackup, solve settings, the pass rules applied, every
 load pin, every capacitor, and the warnings from the Messages tab. It
-also holds the **Solve self-check**: after every solve FYPA checks that
+also holds the **Solve self-check**: after a solve FYPA checks that
 current and power balance (current into the copper equals current out,
 each load receives its set current, the loss in the current density map
 equals the power the pads put in). *ok* means the solve agrees with
 itself; a balance that does not close is also listed as a warning among
-the design's findings. It does not tell you the mesh is fine enough: see
+the design's findings. *Skipped* means the check did not run on this solve,
+and says why: by default a value-only re-solve (one that keeps the mesh of
+the solve before it) is not checked. For a report you will sign off, choose
+*Every solve* under Settings → Solver → Performance and GPU and run it
+again, or pass `--self-check always` to `FYPA.py solve` or `check`. The
+check does not tell you the mesh is fine enough: see
 [Validation](../validation.md#a-self-check-on-every-solve). The report
 ends with a sign-off block.
 
@@ -213,6 +218,8 @@ nonnegative. Excluded sinks, source setpoints and resistor values stay
 unchanged. Each case gets an electrical solve, including any requested
 regulator or thermal iterations. FYPA can reuse the unchanged copper,
 mesh and matrix factors. The board and its saved settings stay unchanged.
+Cases after the first keep its mesh, so their solve self-check reads
+*skipped* unless you add `--self-check always`.
 
 A single factor adds `load_scale` and `scaled_sinks` to one report.
 Multiple factors produce an ordered `cases` array of reports.

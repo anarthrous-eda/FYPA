@@ -15,6 +15,15 @@ from pdnsolver import solver
 BOARD = "ExampleDesigns/KiCad_Sandbox/KiCad_Sandbox.kicad_pcb"
 
 
+@pytest.fixture(autouse=True)
+def _self_check_every_solve(monkeypatch):
+    """These tests compare a report from a reused mesh with one from a fresh
+    solve, field by field. By default the first skips the solve self-check
+    (tests/test_selfcheck_mode.py), so run it on both."""
+    monkeypatch.delenv("FYPA_SELFCHECK", raising=False)
+    monkeypatch.setenv("FYPA_SELFCHECK_MODE", "always")
+
+
 def _without_time(text):
     report = json.loads(text)
     report.pop("generated")

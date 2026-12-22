@@ -822,8 +822,9 @@ fixture.
 A closed-form case shows the solver is right on a shape with a known answer.
 It cannot show it is right on your board. Conservation laws go some of the
 way: current and power must balance on any board, at any mesh size. FYPA
-checks them after every solve (`fypa/selfcheck.py`) and prints the result in
-the design report under "Solve self-check" (appendix A) and in its JSON
+checks them after a solve (`fypa/selfcheck.py`; [when it
+runs](#when-the-self-check-runs-and-what-it-costs) is a setting) and prints
+the result in the design report under "Solve self-check" (appendix A) and in its JSON
 under `self_check`. A balance that does not close adds a warning to the
 report and to the Messages log.
 
@@ -865,7 +866,7 @@ saved by an older version) is "not checked", never a warning.
 | Loss from the current density map against `V'KV` | equal to 16 figures | equal to 16 figures |
 | Power into the copper against the loss | 8.5e-12 | 4.1e-11 |
 | Triangles at the clamp | 0 | 0 |
-| Time taken | 0.34 s | 0.004 s |
+| Time taken | 0.34 s | 0.005 s |
 
 The check also passes on every code-built validation board, on an
 electrothermal solve and on a board with a regulator
@@ -886,14 +887,75 @@ it now reads 13.3 nA. On a board with a high voltage and almost no load current 
 round-off of its own equation on top of the limit, and the report says so
 when that allowance was needed.
 
-**Cost.** The check runs when a solve is packaged, not when the report is
-made: 0.34 s on the Sandbox (1.1 million triangles), against 1.5 to 3.2 s
-for its mesh and solve. Setting the environment variable `FYPA_SELFCHECK=0`
-turns it off; the report then says "not available".
-
 **Reciprocity** (test only). On a two-layer board with three vias the voltage
 at pad B from 1 A injected at pad A equals the voltage at A from 1 A at B:
 167.909299 µV both ways.
+
+### When the self-check runs, and what it costs
+
+The check runs when a solve is packaged, not when the report is made. When
+is a setting: **Settings > Solver > Performance and GPU > Solve
+self-check**, or `--self-check` on `FYPA.py solve` and `check`.
+
+| Settings | `--self-check` | What it does |
+|---|---|---|
+| Every solve | `always` | Checks after every solve |
+| Skip value-only re-solves (default) | `normal` | Checks after every solve that meshes; skips a value-only re-solve |
+| Off | `off` | Never checks |
+
+A **value-only re-solve** is a solve that reused the mesh of the solve
+before it in the same process, because the copper, the terminals and the
+mesh settings had not changed. Only values had: a load current, a voltage, a
+resistance, a copper thickness or resistivity. That covers a What-If that
+moves no copper, the second and later `check --load-scale` levels, and a
+Re-run after such an edit. A design's first solve, a What-If with added
+vias, a new mesh size and every solve in a separate process mesh again, so
+they are checked. The passes of one solve (adaptive SMPS gain, diode curves)
+count as one solve. The report's worst case and copper sensitivity are
+worked out within a solve and are not re-solves.
+
+A skipped check is reported as "Skipped (value-only re-solve)", with status
+`skipped` and the reason in the JSON and no figures. It is not a pass. The
+rule looks only at the mesh, so if the check was off for the solve that
+meshed, turning on the default does not check the re-solves that follow;
+choose *Every solve* for that.
+
+`--self-check` wins over everything else. Without it, `FYPA_SELFCHECK=0` in
+the environment turns the check off, whatever Settings says.
+
+**Cost** (default 0.6 mm mesh, 20 logical CPUs, median of 9 fresh processes
+with the check on and 9 with it off, alternating; the range is in brackets).
+"First solve" is building the problem, meshing, solving and packaging,
+without reading the design files.
+
+| Board | Triangles | Vias and series parts | Check | First solve without it | Check adds |
+|---|---:|---:|---|---|---:|
+| KiCad Sandbox | 12,443 | 2 | 0.005 s (0.004 to 0.006) | 0.18 s (0.16 to 0.25) | 3 % |
+| Sandbox | 1,136,169 | 76 | 0.34 s (0.27 to 0.47) | 4.03 s (3.25 to 4.59) | 8 % |
+| Board 3 | 1,597,938 | 4,455 | 0.72 s (0.70 to 1.12) | 3.73 s (3.67 to 4.84) | 19 % |
+| Board 4 | 3,402,839 | 9,064 | 1.57 s (1.55 to 1.63) | 8.19 s (8.11 to 8.28) | 19 % |
+| Board 5 | 507,592 | 1,170 | 0.55 s (0.29 to 0.59) | 3.05 s (3.00 to 3.39) | 18 % |
+| Board 6 | 33,796 | 93 | 0.15 s (0.15 to 0.36) | 3.30 s (3.21 to 3.46) | 5 % |
+
+With the time to read the design files included it is 2 to 12 % of the
+whole run. For your own board, allow 0.3 to 0.5 s per million triangles, the
+higher figure with thousands of vias, plus up to about 0.4 s on a board with
+many vias on nets that are not solved (Boards 5 and 6): the check works out
+again which copper each via lands on, for the whole board.
+
+On a value-only re-solve the solve itself is short, so the check weighs far
+more. That is what the default saves:
+
+| Board | Re-solve, every solve checked | Re-solve, default (skipped) | Saved |
+|---|---:|---:|---:|
+| Sandbox | 1.97 s | 1.63 s | 17 % |
+| Board 3 | 1.05 s | 0.33 s | 69 % |
+| Board 4 | 2.21 s | 0.64 s | 71 % |
+| Board 5 | 1.02 s | 0.68 s | 33 % |
+| Board 6 | 1.17 s | 0.80 s | 32 % |
+
+In a five-level `check --load-scale` run, levels 2 to 5 together took 0.56 s
+instead of 1.86 s on the Sandbox and 1.08 s instead of 4.09 s on Board 3.
 
 ### Mesh sensitivity
 
@@ -1389,9 +1451,9 @@ whether it gives a wrong number or stops the program.
    - The current arrows are sized from the unheated conductance, so an
      arrow over hot copper is drawn slightly long beside one over cool
      copper. Their direction is right, and no number is read from them.
-10. **A self-check warning may not reach Messages.** When the solve runs
-    in a separate process the warning line is not passed back to the
-    Messages log. The finding still appears in the design report.
+10. **A value-only re-solve is not self-checked by default.** Its report
+    says "Skipped (value-only re-solve)". Choose *Every solve* in Settings >
+    Solver, or pass `--self-check always`, to check those too.
 11. **The self-check is blunt on a large pad at a high voltage.** Its
     round-off allowance is about 41 µA on the KiCad Sandbox's 5 V load
     pad, so a smaller real imbalance there would pass. Voltage sources and
