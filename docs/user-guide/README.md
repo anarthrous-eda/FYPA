@@ -14,7 +14,7 @@ material, see the [parameter reference](../parameter-reference.md) and the
 6. [Exporting to ParaView](06-paraview-export.md)
 7. [Importing a board from Gerber files](07-gerber-import.md)
 8. [Generating a design report](08-design-report.md)
-9. [What-If scenarios - try a change, compare it with the base](09-what-if-scenarios.md)
+9. [Scenarios - try a change, compare it with the base](09-what-if-scenarios.md)
 10. [Importing a KiCad design](10-kicad-import.md)
 11. [AC impedance - capacitors, probes and the plane pair](11-ac-impedance.md)
 12. [Check FYPA yourself in five minutes](12-check-fypa-yourself.md)

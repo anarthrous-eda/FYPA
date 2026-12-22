@@ -721,10 +721,6 @@ class _RenderMixin:
         ROI mode's values also depend on the selected target load."""
         if derive_fn is _copper_roi_per_vertex:
             return (layer_index, id(derive_fn), getattr(self, "_roi_key", None))
-        # A What-If difference view caches its own (what-if - base) values.
-        diff = getattr(self, "_whatif_diff_live", None)
-        if diff is not None:
-            return (layer_index, id(derive_fn), "whatif-diff", diff["id"])
         return (layer_index, id(derive_fn))
 
     def _layer_arrays(self, layer_index: int, derive_fn) -> dict:
@@ -771,10 +767,6 @@ class _RenderMixin:
             ]
         vs = (np.concatenate(vs_parts) if vs_parts
               else np.empty(0, dtype=np.float64))
-        if (getattr(self, "_whatif_diff_live", None) is not None
-                and derive_fn is not _copper_roi_per_vertex):
-            vs = self._whatif_diff_values(layer_index, derive_fn, vs)
-
         entry = {k: v for k, v in geom.items() if not k.startswith("_")}
         entry["vs"] = vs
         # The voltage sampler (_FastTriSampler) is built lazily on first cursor
@@ -1193,7 +1185,8 @@ class _RenderMixin:
             return
         # Relief view: arrows sit on the flat layer plane and would be
         # buried under (or float over) the lifted surface - hide them.
-        if (not self.show_arrows_box.isChecked()
+        if (getattr(self, "_scenario_mesh", None) is not None
+                or not self.show_arrows_box.isChecked()
                 or not self._layer_probes
                 or self._gl_viewer.relief_z_span() > 0.0):
             self._gl_viewer.clear_arrows()
@@ -1393,12 +1386,15 @@ class _RenderMixin:
         phys_list, rails, mode = self._current_selection()
         label, unit, derive_fn = self._mode_derive_fn(mode)
         is_via_current = (mode == _VIA_CURRENT_MODE)
-        # What-If difference view: draw what-if minus base for this mode
-        # (None when no difference is shown or the mode can't be differenced).
         begin = getattr(self, "_whatif_begin_render", None)
         diff_live = begin(mode) if callable(begin) else None
+        reference = getattr(self, "_scenario_mesh", None)
+        swipe = reference is not None and diff_live is None
         if diff_live is not None:
-            label = f"Δ {label} (what-if − base)"
+            against = "reference" if self._board_reference_scenario() else "base"
+            label = f"Δ {label} (scenario − {against})"
+        elif swipe:
+            label += " · Shared scale"
         upd_banner = getattr(self, "_update_whatif_banner", None)
         if callable(upd_banner):
             upd_banner()
@@ -1605,7 +1601,7 @@ class _RenderMixin:
         # _drop_references) so the heatmap reads 0 V at every rail's source
         # and goes NEGATIVE toward its sinks. The reference is per rail, so
         # several rails share one scale: each hangs below its own zero.
-        if mode == _VOLTAGE_DROP_MODE and diff_live is None:
+        if mode == _VOLTAGE_DROP_MODE:
             drop_refs = self._drop_references(rails, phys_list, layer_probes)
             ref_vec = self._per_vertex_net_offsets(drop_refs, vs_arr.size)
             if ref_vec is not None:
@@ -1642,14 +1638,8 @@ class _RenderMixin:
         # Opt-out via the "Reference to source return" toggle (default on;
         # visibility is managed at the top of _render).
         src_ref_on = src_ref_box is None or src_ref_box.isChecked()
-        # In a What-If difference, Voltage Drop shows the change in each
-        # net's source-referenced voltage (the source itself is fixed, so
-        # that IS the change in drop): both modes subtract the change in the
-        # source-return offset instead of the offset itself.
-        if ((mode == "Voltage" and not is_via_current and src_ref_on)
-                or (diff_live is not None and mode == _VOLTAGE_DROP_MODE)):
-            offsets = (diff_live["offsets"] if diff_live is not None
-                       else self._source_return_offsets())
+        if mode == "Voltage" and src_ref_on:
+            offsets = self._source_return_offsets()
             # Per-vertex offset aligned to vs_arr (the batch's concatenation
             # order, hidden layers included).
             off_vec = self._per_vertex_net_offsets(offsets, vs_arr.size)
@@ -1669,6 +1659,22 @@ class _RenderMixin:
                     off = offsets.get(lp["net"], 0.0)
                     if off:
                         lp["value_offset"] = off
+
+        if reference is not None:
+            left = reference.build(self, phys_list, rails, mode, derive_fn, src_ref_on)
+            if swipe:
+                xs_arr, ys_arr, zs, vs_arr, tris_arr, no_current = reference.paired(
+                    self, left, (xs_arr, ys_arr, zs, vs_arr, tris_arr, no_current))
+                vis_blocks = [b for b in self._mesh_blocks if b["visible"] and b["n_tris"]]
+                used_idx = np.concatenate([b["used"] + b["v0"] for b in vis_blocks])
+                combined = vs_arr[used_idx]
+                vmin = float(combined.min())
+                vmax = max(vmin + 1e-12, _slider_data_max(combined, mode, float(combined.max())))
+            elif not reference.difference(self, vs_arr):
+                self.statusBar().showMessage(
+                    "Some visible copper has no reference samples. Showing the scenario alone.", 8000)
+                self._whatif_set_view("whatif")
+                return
 
         # Bounds of what is drawn (per-layer bounds are cached).
         vis_bounds = [b["bounds"] for b in vis_blocks if b["bounds"]]
@@ -1760,7 +1766,8 @@ class _RenderMixin:
         # switch counts as a change so the window resets to the new default.
         selection_sig = (tuple(phys_list), tuple(rails), mode,
                          self._log_active, src_ref_on,
-                         None if diff_live is None else diff_live["id"])
+                         getattr(self, "_whatif_view", "base"),
+                         (id(self.solution), id(reference.solution)) if reference is not None else None)
         preserve_scale = (self._last_scale_selection == selection_sig)
         self._last_scale_selection = selection_sig
         if preserve_scale:
@@ -1795,9 +1802,13 @@ class _RenderMixin:
         # a layer eye changes.
         firsts: list[int] = []
         counts: list[int] = []
+        split = None
         for b in vis_blocks:
             first, count = 3 * b["t0"], 3 * b["n_tris"]
-            if firsts and firsts[-1] + counts[-1] == first:
+            boundary = swipe and split is None and b.get("scenario")
+            if boundary:
+                split = len(firsts)
+            if not boundary and firsts and firsts[-1] + counts[-1] == first:
                 counts[-1] += count
             else:
                 firsts.append(first)
@@ -1805,6 +1816,9 @@ class _RenderMixin:
         if getattr(self, "_canvas", None):
             self._canvas.set_field(vis_blocks, vs_arr, unit)
         self._gl_viewer.set_mesh_draw_ranges(firsts, counts)
+        if split is not None:
+            self._gl_viewer.set_swipe_runs(split, self._swipe.fraction)
+            self._swipe.show_split(True)
         self._gl_viewer.set_mesh_extent(
             self._data_bounds, max(b["z"] for b in vis_blocks))
         # Values + levels are pushed through _gl_scale: identity on a
@@ -1875,9 +1889,8 @@ class _RenderMixin:
         # outlines / heatmap-vias are off. Default is flat grey; if the
         # user opts into colour-by-V we sample the same-net solved
         # layer at each stub's centroid using ``mode`` + ``drop_refs``.
-        # In a What-If difference these overlays would show BASE values on
-        # a difference scale, so they are left off.
-        if diff_live is None:
+        # One-run overlays cannot share the comparison scale or divider.
+        if reference is None:
             self._push_stubs(phys_list, rails, mode=mode,
                              drop_refs=drop_refs)
         else:
@@ -1886,7 +1899,7 @@ class _RenderMixin:
 
         # Series-component bars - gradient rectangles between the two
         # terminal pin positions of each RESISTOR directive.
-        if diff_live is None:
+        if reference is None:
             self._push_series_bars(phys_list, rails, mode,
                                    drop_refs=drop_refs)
         else:
@@ -1907,7 +1920,7 @@ class _RenderMixin:
         _mark("via_cylinders")
 
         # Current-flow arrow overlay (2D only). Cheap if disabled.
-        if diff_live is None:
+        if reference is None:
             self._refresh_arrows()
         else:
             self._gl_viewer.clear_arrows()

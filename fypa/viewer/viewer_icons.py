@@ -31,6 +31,9 @@ PATHS = {
     "cube": "M3 7l9-5 9 5v10l-9 5-9-5z M3 7l9 5 9-5M12 12v10",
     "temp": "M9 14V5a3 3 0 1 1 6 0v9a5 5 0 1 1-6 0zM12 9v9m6-12h3m-3 4h2",
     "compare": "M3 4h7v16H3z M14 4h7v16h-7z",
+    "swipe": "M1 5h9.5v14H1z M13.5 5H23v14h-9.5z M8 12H3.5L6 9.5M3.5 12 6 14.5M16 12h4.5L18 9.5M20.5 12 18 14.5",
+    "swap": "M2.5 7h19l-5-5M21.5 17h-19l5 5",
+    "tick": "M4 12l5 5L20 6",
     "chat": "M3 4h18v13H10l-6 4v-4H3z M7 9h10m-10 4h6",
     "tune": "M3 7h3m6 0h9M9 4a3 3 0 1 0 .01 0M3 17h9m6 0h3m-6-3a3 3 0 1 0 .01 0",
     "help": "M12 2a10 10 0 1 0 .01 0M9 9a3 3 0 1 1 4 3q-1 .5-1 2m0 3v.2",
@@ -94,6 +97,8 @@ PATHS.update(
 @lru_cache(maxsize=96)
 def icon(name, colour):
     width = 2.6 if name in ("up", "down", "right", "more") else 1.8
+    if name == "swipe":
+        width = 1.45
     content = (
         f'<path fill="none" stroke="{colour}" stroke-width="{width}" stroke-linecap="round" '
         f'stroke-linejoin="round" d="{PATHS[name]}"/>'

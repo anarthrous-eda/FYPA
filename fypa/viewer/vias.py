@@ -5,6 +5,7 @@ import math
 
 import numpy as np
 from fypa.gl_mesh_viewer import LegendRow, MarkerGroup
+from fypa.via_kinds import via_layer_span, via_record_kind
 
 from fypa.viewer.display import _build_cmap_lut, _VIA_CURRENT_MODE, _VOLTAGE_DROP_MODE
 from fypa.viewer.mesh_geometry import (
@@ -1402,6 +1403,32 @@ class _ViaRenderMixin:
                         elif z > cur[1]:
                             pts[(x_, y_)] = (cur[0], z)
 
+                def _add_via_markers(via_pts, via_rgb, *, swipe_side=None):
+                    if not via_pts:
+                        return
+                    n_via = len(via_pts)
+                    via_xs = np.fromiter((p[0] for p in via_pts),
+                                         dtype=np.float64, count=n_via)
+                    via_ys = np.fromiter((p[1] for p in via_pts),
+                                         dtype=np.float64, count=n_via)
+                    via_ds = np.fromiter((v[0] for v in via_pts.values()),
+                                         dtype=np.float64, count=n_via)
+                    via_zs = np.fromiter((v[1] for v in via_pts.values()),
+                                         dtype=np.float64, count=n_via)
+                    groups.append(MarkerGroup(
+                        swipe_side=swipe_side,
+                        xs=via_xs,
+                        ys=via_ys,
+                        zs=via_zs,
+                        color=_rgba_hex(via_rgb, via_alpha),
+                        symbol="o",
+                        size=6,  # ignored when world_diameters_mm set
+                        edge_color=_rgba_hex((0.0, 0.0, 0.0), via_alpha),
+                        edge_width=0.4,
+                        world_diameters_mm=via_ds,
+                        min_pixel_diameter=self._VIA_MARKER_MIN_PX,
+                    ))
+
                 # Kinds sharing a visibility and colour draw as one group.
                 kind_groups: dict[tuple, set[str]] = {}
                 for kind, (k_vis, k_rgb) in kind_state.items():
@@ -1440,29 +1467,35 @@ class _ViaRenderMixin:
                             vxs, vys, vds = self._collect_via_positions(
                                 lid, set(), rail_scoped=False, kinds=kinds)
                             _add_pts(via_pts, lid, vxs, vys, vds)
-                    if not via_pts:
-                        continue
-                    n_via = len(via_pts)
-                    via_xs = np.fromiter((p[0] for p in via_pts),
-                                         dtype=np.float64, count=n_via)
-                    via_ys = np.fromiter((p[1] for p in via_pts),
-                                         dtype=np.float64, count=n_via)
-                    via_ds = np.fromiter((v[0] for v in via_pts.values()),
-                                         dtype=np.float64, count=n_via)
-                    via_zs = np.fromiter((v[1] for v in via_pts.values()),
-                                         dtype=np.float64, count=n_via)
-                    groups.append(MarkerGroup(
-                        xs=via_xs,
-                        ys=via_ys,
-                        zs=via_zs,
-                        color=_rgba_hex(via_rgb, via_alpha),
-                        symbol="o",
-                        size=6,  # ignored when world_diameters_mm set
-                        edge_color=_rgba_hex((0.0, 0.0, 0.0), via_alpha),
-                        edge_width=0.4,
-                        world_diameters_mm=via_ds,
-                        min_pixel_diameter=self._VIA_MARKER_MIN_PX,
-                    ))
+                    if getattr(self, "_whatif_view", "base") == "swipe":
+                        extra = {}
+                        for via in self._whatif_selected().added_vias:
+                            xy = (via.x_mm, via.y_mm)
+                            if xy in via_pts:
+                                extra[xy] = via_pts.pop(xy)
+                        _add_via_markers(extra, via_rgb, swipe_side="right")
+                        # The active via index has no records for the other
+                        # run's additions. Use their own spans and drill sizes.
+                        ref = self._board_reference_scenario()
+                        if ref and ref.added_vias:
+                            md = self._board_reference_pair()[1] or {}
+                            layers = md.get("enabled_copper_layer_ids") or [
+                                row["layer_id"] for row in md.get("stackup", [])]
+                            left = {}
+                            for via in ref.added_vias:
+                                rec = via.to_dict()
+                                if kinds and via_record_kind(rec, layers) not in kinds:
+                                    continue
+                                if self._focus_hides_net(via.net):
+                                    continue
+                                span = via_layer_span(via.layer_start, via.layer_end, layers)
+                                show = set(span) & (drawn_ids if via.net in rail_members else copper_layer_ids)
+                                if g_vis != "all" and not show:
+                                    continue
+                                z = max((lid_z.get(lid, 0.) for lid in show), default=0.)
+                                left[via.x_mm, via.y_mm] = self._via_marker_diameter_mm(rec), z
+                            _add_via_markers(left, via_rgb, swipe_side="left")
+                    _add_via_markers(via_pts, via_rgb)
 
                 # PTH (plated through-hole) markers - 2D only, like vias.
                 # (x, y) -> (diameter_mm, slot) so a slotted PTH draws as a

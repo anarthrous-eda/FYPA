@@ -4,7 +4,7 @@ FYPA reads KiCad designs directly: the board (`.kicad_pcb`) for the copper,
 nets, stackup and parts, and the schematic (`.kicad_sch`) beside it for
 symbol fields, Do-not-populate marks and power symbols. After the import,
 everything works as it does for an Altium design: editor mode, Auto
-setup, the Sources & Sinks tab, What-If, reports, Reload Design.
+setup, the Sources & Sinks tab, Scenarios, reports, Reload Design.
 
 ## 10.1 Which KiCad versions
 
@@ -128,7 +128,7 @@ sinks...**). Their setup is saved beside the board as
 | Tracks, arcs, vias (through, blind, buried, micro) | Copper and layer connections |
 | Via **remove unused pads** settings (*Remove unconnected*, *Keep start and end*, *Start and end only*) | A via has no pad, and no connection, on the layers KiCad removes its pad from |
 | Via protection (KiCad 10: tenting, covering, plugging, filling, capping, per via or the board default) | The IPC-4761 type shown on the Vias tab and used for the fill model |
-| Filled zones | Copper pours (What-If via punching treats them as pours) |
+| Filled zones | Copper pours when punching vias in a scenario |
 | Copper drawn as shapes: board shapes on a copper layer, footprint shapes, custom pad shapes | Copper. A footprint shape takes the net of the pad it touches. |
 | Pads (including trapezoid and chamfered), plated and non-plated holes and slots | Pads, barrels, holes, at their exact outline |
 | Board stackup (**Board Setup > Physical Stackup**) | Copper and dielectric thickness, Dk and Df. Without one: 1 oz copper on a 1.6 mm board. |
@@ -157,7 +157,7 @@ FYPA turns the board the right way up when it reads it, so the board looks
 as it does in KiCad, but a Y coordinate FYPA shows is KiCad's with the sign
 changed.
 
-The **What-If > punched vias** table, its typed X / Y, and its clipboard
+The **Scenarios > punched vias** table, its typed X / Y, and its clipboard
 and CSV export use KiCad's own coordinates (Y down), so they can be placed
 in the layout as they are. Other coordinate readouts (probe, go-to, editor
 markers) show FYPA's Y.

@@ -433,7 +433,7 @@ class _PropertiesTabMixin:
 
         splitter = QSplitter(Qt.Horizontal, widget)
         splitter.setChildrenCollapsible(False)
-        splitter.addWidget(self._build_design_inputs_widget())
+        splitter.addWidget(self._scenario_properties(self._build_design_inputs_widget()))
 
         report = QWidget()
         report.setObjectName("propertiesReportPane")

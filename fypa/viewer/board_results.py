@@ -3,6 +3,8 @@
 from PySide6.QtCore import QSignalBlocker
 from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLabel, QToolButton, QVBoxLayout
 
+from fypa.viewer.chevrons import ChevronToolButton
+
 
 def _key(row):
     return (row.get("net"), row.get("terminal"), row.get("role"), row.get("x_mm"), row.get("y_mm"))
@@ -30,10 +32,9 @@ class BoardResults(QFrame):
         layout.setContentsMargins(4, 2, 4, 2)
         top = QHBoxLayout()
         layout.addLayout(top)
-        self.expand = QToolButton()
-        self.expand.setText("Results ▸")
+        self.expand = ChevronToolButton()
+        self.expand.setText("Results")
         self.expand.setCheckable(True)
-        self.expand.toggled.connect(self.expand_strip)
         top.addWidget(self.expand)
         top.addWidget(self.summary, 1)
         self.detail = QFrame()
@@ -47,11 +48,8 @@ class BoardResults(QFrame):
             row.addWidget(btn)
         layout.addWidget(self.detail)
         self.detail.hide()
+        self.expand.toggled.connect(self.detail.setVisible)
         self.hide()
-
-    def expand_strip(self, on):
-        self.detail.setVisible(on)
-        self.expand.setText("Results ▾" if on else "Results ▸")
 
     def locate(self):
         if self.choice.currentIndex() >= 0:
@@ -106,6 +104,20 @@ class BoardResults(QFrame):
                 (rail for rail, nets in self.w._rail_to_members.items() if net in nets), net
             )
             parts = [r["label"], rail, net if net != rail else ""]
+            if self.w._whatif_view in ("swipe", "diff"):
+                ref = self.w._board_reference_scenario()
+                if ref:
+                    pair = self.w._whatif_rows(ref)
+                    rows = pair[1] if pair else []
+                else:
+                    rows = self.w._scenario_base_rows()
+                earlier = next((row for row in rows if _key(row) == _key(r)), {})
+                before, after = earlier.get("voltage"), node.get("voltage")
+                if before is not None and after is not None:
+                    parts.extend((f"{'Reference' if ref else 'Base'} {before:.5g} V", f"Scenario {after:.5g} V",
+                                  f"Δ {(after - before) * 1000:+.4g} mV"))
+                    self.summary.setText(self.warning + "  ·  ".join(p for p in parts if p))
+                    return
             for value, unit in [
                 (node.get("voltage"), "V"),
                 (node.get("drop"), "V drop"),

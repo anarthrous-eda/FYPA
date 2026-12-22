@@ -56,11 +56,11 @@ These things change when editor mode is active:
    (**SOURCE**) and a blue down-triangle (**SINK**). These are the free
    marker buttons, covered in 2.4.
 3. **Auto setup…** (yellow sparkle) appears under them, as on the
-   Topology tab. Like the Edit and What-If buttons in viewer mode it is
+   Topology tab. Like the Edit and Scenarios buttons in viewer mode it is
    an icon-only square; rest the mouse on it for a moment and it widens
    to show its name, shrinking back when the mouse leaves. (To set up
    sources and sinks as a table, use the
-   [Sources & Sinks tab](05-viewer-tour.md#53-the-sources--sinks-tab).) The What-If button is
+   [Sources & Sinks tab](05-viewer-tour.md#53-the-sources--sinks-tab).) The Scenarios button is
    hidden until you leave editor mode.
 4. The **PDN Editor** panel slides in on the right-hand side.
 5. Left-drag on empty board sweeps a selection box, for editing several

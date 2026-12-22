@@ -1,4 +1,4 @@
-"""What-If scenarios: change some solve inputs, re-solve, and compare to base.
+"""Scenarios: change some solve inputs, re-solve, and compare to base.
 
 A scenario is a named set of *overrides* on top of the base design's solve
 inputs: board temperature, copper resistivity, via plating, via fill, the
@@ -16,7 +16,7 @@ This module is Qt-free so the comparison logic can be tested headless:
   scenario onto the base inputs,
 * :func:`base_fingerprint` marks a scenario out of date when the base changes,
 * :func:`layer_vertex_field` / :func:`map_field_to_points` let the heatmap
-  draw a true per-vertex difference (what-if minus base) even if the two
+  draw a true per-vertex difference (scenario minus base) even if the two
   meshes are not identical,
 * :func:`compare_node_rows` / :func:`summarise` drive the comparison table.
 """
@@ -85,7 +85,7 @@ STATUS_FAILED = "failed"
 
 @dataclass
 class WhatIfScenario:
-    """One saved what-if: its overrides plus where its result lives."""
+    """One saved scenario: its overrides plus where its result lives."""
 
     name: str
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
@@ -175,7 +175,7 @@ class WhatIfScenario:
         run_at = d.get("run_at")
         return cls(
             id=str(d.get("id") or uuid.uuid4().hex[:12]),
-            name=str(d.get("name") or "What-if"),
+            name=str(d.get("name") or "Scenario"),
             notes=str(d.get("notes") or ""),
             settings_overrides=overrides,
             stackup_thickness_mm=_int_map(d.get("stackup_thickness_mm")),
@@ -218,11 +218,11 @@ def _json_safe(obj):
     return obj
 
 
-def unique_name(existing: list[str], stem: str = "What-if") -> str:
+def unique_name(existing: list[str], stem: str = "Scenario") -> str:
     """``stem 1``, ``stem 2``, … - the first not already in ``existing``."""
-    taken = set(existing)
+    taken = {name.casefold() for name in existing}
     n = 1
-    while f"{stem} {n}" in taken:
+    while f"{stem} {n}".casefold() in taken:
         n += 1
     return f"{stem} {n}"
 
@@ -408,7 +408,7 @@ def map_field_to_points(src_xys: np.ndarray, src_tris: np.ndarray,
     """Values of a source per-vertex field at the destination points.
 
     Returns ``(values, method)``. ``method`` is ``"identical"`` when both
-    meshes are the same vertex for vertex (the usual case: a what-if only
+    meshes are the same vertex for vertex (the usual case: a scenario only
     changes physics, so the mesher sees the same geometry), ``"linear"``
     for linear interpolation over the source triangles, and ``"nearest"``
     when that isn't possible. Points off the source mesh take the nearest
@@ -519,7 +519,7 @@ def _verdict(base: float | None, new: float | None, direction,
     return "better" if good else "worse"
 
 
-def _row_key(r: dict) -> tuple:
+def node_key(r: dict) -> tuple:
     return (r.get("role"), r.get("designator"), r.get("terminal"),
             r.get("pad"), r.get("net"), r.get("layer_id"),
             round(float(r.get("x_mm") or 0.0), 4),
@@ -528,17 +528,17 @@ def _row_key(r: dict) -> tuple:
 
 def compare_node_rows(base_rows: list[dict], scen_rows: list[dict],
                       metric: str = "drop") -> list[dict]:
-    """Join base and what-if node rows and score ``metric`` on each.
+    """Join base and scenario node rows and score ``metric`` on each.
 
     Each output row carries the base row's identity fields plus ``base``,
     ``whatif``, ``delta`` and ``verdict``. Rows present on only one side
     keep ``None`` for the other."""
     direction = next((m[4] for m in COMPARE_METRICS if m[0] == metric), -1)
-    scen_by_key = {_row_key(r): r for r in scen_rows}
+    scen_by_key = {node_key(r): r for r in scen_rows}
     out: list[dict] = []
     seen: set[tuple] = set()
     for r in base_rows:
-        k = _row_key(r)
+        k = node_key(r)
         seen.add(k)
         s = scen_by_key.get(k)
         b_val = r.get(metric)
@@ -659,7 +659,7 @@ _BOARD_WIDE_KEYS = frozenset({"copper_loss_w", "max_temp_rise_c"})
 def headline_rail(key: str, base: dict, scen: dict) -> tuple[str, str]:
     """``(rail text, tooltip)`` saying which rail a headline is about.
 
-    A worst case names the what-if's rail, adding the base's when the worst
+    A worst case names the scenario's rail, adding the base's when the worst
     case moved to another rail; failures list every failing rail; loss and
     temperature are board-wide. Summaries recorded before rails were
     tracked give ``"-"``."""
@@ -673,14 +673,14 @@ def headline_rail(key: str, base: dict, scen: dict) -> tuple[str, str]:
             return ("none" if none else "-"), ""
         return ", ".join(rails), (
             f"Base fails on: {', '.join(base.get('fails_rails') or []) or 'none'}"
-            f"\nWhat-if fails on: "
+            f"\nScenario fails on: "
             f"{', '.join(scen.get('fails_rails') or []) or 'none'}")
     s_rail = scen.get(f"{key}_rail")
     b_rail = base.get(f"{key}_rail")
     s_node = scen.get(f"{key}_node")
     b_node = base.get(f"{key}_node")
     tip = (f"Base: {b_node or '?'} on {b_rail or '?'}\n"
-           f"What-if: {s_node or '?'} on {s_rail or '?'}")
+           f"Scenario: {s_node or '?'} on {s_rail or '?'}")
     if not s_rail and not b_rail:
         return "-", ""
     if s_rail and b_rail and s_rail != b_rail:

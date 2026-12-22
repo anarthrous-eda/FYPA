@@ -14,6 +14,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import QMenu, QToolButton
 
+from fypa.viewer.chevrons import ChevronToolButton
 from fypa.viewer.prefs import _THEME_QS_APP, _THEME_QS_ORG
 from fypa.viewer.theme import _T
 
@@ -65,7 +66,7 @@ class _ProductModeMixin:
     def _build_product_mode_chip(self) -> None:
         """A small button at the right-hand end of the menu bar showing the
         mode, with a menu to switch."""
-        btn = QToolButton(self.menuBar())
+        btn = ChevronToolButton(self.menuBar())
         btn.setPopupMode(QToolButton.InstantPopup)
         btn.setAutoRaise(True)
         btn.setFocusPolicy(Qt.NoFocus)
@@ -101,15 +102,14 @@ class _ProductModeMixin:
         mode = self._product_mode()
         t = _T()
         colour = t["accent"] if mode == "ac" else t["fg_muted"]
-        btn.setText(f"  {MODE_LABELS[mode]}  ▾")
+        btn.setText(MODE_LABELS[mode])
         btn.setToolTip(f"{MODE_TITLES[mode]}. Click to switch mode.")
         btn.setStyleSheet(
             f"QToolButton {{ color: {colour}; font-weight: bold;"
             f" border: 1px solid {colour}; border-radius: 3px;"
             # 1 px more margin on top than below: sits 1 px lower, level
             # with the Global Focus chip beside it.
-            f" padding: 1px 6px; margin: 3px 6px 1px 6px; }}"
-            f"QToolButton::menu-indicator {{ image: none; width: 0; }}")
+            f" padding: 1px 6px; margin: 3px 6px 1px 6px; }}")
         for m, act in getattr(self, "_product_mode_actions", {}).items():
             act.setChecked(m == mode)
 

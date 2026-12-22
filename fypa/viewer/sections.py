@@ -1,16 +1,18 @@
 """Board sidebar groups, independent of individual layers' visibility."""
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout, QToolButton
+from PySide6.QtWidgets import QHBoxLayout
+
 from fypa.viewer import prefs, viewer_icons
+from fypa.viewer.chevrons import ChevronToolButton
 from fypa.viewer.theme import _T
 
 
-class SectionButton(QToolButton):
+class SectionButton(ChevronToolButton):
     def __init__(self, title, glyph, body):
         super().__init__()
         self.body = body
-        self.title = title
+        self.setText(title)
         self.glyph = glyph
         self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.setCheckable(True)
@@ -26,7 +28,6 @@ class SectionButton(QToolButton):
 
     def restyle(self):
         self.setIcon(viewer_icons.icon(self.glyph, _T()["accent"]))
-        self.setText(self.title + ("  ▾" if self.isChecked() else "  ▸"))
         self.setStyleSheet("QToolButton {background: transparent; border: none; font-weight:600;}")
         if self.isChecked() and self.body.isWindow():
             # Not in the sidebar yet (the button is made before section()

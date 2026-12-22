@@ -390,7 +390,7 @@ class _SettingsTabMixin:
             'design\'s <a href="quality">solve quality and model</a> in '
             "<b>Properties</b> under <i>Analysis</i>. Run, copper sensitivity "
             "and performance settings apply from the next solve. To try "
-            "changes without replacing the result, use <b>What-If</b> on "
+            "changes without replacing the result, use <b>Scenarios</b> on "
             "the board.")
         intro.setWordWrap(True)
         if not launcher:
@@ -903,7 +903,7 @@ class _SettingsTabMixin:
             "- Skip value-only re-solves (default): run it after every solve "
             "that meshes - a design's first solve, or one with new copper, "
             "vias or mesh size - and skip it when a solve reuses the previous "
-            "mesh and only values change (a What-If, a load-scale case, a "
+            "mesh and only values change (a scenario, a load-scale case, a "
             "Re-run after changing a current, voltage or resistance).\n"
             "- Off: never run it.\n"
             "A skipped check is not a pass: the report says \"Skipped\" and "
@@ -1372,7 +1372,7 @@ class _SettingsTabMixin:
         intro = QLabel(
             "The base result is solved with these. Change a value, then "
             "press <b>Re-run Solver</b> (or Run). To try alternatives "
-            "without changing the base, use the <b>What-If</b> button on "
+            "without changing the base, use the <b>Scenarios</b> button on "
             "the board."
         )
         intro.setWordWrap(True)

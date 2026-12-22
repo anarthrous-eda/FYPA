@@ -1,6 +1,6 @@
-"""What-If via punching: add vias to the selected scenario by clicking copper.
+"""Scenario via punching: add vias to the selected scenario by clicking copper.
 
-Viewer mode, 2D Board, What-If panel open, base result on screen. The
+Viewer mode, 2D Board, Scenarios panel open, base result on screen. The
 "Punch vias" button in the panel arms the tool:
 
 * a click on copper adds one via on that copper's net, sized and spanned
@@ -10,7 +10,7 @@ Viewer mode, 2D Board, What-If panel open, base result on screen. The
 * a click on a via the scenario already added removes it.
 
 A via may land in another net's pour or plane: the solve repours it with a
-clearance hole (the panel's Clearance, per what-if, starting at the board's
+clearance hole (the panel's Clearance, per scenario, starting at the board's
 PlaneClearance rule). A via that would carry no current (its net has copper
 on fewer than two of its layers), touch another net's tracks, pads or fixed
 regions, or overlap another via is refused with the reason in a toast - see
@@ -40,12 +40,13 @@ from PySide6.QtWidgets import (
 
 from fypa import whatif as W
 from fypa import whatif_vias as WV
+from fypa.viewer.chevrons import ChevronToolButton
 
 
 class _WhatIfPunchMixin:
-    """Punch-vias tool for the What-If panel (see the module docstring)."""
+    """Punch-vias tool for the Scenarios panel (see the module docstring)."""
 
-    # Badge, marker fill and button accent: the What-If orange.
+    # Badge, marker fill and button accent: the Scenario orange.
     _PUNCH_COLOR = "#ff9a3c"
     _PUNCH_DRILL_COLOR = "#1a1a1a"
     # Smallest on-screen size of a punched-via marker (px) when zoomed out.
@@ -53,7 +54,7 @@ class _WhatIfPunchMixin:
     _PUNCH_DEFAULT_PITCH_MM = 1.0
 
     _PUNCH_TIP = (
-        "Add vias to the selected what-if by clicking copper on the Board "
+        "Add vias to the selected scenario by clicking copper on the Board "
         "(2D). Click: one via. Drag: a grid of vias at the pitch below. "
         "Click a via you added to remove it. Esc stops. Each via copies the "
         "nearest via on that net.")
@@ -61,7 +62,7 @@ class _WhatIfPunchMixin:
     # --- panel ---------------------------------------------------------------
 
     def _build_whatif_punch_row(self, lay) -> None:
-        """Punch vias / Pitch / Clear, added to the What-If panel."""
+        """Punch vias / Pitch / Clear, added to the Scenarios panel."""
         self._whatif_punch_armed = False
         self._whatif_punch_drawn_sig = ()
         row = QHBoxLayout()
@@ -82,7 +83,7 @@ class _WhatIfPunchMixin:
         self._whatif_punch_pitch = pitch
         row.addWidget(pitch)
         clear = QPushButton("Clear")
-        clear.setToolTip("Remove every via this what-if added.")
+        clear.setToolTip("Remove every via this scenario added.")
         clear.clicked.connect(self._on_whatif_punch_clear)
         self._whatif_punch_clear_btn = clear
         row.addWidget(clear)
@@ -121,7 +122,7 @@ class _WhatIfPunchMixin:
         self._whatif_punch_refresh_types()
 
         # Repour clearance: the hole each added via cuts in other nets'
-        # pours and planes. Per what-if; defaults to the board's rule.
+        # pours and planes. Per scenario; defaults to the board's rule.
         row2 = QHBoxLayout()
         row2.addWidget(QLabel("Clearance"))
         clr = QDoubleSpinBox()
@@ -134,7 +135,7 @@ class _WhatIfPunchMixin:
             "Gap between an added via's pad and other nets' copper. Pours "
             "and planes the via passes through are repoured with a hole "
             "this much larger than the pad. Starts at the board's "
-            "PlaneClearance rule; changing it clears the what-if's result. "
+            "PlaneClearance rule; changing it clears the scenario's result. "
             "On an internal plane the hole is never smaller than that rule.")
         clr.valueChanged.connect(self._on_whatif_punch_clearance_changed)
         self._whatif_punch_clearance_spin = clr
@@ -151,15 +152,15 @@ class _WhatIfPunchMixin:
         row3 = QHBoxLayout()
         self._whatif_punch_undo_btn = QPushButton("Undo")
         self._whatif_punch_undo_btn.setToolTip(
-            "Undo the last change to this what-if's vias (Ctrl+Z).")
+            "Undo the last change to this scenario's vias (Ctrl+Z).")
         self._whatif_punch_undo_btn.clicked.connect(
             lambda: self._whatif_punch_undo())
         self._whatif_punch_redo_btn = QPushButton("Redo")
         self._whatif_punch_redo_btn.setToolTip("Redo (Ctrl+Y).")
         self._whatif_punch_redo_btn.clicked.connect(
             lambda: self._whatif_punch_undo(redo=True))
-        exp = QToolButton()
-        exp.setText("Export   ")
+        exp = ChevronToolButton()
+        exp.setText("Export")
         exp.setPopupMode(QToolButton.InstantPopup)
         exp.setToolTip(
             "The added vias with their net, X / Y (as the design tool shows "
@@ -190,7 +191,7 @@ class _WhatIfPunchMixin:
         table.setWordWrap(False)
         table.verticalHeader().setDefaultSectionSize(20)
         table.setToolTip(
-            "This what-if's added vias. Click a row to show it on the "
+            "This scenario's added vias. Click a row to show it on the "
             "Board; double-click X or Y to type a new position (it must "
             "still pass the placement rules). I is the via's current from "
             "the last run.")
@@ -205,10 +206,10 @@ class _WhatIfPunchMixin:
         if sig is not None:
             sig.connect(self._on_whatif_punch_band)
 
-    # --- from the Fixes tab: "Try as what-if" -------------------------------
+    # --- from the Fixes tab: "Try as scenario" -------------------------------
     #
     # An "Add via" fix names an existing via another one beside it would
-    # help. Trying it makes a what-if with that via punched beside it - a copy
+    # help. Trying it makes a scenario with that via punched beside it - a copy
     # of it (size, span, fill), at the first spot on rings around it that
     # passes the same rules as a hand-placed via - and runs it, so the real
     # change at the load sits next to the tab's first-order estimate.
@@ -240,24 +241,24 @@ class _WhatIfPunchMixin:
         return placed, problems
 
     def _whatif_try_fixes(self, opps, load_label: str = "") -> bool:
-        """Make (and run) a what-if from the Fixes tab's selected "Add via"
+        """Make (and run) a scenario from the Fixes tab's selected "Add via"
         fixes. Returns True when one was made."""
         opps = [o for o in opps if getattr(o, "kind", "") == "via"]
         if not opps:
             return False
         if getattr(self, "_editor_mode", False):
             self.statusBar().showMessage(
-                "Leave Edit Mode to try a fix as a what-if.", 5000)
+                "Leave Edit Mode to try a fix as a scenario.", 5000)
             return False
         if getattr(self, "_whatif_running_id", None) is not None:
             self.statusBar().showMessage(
-                "Wait for the what-if solve to finish.", 5000)
+                "Wait for the scenario solve to finish.", 5000)
             return False
-        if getattr(self, "_whatif_view", "base") == "whatif":
-            # The fixes were ranked for the what-if's result; one may sit
-            # beside a via only that what-if has. A what-if builds on base.
+        if getattr(self, "_whatif_view", "base") != "base":
+            # The fixes were ranked for the scenario's result; one may sit
+            # beside a via only that scenario has. A scenario builds on base.
             self.statusBar().showMessage(
-                "These fixes are for the what-if's result - show Base and "
+                "These fixes are for the scenario's result - show Base and "
                 "run the fixes report again to try one.", 7000)
             return False
         self._init_whatif_state()
@@ -274,7 +275,7 @@ class _WhatIfPunchMixin:
         placed, problems = self._whatif_vias_beside(opps, s)
         if not placed:
             self.statusBar().showMessage(
-                "No what-if made: " + "; ".join(problems) + ".", 8000)
+                "No scenario made: " + "; ".join(problems) + ".", 8000)
             return False
         # Summed first-order estimates: optimistic when fixes share a path.
         est = sum(float(o.value_v) for o, _v in placed)
@@ -332,7 +333,7 @@ class _WhatIfPunchMixin:
         return out
 
     def _fill_whatif_punch_table(self) -> None:
-        """List the selected what-if's added vias (refilled only when they,
+        """List the selected scenario's added vias (refilled only when they,
         or their currents, changed - so an edit in progress isn't lost)."""
         table = getattr(self, "_whatif_punch_table", None)
         if table is None:
@@ -455,7 +456,7 @@ class _WhatIfPunchMixin:
         _sol, md = self._whatif_base_pair()
         folder = Path(str((md or {}).get("prjpcb_path") or ".")).parent
         safe = "".join(c if c.isalnum() or c in " -_" else "_"
-                       for c in s.name).strip() or "what-if"
+                       for c in s.name).strip() or "scenario"
         path_str, _ = QFileDialog.getSaveFileName(
             self, "Save added vias", str(folder / f"{safe} vias.csv"),
             "CSV (*.csv);;All files (*)", options=_file_dialog_options())
@@ -563,10 +564,10 @@ class _WhatIfPunchMixin:
     def _whatif_punch_blocker(self) -> str:
         """Why the tool can't be used right now, or ``""``."""
         if getattr(self, "_editor_mode", False):
-            return "Leave Edit Mode to punch vias into a what-if."
-        # No what-if selected is fine: arming makes one ("Vias 1").
+            return "Leave Edit Mode to punch vias into a scenario."
+        # No scenario selected is fine: arming makes one ("Vias 1").
         if getattr(self, "_whatif_running_id", None) is not None:
-            return "Wait for the what-if solve to finish."
+            return "Wait for the scenario solve to finish."
         if not self._whatif_base_is_solved():
             return "Solve the design first."
         if self._whatif_context() != "board":
@@ -603,7 +604,7 @@ class _WhatIfPunchMixin:
         self._sync_whatif_punch_undo_buttons()
         self._sync_whatif_punch_drag()
         self._fill_whatif_punch_table()
-        # Panel opened / closed, another what-if selected or deleted: the
+        # Panel opened / closed, another scenario selected or deleted: the
         # markers on the Board follow.
         if self._whatif_punch_marker_sig() != getattr(
                 self, "_whatif_punch_drawn_sig", None):
@@ -619,7 +620,7 @@ class _WhatIfPunchMixin:
                 self.statusBar().showMessage(blocker, 5000)
                 on = False
         if on and self._whatif_selected() is None:
-            # Nothing to punch into yet: a vias-only what-if.
+            # Nothing to punch into yet: a vias-only scenario.
             s = W.WhatIfScenario(name=W.unique_name(
                 [x.name for x in self._whatifs], stem="Vias"))
             self._whatifs.append(s)
@@ -628,7 +629,7 @@ class _WhatIfPunchMixin:
             self._refresh_whatif_panel()
         if on:
             # Punching works on the base copper in 2D: put both on screen.
-            self._whatif_ensure_base()
+            self._whatif_ensure_base(keep_selection=True)
             box = getattr(self, "view_3d_box", None)
             if box is not None and box.isChecked():
                 box.setChecked(False)
@@ -654,6 +655,8 @@ class _WhatIfPunchMixin:
                 "drag for a grid, click an added via to remove it. "
                 "Esc stops.", 8000)
         self._refresh_whatif_punch_markers()
+        if getattr(self, "_whatif_view_chip", None) is not None:
+            self._update_whatif_banner()
 
     def _whatif_punch_disarm(self) -> None:
         if getattr(self, "_whatif_punch_armed", False):
@@ -758,7 +761,7 @@ class _WhatIfPunchMixin:
         return out
 
     def _whatif_punch_clearance(self, s=None) -> float:
-        """Repour clearance (mm) for ``s`` (default: the selected what-if):
+        """Repour clearance (mm) for ``s`` (default: the selected scenario):
         its own value, else the board's PlaneClearance rule."""
         s = s if s is not None else self._whatif_selected()
         if s is not None and s.via_clearance_mm is not None:
@@ -827,15 +830,15 @@ class _WhatIfPunchMixin:
     # drag, as for an editor SOURCE / SINK). It keeps its net, size and span;
     # it follows the cursor while the spot passes the placement rules and
     # holds at the last spot that did. A press released without moving is a
-    # click, which removes the via. A move clears the what-if's result.
+    # click, which removes the via. A move clears the scenario's result.
 
     # Cursor travel (px) before a press on a via counts as a drag.
     _PUNCH_DRAG_PX = 3.0
 
     def _whatif_punch_drag_available(self) -> bool:
         """Punched vias can be dragged whenever they're shown on the 2D
-        Board's base view - the What-If panel open there, outside Edit
-        Mode, no what-if solve running - whether or not Punch vias is on,
+        Board's base view - the Scenarios panel open there, outside Edit
+        Mode, no scenario solve running - whether or not Punch vias is on,
         just as an editor SOURCE / SINK marker can always be dragged."""
         if getattr(self, "_editor_mode", False):
             return False
@@ -954,8 +957,8 @@ class _WhatIfPunchMixin:
         """``(distance², text)`` for an added via under ``(x, y)``, else
         ``None`` - the base result on screen has no such via.
 
-        Base view (What-If panel open): the via's net, size and span.
-        Difference view: its current and voltage from the what-if's own
+        Base view (Scenarios panel open): the via's net, size and span.
+        Difference view: its current and voltage from the scenario's own
         result (only its added vias are sampled), then its size and span."""
         box = getattr(self, "view_3d_box", None)
         if box is not None and box.isChecked():
@@ -992,7 +995,7 @@ class _WhatIfPunchMixin:
         text = self._format_via_hover_text(best[1])
         if not text:
             return None
-        text = "added via (what-if) " + text.removeprefix("via ")
+        text = "added via (scenario) " + text.removeprefix("via ")
         md = diff.get("metadata") or {}
         r = best[1]
         if md.get("vias"):
@@ -1018,7 +1021,7 @@ class _WhatIfPunchMixin:
     @staticmethod
     def _whatif_added_via_rows(solution, metadata) -> list[dict]:
         """Via rows (as the Vias tab computes them) for the vias the
-        what-if added - the last ``count`` entries of its ``vias``."""
+        scenario added - the last ``count`` entries of its ``vias``."""
         md = metadata or {}
         n = int((md.get(WV.METADATA_KEY) or {}).get("count") or 0)
         vias = list(md.get("vias") or [])
@@ -1196,7 +1199,7 @@ class _WhatIfPunchMixin:
 
     # --- undo / redo ---------------------------------------------------------
     #
-    # Per what-if: each change to its added vias (place, grid, move, remove,
+    # Per scenario: each change to its added vias (place, grid, move, remove,
     # clear, a typed X / Y) is one step. A step restores the vias AND, when
     # nothing was run or re-tuned since, the result state they had - so
     # undoing a slip after a run brings the run back rather than "not run".
@@ -1245,7 +1248,7 @@ class _WhatIfPunchMixin:
         self._refresh_whatif_punch_markers()
 
     def _whatif_punch_undo_available(self) -> bool:
-        """Ctrl+Z / Ctrl+Y act on punched vias while the What-If panel is
+        """Ctrl+Z / Ctrl+Y act on punched vias while the Scenarios panel is
         open on the Board outside Edit Mode."""
         return (not getattr(self, "_editor_mode", False)
                 and getattr(self, "_whatif_open", {}).get("board", False)
@@ -1253,7 +1256,7 @@ class _WhatIfPunchMixin:
                 and getattr(self, "_whatif_running_id", None) is None)
 
     def _whatif_punch_undo(self, redo: bool = False) -> bool:
-        """Undo (or redo) the selected what-if's last via change. Returns
+        """Undo (or redo) the selected scenario's last via change. Returns
         False when there was nothing to do."""
         if not self._whatif_punch_undo_available():
             return False
@@ -1287,6 +1290,8 @@ class _WhatIfPunchMixin:
 
     def _whatif_punch_changed(self, s) -> None:
         """The scenario's vias changed: its result no longer belongs to it."""
+        if getattr(self, "_whatif_base", None) is not None:
+            self._whatif_set_view("base")
         if s.status != W.STATUS_NOT_RUN:
             s.status = W.STATUS_NOT_RUN
             s.summary = {}
@@ -1304,7 +1309,7 @@ class _WhatIfPunchMixin:
 
     def _whatif_punch_shown(self):
         """The scenario whose added vias the Board shows, or ``None``:
-        the selected one, while the What-If panel is open on the Board."""
+        the selected one, while the Scenarios panel is open on the Board."""
         if not getattr(self, "_whatif_open", {}).get("board", False):
             return None
         if getattr(self, "_editor_mode", False):
@@ -1312,20 +1317,28 @@ class _WhatIfPunchMixin:
         s = self._whatif_selected() if hasattr(self, "_whatifs") else None
         return s if s is not None and s.added_vias else None
 
-    def _whatif_punch_marker_sig(self) -> tuple:
+    def _punch_marker_runs(self):
+        if (getattr(self, "_whatif_view", "base") == "swipe"
+                and self._whatif_open.get("board") and not getattr(self, "_editor_mode", False)):
+            ref = self._board_reference_scenario()
+            if ref and ref.added_vias:
+                yield ref, "left"
         s = self._whatif_punch_shown()
-        if s is None:
-            return ()
-        return (s.id, self._whatif_punch_clearance(s),
-                tuple((v.x_mm, v.y_mm, v.diameter_mm) for v in s.added_vias))
+        if s:
+            yield s, "right"
+
+    def _whatif_punch_marker_sig(self) -> tuple:
+        return tuple((side, s.id, self._whatif_punch_clearance(s),
+                      tuple((v.x_mm, v.y_mm, v.diameter_mm) for v in s.added_vias))
+                     for s, side in self._punch_marker_runs())
 
     def _whatif_punch_marker_groups(self) -> list:
-        """Pad + drill markers for the selected scenario's added vias, shown
-        while the What-If panel is open on the Board."""
+        """Show each scenario's added pads and drills on its side of Swipe."""
         self._whatif_punch_drawn_sig = self._whatif_punch_marker_sig()
-        s = self._whatif_punch_shown()
-        if s is None:
-            return []
+        return [group for s, side in self._punch_marker_runs()
+                for group in self._punch_markers_for(s, side)]
+
+    def _punch_markers_for(self, s, side):
         from fypa.gl_mesh_viewer import MarkerGroup
         xs = np.array([v.x_mm for v in s.added_vias], dtype=np.float64)
         ys = np.array([v.y_mm for v in s.added_vias], dtype=np.float64)
@@ -1340,17 +1353,17 @@ class _WhatIfPunchMixin:
                         symbol="o", size=14, edge_color=self._PUNCH_COLOR,
                         edge_width=1.2, world_diameters_mm=keep,
                         min_pixel_diameter=self._PUNCH_MIN_PX * 1.4,
-                        occludable=False),
+                        occludable=False, swipe_side=side),
             MarkerGroup(xs=xs, ys=ys, zs=zs, color=self._PUNCH_COLOR,
                         symbol="o", size=10, edge_color="#000000",
                         edge_width=1.0, world_diameters_mm=pads,
                         min_pixel_diameter=self._PUNCH_MIN_PX,
-                        occludable=False),
+                        occludable=False, swipe_side=side),
             MarkerGroup(xs=xs, ys=ys, zs=zs, color=self._PUNCH_DRILL_COLOR,
                         symbol="o", size=4, edge_color=self._PUNCH_DRILL_COLOR,
                         edge_width=0.0, world_diameters_mm=holes,
                         min_pixel_diameter=self._PUNCH_MIN_PX * 0.4,
-                        occludable=False),
+                        occludable=False, swipe_side=side),
         ]
 
     def _refresh_whatif_punch_markers(self) -> None:

@@ -28,6 +28,13 @@ Tick **Also save the numbers as JSON** to write `<name>.json` next to the
 report - the same results as data, for comparing two revisions or checking
 them in a script.
 
+Tick **Include the scenarios** to add the whole-board comparison to the
+executive summary and JSON. The table shows changes from the base, worst
+signed drop, change in drop, minimum margin, copper loss and status.
+Run any missing or out-of-date scenarios before export to include their
+numbers. The report does not launch solves. The verdict still applies
+to the base design.
+
 ## 8.2 How the report reads
 
 **1 · Executive summary.** A banner states the outcome plainly - *1 of 5

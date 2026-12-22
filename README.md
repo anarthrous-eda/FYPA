@@ -21,7 +21,7 @@ A Gerber package works too, for DC.
   worst case, and per-via currents.
 - Regulators (LDO and switching) with their input and output rails solved
   together, plus series parts such as fuses, ferrites and sense resistors.
-- What-If scenarios: change copper weight, temperature or via plating and
+- Named scenarios let you change copper weight, temperature or via plating and
   compare with the base design.
 - A design report (HTML or PDF) with pass / fail rules, usable in CI.
 
@@ -126,13 +126,13 @@ Editor edits are stored in a small `.fypa` project file beside the board, so
 they (and the linked solve) survive a save / reopen and never modify the
 Altium source files. See [Sources and sinks in the FYPA editor](docs/user-guide/02-sources-and-sinks-editor.md).
 
-## What-If scenarios
+## Scenarios
 
-Once a design is solved, a What-If re-solves it with a change (copper
-weight, temperature, via plating or fill, the electro-thermal model) and
-compares the result with the base: a difference heatmap, the headline
-changes per rail, and a per-pin table marked better or worse. See the
-[What-If guide](docs/user-guide/09-what-if-scenarios.md).
+Choose **New scenario…** to try copper thickness, temperature, via plating,
+fill, thermal settings or extra vias. Press **F5**, then compare the same
+pin across runs or choose **Compare on Board** to swipe between the base and
+scenario. **Change from design** maps the signed difference. See the
+[Scenarios guide](docs/user-guide/09-what-if-scenarios.md).
 
 ## KiCad designs
 
@@ -256,7 +256,7 @@ another tool (such as FYSA) can map ports to parts. Give it the design: it
 uses the design's last solve in FYPA's cache (solve in the viewer first),
 and the AC setup saved beside the design. A `.fypa` project or a solution
 pickle from `solve` works too. `--level quasi|plane` gives the plane-pair
-model with position-dependent transfer impedance, `--case` a saved what-if.
+model with position-dependent transfer impedance, `--case` a saved AC impedance case.
 Omit `--rail` to list the rails.
 
 A lone Altium `.PcbDoc` is accepted in place of the `.PrjPcb` when you

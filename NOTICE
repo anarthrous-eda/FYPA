@@ -121,3 +121,12 @@ Open CASCADE Technology (OCCT)
             as separate, replaceable files in a FYPA build). cascadio's wheel
             also bundles Microsoft's C++ runtime (msvcp140), under the Visual
             C++ Redistributable terms.
+
+--------------------------------------------------------------------------------
+FYTA (CuTree Designs, AGPL-3.0-or-later, revision ee12e84)
+--------------------------------------------------------------------------------
+The Scenarios workflow follows FYTA's scenarios_tab.py and scenario_setup.py.
+fypa/viewer/swipe.py and fypa/viewer/whatif_chip.py adapt its swipe.py and
+scenario_indicator.py. fypa/gl_mesh_viewer.py incorporates its mesh clipping
+from fyta/viewer/fypa_copies/gl_mesh_viewer.py. fypa/viewer/chevrons.py adapts
+the menu arrows in fyta/viewer/bench_widgets.py and fypa_copies/table_export.py.

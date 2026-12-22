@@ -73,7 +73,7 @@ def test_output_file_gets_the_tables(monkeypatch, capsys, tmp_path):
 
 
 def test_a_case_that_cannot_run_is_named(monkeypatch, capsys, tmp_path):
-    """The What-If rows need the Sandbox board. Without it the run says so
+    """The Scenario rows need the Sandbox board. Without it the run says so
     after the count, in the file as well, rather than just counting fewer."""
     monkeypatch.setattr(coverage, "_sandbox_path", lambda: None)
     assert coverage.whatif_scaling() == []
@@ -83,11 +83,11 @@ def test_a_case_that_cannot_run_is_named(monkeypatch, capsys, tmp_path):
     assert cli.main(["validate"]) == 0
     last = capsys.readouterr().out.rstrip().splitlines()[-2:]
     assert last[0].startswith("2 checks, 0 outside")
-    assert last[1].startswith("NOT RUN: What-If scaling (4 checks)")
+    assert last[1].startswith("NOT RUN: Scenario scaling (4 checks)")
     dest = tmp_path / "v.md"
     assert cli.main(["validate", "--output", str(dest)]) == 0
-    assert "NOT RUN: What-If" in capsys.readouterr().out
-    assert "NOT RUN: What-If" in dest.read_text(encoding="utf-8")
+    assert "NOT RUN: Scenario" in capsys.readouterr().out
+    assert "NOT RUN: Scenario" in dest.read_text(encoding="utf-8")
 
 
 def test_everything_runs_when_the_example_is_present():

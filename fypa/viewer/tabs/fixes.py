@@ -87,7 +87,7 @@ class _FixesTabMixin:
         rl.addWidget(self.fixes_summary)
         self.fixes_table = self._fixes_table(_FIX_COLUMNS)
         self.fixes_table.setWordWrap(True)
-        # Several "Add via" fixes can be tried together in one what-if.
+        # Several "Add via" fixes can be tried together in one scenario.
         self.fixes_table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.fixes_table.itemSelectionChanged.connect(
             self._on_fixes_fix_selected)
@@ -103,7 +103,7 @@ class _FixesTabMixin:
         rl.addWidget(self.fixes_table, 1)
 
         try_row = QHBoxLayout()
-        self.fixes_try_btn = QPushButton("Try as what-if")
+        self.fixes_try_btn = QPushButton("Try as scenario")
         self.fixes_try_btn.setToolTip(self._FIXES_TRY_TIP)
         self.fixes_try_btn.clicked.connect(self._on_fixes_try_as_whatif)
         self.fixes_try_btn.setEnabled(False)
@@ -433,14 +433,14 @@ class _FixesTabMixin:
         self._refresh_roi_highlights()
         self._sync_fixes_try_button()
 
-    # --- try a fix as a what-if ---------------------------------------------------
+    # --- try a fix as a scenario ---------------------------------------------------
 
     _FIXES_TRY_TIP = (
-        "Make a what-if with a via punched beside each selected Add via fix "
+        "Make a scenario with a via punched beside each selected Add via fix "
         "(a copy of that via, at the nearest free spot) and run it, to see "
         "the real change next to the estimate. Ctrl- or Shift-click to "
         "select several. Widen and Add layer fixes change copper shapes, "
-        "which a what-if can't.")
+        "which a scenario can't.")
 
     def _selected_via_fixes(self) -> list:
         opps = getattr(self._roi_result, "opportunities", None) or []
@@ -457,23 +457,23 @@ class _FixesTabMixin:
         editor = bool(getattr(self, "_editor_mode", False))
         blocked = self._fixes_try_blocked()
         btn.setEnabled(n > 0 and not editor and not blocked)
-        btn.setText("Try as what-if" if n <= 1
-                    else f"Try {n} vias as a what-if")
+        btn.setText("Try as scenario" if n <= 1
+                    else f"Try {n} vias as a scenario")
         btn.setToolTip(self._FIXES_TRY_TIP + (
             "\n\nLeave Edit Mode first." if editor else
             f"\n\n{blocked}" if blocked else
             "" if n else "\n\nSelect an Add via fix."))
 
     def _fixes_try_blocked(self) -> str:
-        """Why the fixes on screen can't become a what-if, or ``""``.
+        """Why the fixes on screen can't become a scenario, or ``""``.
 
-        A what-if is built on the base design. While a What-If's own result
+        A scenario is built on the base design. While a Scenario's own result
         is shown, these fixes are ranked for THAT result - a suggestion can
-        sit beside a via the what-if punched, which the base doesn't have.
-        (The Difference view shows the base, so its fixes are fine.)"""
-        if getattr(self, "_whatif_view", "base") == "whatif":
-            return ("These fixes are for the what-if's result. Show Base in "
-                    "the What-If panel and run the report again to try one.")
+        sit beside a via the scenario punched, which the base doesn't have.
+        The comparison views also keep the scenario active."""
+        if getattr(self, "_whatif_view", "base") != "base":
+            return ("These fixes are for the scenario's result. Show Base in "
+                    "the Scenarios panel and run the report again to try one.")
         return ""
 
     def _on_fixes_try_as_whatif(self) -> None:
@@ -492,8 +492,8 @@ class _FixesTabMixin:
         fixes = self._selected_via_fixes()
         menu = QMenu(self)
         act = menu.addAction(
-            "Try as what-if" if len(fixes) <= 1
-            else f"Try {len(fixes)} vias as a what-if",
+            "Try as scenario" if len(fixes) <= 1
+            else f"Try {len(fixes)} vias as a scenario",
             self._on_fixes_try_as_whatif)
         act.setEnabled(bool(fixes)
                        and not getattr(self, "_editor_mode", False)

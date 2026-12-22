@@ -51,7 +51,7 @@ class _EditorModeMixin:
 
     def _build_editor_overlay_buttons(self) -> None:
         """Create the editor-mode toggle, the source / sink free-marker
-        buttons, the setup pair and the What-If toggle as overlay children
+        buttons, the setup pair and the Scenario toggle as overlay children
         of the GL viewer, pinned top-left by
         :meth:`_position_editor_overlays`. (Run is on the tab row, on
         every tab: :meth:`_build_solve_button`.) The
@@ -130,14 +130,14 @@ class _EditorModeMixin:
         sbtn.hide()
         self._board_autosetup_btn = sbtn
 
-        # What-If panel toggle - under Edit. Viewer mode only:
+        # Scenarios panel toggle - under Edit. Viewer mode only:
         # hidden (and the panel closed) while editor mode is on.
         wbtn = QPushButton(self._gl_viewer)
         wbtn.setIconSize(QSize(16, 16))
         wbtn.setCheckable(True)
         wbtn.setCursor(Qt.PointingHandCursor)
         wbtn.setToolTip(
-            "Show / hide the What-If panel (W): try a change - copper "
+            "Show / hide the Scenarios panel (W): try a change - copper "
             "weight, temperature, via plating - and compare it with this "
             "result. Not available in editor mode.")
         wbtn.toggled.connect(
@@ -146,7 +146,7 @@ class _EditorModeMixin:
 
         # The column buttons are icon-only squares that reveal their label
         # after a short hover (widen, then show the text) and shrink back on
-        # leave: Edit and What-If in viewer mode; Auto setup in editor
+        # leave: Edit and Scenario in viewer mode; Auto setup in editor
         # mode. The edit toggle reveals
         # nothing in editor mode, where it leads the marker row and would
         # widen over the SOURCE / SINK buttons. The label stands in for the
@@ -159,12 +159,12 @@ class _EditorModeMixin:
             btn: HoverExpander(btn, lambda: "Edit Mode", viewing),
             self._board_autosetup_btn: HoverExpander(
                 self._board_autosetup_btn, lambda: "Auto setup…", editing),
-            wbtn: HoverExpander(wbtn, lambda: "What-If", always),
+            wbtn: HoverExpander(wbtn, lambda: "Scenarios", always),
         }
         self._restyle_editor_overlay_buttons()
         self._position_editor_overlays()
 
-    # What-If button colour per theme (pastel orange).
+    # Scenarios button colour per theme (pastel orange).
     _WHATIF_ORANGE_DARK = "#f4b47c"
     _WHATIF_ORANGE_LIGHT = "#e08a45"
 
@@ -245,7 +245,7 @@ class _EditorModeMixin:
     def _sync_editor_toggle_look(self, force: bool = False) -> None:
         """Give the editor toggle its per-mode look - a 34 x 34 icon-only
         square either way. Viewer mode: the theme's pastel blue accent,
-        styled like the What-If square it heads the column of,
+        styled like the Scenario square it heads the column of,
         widening on hover to reveal "Edit Mode" (hover_expand). Editor mode:
         accent-filled while checked, leading the SOURCE / SINK marker row.
         Skips the restyle when the mode hasn't changed since the last call,
@@ -433,10 +433,10 @@ class _EditorModeMixin:
 
     def _position_editor_overlays(self) -> None:
         """Pin the overlay buttons to the GL viewer's top-left corner, as a
-        column: Edit, then What-If (viewer mode). In editor
+        column: Edit, then Scenario (viewer mode). In editor
         mode the top row is the square edit toggle plus the SOURCE / SINK
         marker buttons, with Auto setup beneath
-        it and What-If hidden. Safe before the widgets exist (no-op); wired to every
+        it and Scenario hidden. Safe before the widgets exist (no-op); wired to every
         GL-viewer resize via :meth:`eventFilter`."""
         gl = getattr(self, "_gl_viewer", None)
         btn = getattr(self, "_editor_toggle_btn", None)
@@ -458,7 +458,7 @@ class _EditorModeMixin:
             exp.reset_if_inactive()
         stack = (abtn, wbtn)
         # Every button in the column is an icon-only square (Edit and
-        # What-If in viewer mode; Auto setup in editor mode, matching the
+        # Scenario in viewer mode; Auto setup in editor mode, matching the
         # marker row above it).
         column = [b for b in stack if b is not None and not b.isHidden()]
         if not editing:
@@ -898,7 +898,7 @@ class _EditorModeMixin:
                 logging.getLogger(__name__).exception(
                     "auto-naming isolated copper regions failed")
             self._refresh_net_table()
-        # The What-If panel is viewer-mode only: entering the editor closes
+        # The Scenarios panel is viewer-mode only: entering the editor closes
         # it (its button is hidden by _position_editor_overlays below).
         if self._editor_mode:
             self._set_whatif_panel_visible(False, where="board")

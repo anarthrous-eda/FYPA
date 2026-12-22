@@ -388,6 +388,13 @@ class _Builder:
             out.append(self.findings(grey, link=True))
         if not main and not grey:
             out.append(self.P("No issues found.", "muted"))
+        if r.scenarios:
+            out.append(CondPageBreak(35 * mm))
+            out.append(self.P("Scenarios", "h3"))
+            rows = [[e(cell) for cell in row] for row in H.scenario_cells(r)]
+            out.append(self.table(H.SCENARIO_HEADINGS, rows, [25, 49, 19, 19, 20, 19, 21],
+                                  right={2, 3, 4, 5}, compact=True))
+            out.append(self.note(H.SCENARIO_NOTE))
         return out
 
     def rail_table(self) -> Table:

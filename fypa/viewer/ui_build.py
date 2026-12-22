@@ -97,6 +97,7 @@ _TAB_SPECS: tuple[TabSpec, ...] = (
             modes=("ac",)),
     TabSpec("_impedance_tab_index", "_build_impedance_tab", "Impedance",
             resets=(("_impedance_populated", False),), modes=("ac",)),
+    TabSpec("_scenarios_tab_index", "_build_scenarios_tab", "Scenarios"),
     TabSpec("_messages_tab_index", "_build_messages_tab", "Messages",
             rebuild_resets=(("_messages_signaller", None),
                             ("_messages_listener", None))),
@@ -926,7 +927,8 @@ class _UiBuildMixin:
                       idx("_bridges_tab_index"),
                       idx("_capmodels_tab_index")],
                      caption="SETUP", key="setup", tone="accent"),
-            TabGroup([idx(attr) for attr, _stack in self._RESULT_TABS],
+            TabGroup([idx(attr) for attr, _stack in self._RESULT_TABS]
+                     + [idx("_scenarios_tab_index")],
                      caption="RESULTS", key="results", tone="dim"),
             # Straight after the results, one group gap along - not pushed
             # to the far right, where they were easy to miss.

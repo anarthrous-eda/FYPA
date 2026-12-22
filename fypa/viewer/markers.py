@@ -156,8 +156,8 @@ class _MarkerOverlayMixin:
                 col_chunks.append(np.broadcast_to(rgb, (n, 3)).copy())
                 rel_chunks.append(rel)
 
-        if self._outlines_btn.isOn():
-            for lp in layer_probes:
+        def _emit_layers(probes):
+            for lp in probes:
                 phys = lp.get("physical", "")
                 qc = QColor(self._layer_color_for(phys))
                 rgb = np.array([qc.redF(), qc.greenF(), qc.blueF()],
@@ -174,13 +174,21 @@ class _MarkerOverlayMixin:
                     continue
                 _emit(segs, self._layer_render_z(phys), rgb)
 
+        split = None
+        reference = getattr(self, "_scenario_mesh", None)
+        if self._outlines_btn.isOn():
+            if reference is not None and self._whatif_view == "swipe":
+                _emit_layers(reference._layer_probes)
+                split = sum(len(chunk) for chunk in pos_chunks)
+            _emit_layers(layer_probes)
+
             # Stub copper has no FEM solution and is absent from
             # layer_probes, but the user still expects to see the same
             # layer-coloured outline around it (it's real copper). Walk
             # metadata['stubs'] using the same visible-layer + rail-net
             # filter that _push_stubs applies, so the outline overlay
             # tracks exactly what the grey fill is showing.
-            if self.metadata is not None:
+            if reference is None and self.metadata is not None:
                 stubs = self.metadata.get("stubs") or []
                 if stubs:
                     visible_layer_ids: dict[int, str] = {}
@@ -215,6 +223,7 @@ class _MarkerOverlayMixin:
                 np.concatenate(pos_chunks, axis=0),
                 np.concatenate(col_chunks, axis=0),
                 np.concatenate(rel_chunks, axis=0) if relief_on else None,
+                **({"swipe_split": split} if split is not None else {}),
             )
         else:
             self._gl_viewer.clear_outlines()

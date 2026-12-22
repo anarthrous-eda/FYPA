@@ -284,8 +284,11 @@ def _build_app_stylesheet(mode: str) -> str:
         f"                         border-top: 2px solid {t['tab_bar_setup']};"
         f"                         padding-top: 5px; }}"
         f"QTabBar::tab:hover {{ background-color: {t['bg_hover']}; }}"
+        # Use Qt's drop-down placement (FYTA 86dafc9). Fusion's menu style
+        # would align the selected row over the control instead.
         f"QComboBox {{ background-color: {t['bg_input']}; color: {t['fg']};"
-        f"             border: 1px solid {t['border']}; padding: 3px 6px; }}"
+        f"             border: 1px solid {t['border']}; padding: 3px 6px;"
+        f"             combobox-popup: 0; }}"
         f"QComboBox QAbstractItemView {{ background-color: {t['bg_input']};"
         f"                               color: {t['fg']};"
         f"                               selection-background-color: {t['bg_selection']};"

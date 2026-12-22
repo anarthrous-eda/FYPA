@@ -1063,12 +1063,12 @@ class _BridgesTabMixin:
         self.vias_warn_only_box.toggled.connect(self._apply_vias_filter)
         filter_row.addWidget(self.vias_warn_only_box)
 
-        # Shown only while a What-If's own result is on screen and it added
+        # Shown only while a Scenario's own result is on screen and it added
         # vias: list just those (they're tinted orange in the table).
         filter_row.addSpacing(12)
-        self.vias_added_only_box = QCheckBox("Added by the what-if only")
+        self.vias_added_only_box = QCheckBox("Added by the scenario only")
         self.vias_added_only_box.setToolTip(
-            "Show only the vias this what-if punched onto the board. They "
+            "Show only the vias this scenario punched onto the board. They "
             "are tinted orange in the table; the rest are the board's own.")
         self.vias_added_only_box.toggled.connect(self._apply_vias_filter)
         self.vias_added_only_box.setVisible(False)
@@ -1198,11 +1198,11 @@ class _BridgesTabMixin:
         ACTION_COL = 0
         NET_COL = 1
 
-        # Vias a What-If punched (its result on screen): tinted, and
-        # filterable with "Added by the what-if only".
+        # Vias a Scenario punched (its result on screen): tinted, and
+        # filterable with "Added by the scenario only".
         self._vias_added_idx = self._vias_added_by_whatif(rows)
         added_bg = QBrush(QColor(255, 154, 60, 70))
-        added_tip = (f"Added by the what-if “{self._vias_whatif_name()}” "
+        added_tip = (f"Added by the scenario “{self._vias_whatif_name()}” "
                      "- not on the board.")
 
         self.vias_table.setSortingEnabled(False)
@@ -1390,19 +1390,19 @@ class _BridgesTabMixin:
             f"{visible} via(s) shown of {self.vias_table.rowCount()} total - "
             f"{warn_visible} at or above {self._via_current_warn_a:g} A")
         if added:
-            summary += f" - {added_visible} added by the what-if"
+            summary += f" - {added_visible} added by the scenario"
         self.vias_summary_label.setText(summary)
 
     def _vias_whatif_name(self) -> str:
         s = getattr(self, "_whatif_selected", lambda: None)()
-        return s.name if s is not None else "what-if"
+        return s.name if s is not None else "scenario"
 
     def _vias_added_by_whatif(self, rows: list[dict]) -> set[int]:
-        """Indexes into ``rows`` of the vias a What-If punched - only while
-        that what-if's own result is on screen (its metadata records how
-        many of its last ``vias`` it added). Empty for the base, the
-        Difference view (which shows the base) and plain results."""
-        if getattr(self, "_whatif_view", "base") != "whatif":
+        """Indexes into ``rows`` of the vias a Scenario punched - only while
+        that scenario's own result is on screen (its metadata records how
+        many of its last ``vias`` it added). Both comparison modes keep
+        the scenario active. Empty for the base and plain results."""
+        if getattr(self, "_whatif_view", "base") == "base":
             return set()
         from fypa.whatif_vias import METADATA_KEY
         md = self.metadata or {}

@@ -86,7 +86,7 @@ and every tab shows only that rail until you leave:
   counts on the tab names are for that rail.
 - **Topology and Properties** - only the sources, sinks, regulators and
   series parts on that rail.
-- **What-If** comparison - only that rail's nodes; the headline numbers
+- **Scenarios** comparison - only that rail's nodes; the headline numbers
   are worked out from those (copper loss and temperature rise are whole-
   board figures, so they are left out).
 - **Editor mode** - only that rail's copper can be clicked, and the P
@@ -190,7 +190,7 @@ The Properties tab holds everything that defines **this design's solve**.
   replaces the base result with one solved from the new values.
   **Reset to defaults** puts back the values a newly opened design would
   start with. To try an alternative *without* changing the base, make a
-  What-If instead ([Section 9](09-what-if-scenarios.md)). The capacitor
+  Scenarios instead ([Section 9](09-what-if-scenarios.md)). The capacitor
   loop inductance settings are on the **Capacitors** tab, under the table.
 - **Right - design report** (read-only): what the solver was actually
   given - extracted record counts, the copper stackup, physics
@@ -348,7 +348,7 @@ labelled input/output ports; wires connect ports that share the same net.
 This is **not** the PCB layout; for spatial placement use the Board tab.
 
 The icon-only squares at the diagram's top-left are **Auto setup** and
-**What-If**; rest the mouse on one
+**Scenarios**; rest the mouse on one
 for a moment and it widens to show its name. **Run** is at the
 right-hand end of the tab row, as on every tab.
 
@@ -479,8 +479,8 @@ right-hand end of the tab row, as on every tab.
   part with several FYPA directives (one per rail) gets a picker above the
   form. **Apply** updates the diagram straight away; **Run** on the
   tab row re-solves.
-- **What-If** (under **Auto setup…**; or **W**) -
-  shows the What-If panel on the right of this tab, the same panel as on
+- **Scenarios** (under **Auto setup…**; or **W**) -
+  shows the Scenarios panel on the right of this tab, the same panel as on
   the Board. It shares that side with the part sidebar and the add panel:
   whichever you opened last is shown. Open / closed is remembered separately for the
   Board and Topology tabs. Opening it leaves editor mode, and clicking a
@@ -501,7 +501,7 @@ it or a REGULATOR whose output it is; click a **grey tag** (a rail with
 no sinks) to add a SINK. To add **another** sink to a rail that already
 has one, click its dashed blue **`+ SINK (n)`** handle under the last
 sink. Each opens an **add panel** on the right of the diagram, in place of
-the part sidebar or What-If, so you stay on the Topology tab. It is the
+the part sidebar or Scenarios, so you stay on the Topology tab. It is the
 [Sources & Sinks tab](#53-the-sources--sinks-tab)'s form for one new row
 on that net, with the part auto setup would pick, when it is confident,
 and its values filled in. A new sink is never preset to a part already on
@@ -649,7 +649,7 @@ the sink, scores nothing.
 
 The report doesn't run when you open the tab - click **Run fixes
 report**. It stays up until the solution changes (a re-solve or a
-what-if), then the button comes back. *Show fixes for …* on the Nodes
+scenario), then the button comes back. *Show fixes for …* on the Nodes
 tab runs it straight away.
 
 - **Sinks** (left) - every SINK, worst first, by how much of its drop
@@ -669,17 +669,16 @@ tab runs it straight away.
   Fixes that would run into another net's copper are greyed and listed
   last. Click **Go** to jump to a fix on the heatmap.
 
-**Try as what-if** (or right-click a fix) turns the selected **Add via**
-fixes into a What-If and runs it, so the real change sits next to the
+**Try as scenario** (or right-click a fix) turns the selected **Add via**
+fixes into a scenario and runs it, so the real change sits next to the
 estimate. Each gets a copy of its via (drill, pad, layers and fill) at the
 nearest free spot beside it, found with the same rules as punching a via by
 hand (see 9.3). Ctrl- or Shift-click several to try them together in one
-What-If. The What-If's notes keep the tab's estimate, and its comparison
+scenario. Its notes keep the tab's estimate, and its comparison
 shows what the solve made of it. A fix with no free spot nearby is
 reported and left out. Widen and Add layer fixes change copper shapes,
-which a What-If can't. While the What-If panel shows a What-If's own
-result, the Fixes tab ranks fixes for that result, so **Try as what-if**
-is off there: show **Base** and run the report again first.
+which a scenario can't. When a scenario is active, the Fixes tab ranks fixes for that result.
+To use **Try as scenario**, choose **Base design** and run the report again.
 
 **Show fixes on the heatmap** draws every fix of the selected sink over
 whatever mode the heatmap is in - a line along an edge to widen, a dashed
@@ -754,8 +753,8 @@ bottom of the window.
   that current and power balance after a solve: *Every solve*, *Skip
   value-only re-solves* (the default) or *Off*. A value-only re-solve is one
   that keeps the mesh of the solve before it because only values changed (a
-  load current, a voltage, a resistance, a copper thickness), such as many
-  What-Ifs. A design's first solve, and any solve that meshes again, is
+  load current, a voltage, a resistance, a copper thickness), as in many
+  scenarios. A design's first solve, and any solve that meshes again, is
   checked. A skipped check is not a pass: the design report says *Skipped*
   and why. What it costs is in
   [Validation](../validation.md#when-the-self-check-runs-and-what-it-costs).

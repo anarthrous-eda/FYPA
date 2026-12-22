@@ -19,13 +19,13 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QListWidgetItem,
-    QToolButton,
     QWidget,
 )
 
 from fypa.via_kinds import BOARD_VIA_KINDS, VIA_KIND_LABELS
 from fypa.viewer import copper_tris as _copper_tris
 from fypa.viewer import truetype_text as _truetype_text
+from fypa.viewer.chevrons import ChevronToolButton
 from fypa.viewer.diagnostics import (
     _MESH_FAILURE_MARKER_RADIUS_MM,
     _mesh_failure_marker_xy,
@@ -565,11 +565,14 @@ class _OverlayPanelMixin:
         if via_kinds:
             # Fold / unfold the via-kind sub-rows.
             is_open = bool(self._overlay_state[key].get("kinds_open"))
-            fold_btn = QToolButton()
+            fold_btn = ChevronToolButton()
             fold_btn.setAutoRaise(True)
             fold_btn.setCursor(Qt.PointingHandCursor)
             fold_btn.setFocusPolicy(Qt.NoFocus)
-            fold_btn.setText("▾" if is_open else "▸")
+            fold_btn.setAccessibleName("Via types")
+            fold_btn.setCheckable(True)
+            fold_btn.setChecked(is_open)
+            fold_btn.setFixedSize(18, 18)
             fold_btn.setToolTip("Hide the via types" if is_open
                                 else "List the via types (through, blind, "
                                      "buried, micro)")

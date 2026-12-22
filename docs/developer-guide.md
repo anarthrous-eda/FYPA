@@ -222,7 +222,10 @@ fypa/                    Application package:
     report_export.py       Reports > Generate Report… dialog and export flow
     settings_tab.py        Settings tab (shared with the launcher) and the
                            Properties tab's editable solve inputs
-    whatif_panel.py        What-If panel: run, show, difference, compare
+    scenarios_tab.py       Scenarios overview, design selector and Properties editing
+    scenario_mesh.py       Independent base mesh for Swipe and change maps
+    swipe.py               Keyboard and pointer control for the divider
+    whatif_panel.py        Scenario sidebar, project results and solver lifecycle
     launcher.py, app.py    Launcher window and the main() entry point
     project_open.py        Opening projects / solutions / Altium imports
     solve_worker.py        Background solve + cap-loop workers, solve cache
@@ -241,7 +244,7 @@ fypa/                    Application package:
   navlib_camera.py       NavLib camera adapter for the SpaceMouse
   log_buffer.py          In-memory log capture for the Messages tab
   lean_solution.py       Compact numeric solution (cache / pickle payload)
-  whatif.py              What-If scenario model, merge onto the base,
+  whatif.py              Scenario model, merge onto the base,
                          mesh-to-mesh mapping and row comparison (Qt-free)
 pdnsolver/               Vendored fork of padne (FEM solver + mesher)
 packaging/               PyInstaller spec, build script, Altium launcher

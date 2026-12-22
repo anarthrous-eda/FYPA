@@ -97,9 +97,11 @@ def test_only_a_solve_that_reuses_the_mesh_is_skipped(loaded):
     assert _solve(loaded, 0.7, size=0.9) == VALUE_ONLY
 
 
-def test_new_sheet_conductance_on_the_same_mesh_is_value_only(loaded):
-    """Copper thickness changes values, not geometry: the solver keeps the
-    mesh and rebuilds the Laplacian."""
+@pytest.mark.parametrize("available, reuse", [(8 << 30, True), ((8 << 30) - 1, False)])
+def test_new_sheet_conductance_on_the_same_mesh_is_value_only(loaded, monkeypatch, available, reuse):
+    """A copper thickness scenario can reuse the mesh with sufficient memory.
+    The solver deliberately remeshes below its 8 GiB threshold."""
+    monkeypatch.setattr(S, "_available_memory", lambda: available)
     problem, *_ = L.build_problem(loaded)
     assert not S.solve(problem, mesher_config=_config()).solver_info.mesh_reused
     thicker = dataclasses.replace(problem, layers=[
@@ -111,7 +113,7 @@ def test_new_sheet_conductance_on_the_same_mesh_is_value_only(loaded):
             dataclasses.replace(c, layer=conn.get(id(c.layer), c.layer))
             for c in net.connections]) for net in problem.networks])
     # Same nodes in both: the elements refer to the connections' node ids.
-    assert S.solve(thicker, mesher_config=_config()).solver_info.mesh_reused
+    assert S.solve(thicker, mesher_config=_config()).solver_info.mesh_reused is reuse
 
 
 def test_every_solve_and_off(loaded, monkeypatch):

@@ -100,6 +100,13 @@ class ReportDialog(QDialog):
             "Appendix (setup, stackup, every pin, capacitors, messages)")
         self.appendix_check.setChecked(settings.include_appendix)
         grid.addWidget(self.topology_check, row, 1)
+        self.scenarios_check = QCheckBox("Include the scenarios")
+        self.scenarios_check.setEnabled(bool(getattr(parent, "_whatifs", None)))
+        self.scenarios_check.setChecked(settings.include_scenarios)
+        self.scenarios_check.setToolTip(
+            "Compare current results with the base. Other scenarios show their status. "
+            "Generating a report does not start new solves.")
+        grid.addWidget(self.scenarios_check, row, 2)
         grid.addWidget(self.appendix_check, row + 1, 1, 1, 2)
         root.addWidget(content)
 
@@ -173,6 +180,7 @@ class ReportDialog(QDialog):
                       if cb.isChecked()],
             include_appendix=self.appendix_check.isChecked(),
             include_topology=self.topology_check.isChecked(),
+            include_scenarios=self.scenarios_check.isChecked(),
             author=self.author_edit.text().strip(),
             revision=self.revision_edit.text().strip(),
         )
@@ -206,7 +214,7 @@ class _ReportExportMixin:
     """Reports > Generate Report… on :class:`PdnViewer`."""
 
     def _on_menu_export_report(self) -> None:
-        # The report documents the base design, not a what-if on screen.
+        # Checks and verdict always use the base, even with scenario rows.
         self._whatif_ensure_base()
         if self.solution is None or not self._has_solve_results():
             QMessageBox.information(
@@ -407,17 +415,18 @@ class _ReportExportMixin:
         from fypa.project_file import with_marker_names
 
         project = getattr(self, "_project", None)
-        solution = self.solution
+        solution, base_metadata = self._whatif_base_pair()
+        scenarios = self._scenario_report_rows() if settings.include_scenarios else []
         # Free markers appear under their names, not their EDIT_<id> keys.
         metadata = with_marker_names(
-            self.metadata, project.editor_directives if project else None)
+            base_metadata, project.editor_directives if project else None)
         stale = bool(getattr(self, "_solve_stale", False))
         # The .fypa says "gerber" for a Gerber import; Altium and KiCad
         # designs are told apart by the solve's metadata / design path.
         from fypa.design_source import GERBER
         from fypa.design_source import source_kind as _design_kind
         source_kind = (GERBER if getattr(project, "source_kind", None) == GERBER
-                       else _design_kind(self.metadata))
+                       else _design_kind(base_metadata))
 
         def _work():
             # Worker thread: build_report and the renderers touch no widgets.
@@ -426,6 +435,7 @@ class _ReportExportMixin:
                     solution, metadata, settings, decoupling=decoupling,
                     decoupling_note=decoupling_note, solve_stale=stale,
                     messages=messages, source_kind=source_kind)
+                report.scenarios = scenarios
                 return write_report(report, path, fmt,
                                     json_sidecar=json_sidecar)
             except Exception:

@@ -78,6 +78,19 @@ def _hide_net(t, net):
         t.setRowHidden(r, t.item(r, 1).text() == net)
 
 
+def test_export_menu_has_a_painted_arrow_and_opens_at_the_button(qapp, monkeypatch):
+    from fypa.viewer.chevrons import ChevronPushButton
+
+    table, export = _table(qapp)
+    anchors = []
+    monkeypatch.setattr(export, "open_menu", anchors.append)
+    button = export.make_button()
+    assert isinstance(button, ChevronPushButton)
+    assert button.text() == "Export table"
+    button.click()
+    assert anchors == [button]
+
+
 def test_columns_skip_the_action_cell(qapp):
     t, exp = _table(qapp)
     assert exp.header_labels() == ["Net", "L (nH)", "I (A)", "R", "Use"]

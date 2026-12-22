@@ -76,6 +76,7 @@ class ReportSettings:
     author: str = ""
     revision: str = ""
     top_vias: int = 5
+    include_scenarios: bool = False
 
     def to_dict(self) -> dict:
         return dataclasses.asdict(self)
@@ -333,6 +334,9 @@ class Report:
     # power balance, clamped triangles. ``None`` on a report built without
     # one; its ``status`` is "not checked" for a solve saved without it.
     self_check: SelfCheck | None = None
+    # Independent from the base-design checks and verdict. This includes
+    # the reference row first and never contains mesh or project paths.
+    scenarios: list[dict] = field(default_factory=list)
 
     @property
     def all_findings(self) -> list[Finding]:

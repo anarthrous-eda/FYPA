@@ -1,4 +1,4 @@
-"""What-If via punching: the placement rules, the GL gesture, and the tool.
+"""Scenario via punching: the placement rules, the GL gesture, and the tool.
 
 The rules (:mod:`fypa.whatif_vias`) decide whether a click may become a via
 and what it copies; the GL viewer turns a 2D left-drag into a grid sweep
@@ -696,7 +696,7 @@ def test_difference_view_hover_reports_an_added_vias_whatif_current(viewer):
                          "current": 0.42, "v_top": 0.987}])
     d2, text = viewer._whatif_added_via_hover(2.1, 2.0)
     assert d2 == pytest.approx(0.01)
-    assert text == "added via (what-if) 0.42 A, 0.987 V"
+    assert text == "added via (scenario) 0.42 A, 0.987 V"
     assert viewer._whatif_added_via_hover(5.0, 5.0) is None
 
 
@@ -726,7 +726,7 @@ def test_the_real_hover_handler_goes_through_the_via_hover_part():
 def test_added_via_hover_is_only_for_the_difference_view(viewer):
     _diff_view(viewer, [{"x_mm": 2.0, "y_mm": 2.0, "diameter_mm": 0.5,
                          "current": 0.42}])
-    viewer._whatif_view = "whatif"   # the what-if's own rows cover it there
+    viewer._whatif_view = "whatif"   # the scenario's own rows cover it there
     assert viewer._whatif_added_via_hover(2.0, 2.0) is None
 
 
@@ -797,7 +797,7 @@ def test_base_view_hover_names_an_added_vias_properties(viewer):
         "added via GND, 0.25 / 0.5 mm, Top → Bottom (through)")
 
 
-# --- a vias-only what-if ----------------------------------------------------
+# --- a vias-only scenario ----------------------------------------------------
 
 def test_run_refuses_a_whatif_with_nothing_changed(viewer, monkeypatch):
     import fypa.viewer.whatif_panel as P
@@ -1022,7 +1022,7 @@ def test_the_list_shows_current_after_a_run(viewer, monkeypatch):
     assert viewer._whatif_punch_table.item(0, 5).text() == "0.731"
 
 
-# --- Fixes tab: Try as what-if ----------------------------------------------------
+# --- Fixes tab: Try as scenario ----------------------------------------------------
 
 def _fix(x=0.0, y=0.0, net="GND", kind="via", value=0.0004):
     from fypa.copper_roi import Opportunity
@@ -1075,7 +1075,7 @@ def test_a_fix_with_no_free_spot_is_reported(tried):
     # The microvia type joins Top and L2; GND has no copper on L2 here.
     assert not tried._whatif_try_fixes([_fix(-10.0, -4.0)])
     msg = tried.toasts.messages[-1]
-    assert "No what-if made" in msg and "no current" in msg
+    assert "No scenario made" in msg and "no current" in msg
     assert tried.runs == []
 
 
@@ -1089,15 +1089,18 @@ def test_only_add_via_fixes_become_whatifs(tried):
 def test_trying_fixes_ranked_for_a_whatifs_result_is_refused(tried):
     tried._whatif_view = "whatif"
     assert not tried._whatif_try_fixes([_fix()])
-    assert "for the what-if's result" in tried.toasts.messages[-1]
+    assert "for the scenario's result" in tried.toasts.messages[-1]
     assert tried.runs == []
     import fypa.altium_viewer as V
     assert V.PdnViewer._fixes_try_blocked(tried)
-    tried._whatif_view = "diff"                        # shows the base
+    for view in ("diff", "swipe"):
+        tried._whatif_view = view
+        assert V.PdnViewer._fixes_try_blocked(tried)
+    tried._whatif_view = "base"
     assert V.PdnViewer._fixes_try_blocked(tried) == ""
 
 
-# --- Vias tab: which vias the what-if added ---------------------------------------
+# --- Vias tab: which vias the scenario added ---------------------------------------
 
 def test_vias_tab_knows_which_rows_a_whatif_added(viewer):
     import fypa.altium_viewer as V
@@ -1109,72 +1112,77 @@ def test_vias_tab_knows_which_rows_a_whatif_added(viewer):
     rows = [{"x_mm": 0.0, "y_mm": 0.0, "net": "GND"},       # board's own
             {"x_mm": 3.0, "y_mm": 3.0, "net": "GND"},       # added
             {"x_mm": 2.0, "y_mm": 2.0, "net": "GND"}]       # added
-    viewer._whatif_view = "whatif"
-    assert V.PdnViewer._vias_added_by_whatif(viewer, rows) == {1, 2}
-    # The base and the Difference view (which shows the base) have none.
-    for view in ("base", "diff"):
+    for view in ("whatif", "swipe", "diff"):
         viewer._whatif_view = view
-        assert V.PdnViewer._vias_added_by_whatif(viewer, rows) == set()
+        assert V.PdnViewer._vias_added_by_whatif(viewer, rows) == {1, 2}
+    viewer._whatif_view = "base"
+    assert V.PdnViewer._vias_added_by_whatif(viewer, rows) == set()
     viewer._whatif_view = "whatif"
     del md[WV.METADATA_KEY]                            # a plain result
     assert V.PdnViewer._vias_added_by_whatif(viewer, rows) == set()
 
 
-# --- the menu-bar What-If chip ------------------------------------------------------
+# --- the menu-bar Scenario chip ------------------------------------------------------
 
-def test_chip_text_for_each_view():
-    from fypa.viewer.whatif_chip import whatif_chip_text
-    cap, name, tip = whatif_chip_text("whatif", "Vias 1")
-    assert (cap, name) == ("VIEWING WHAT-IF", "Vias 1")
-    assert "Every tab shows" in tip
-    cap, name, tip = whatif_chip_text("diff", "Vias 1")
-    assert (cap, name) == ("WHAT-IF DIFFERENCE", "Vias 1 − base")
-    assert "other tabs show the BASE" in tip
-    assert whatif_chip_text("base", "Vias 1") == ("", "", "")
-
-
-def test_chip_follows_the_view_and_x_goes_back_to_base(viewer):
+def test_chip_names_each_view_and_returns_to_base(viewer):
+    from PySide6.QtWidgets import QWidget
+    viewer._gl_viewer = QWidget(viewer)
     views = []
-    viewer._whatif_set_view = lambda v, **k: views.append(v)
+    viewer._select_scenario = views.append
     viewer._whatif_view = "whatif"
     viewer._sync_whatif_view_chip()
     chip = viewer._whatif_view_chip
-    assert not chip.isHidden() and chip.caption_text() == "VIEWING WHAT-IF"
-    assert chip.name_text() == viewer.scen.name
-    assert chip.parent() is viewer.menuBar()           # on every tab
+    assert not chip.isHidden() and viewer.scen.name in chip.open_button.text()
+    assert chip.parent() is viewer.menuBar()
     viewer._whatif_view = "diff"
     viewer._sync_whatif_view_chip()
-    assert chip.caption_text() == "WHAT-IF DIFFERENCE"
-    chip.close_button().click()
-    assert views == ["base"]
+    assert "− base design" in chip.banner.text()
+    viewer._whatif_view = "swipe"
+    viewer._sync_whatif_view_chip()
+    assert chip.banner.text().startswith("Base design")
+    chip.base_button.click()
+    assert views == [None]
+    viewer._whatif_selected_id = None
     viewer._whatif_view = "base"
+    viewer._sync_whatif_view_chip()
+    assert not chip.isHidden() and chip.base_button.isHidden()
+    assert "Base design" in chip.open_button.text()
+    chip.menu.aboutToShow.emit()
+    assert chip.menu.actions()[0].isChecked()
+    chip.menu.actions()[1].trigger()
+    assert views == [None, viewer.scen.id]
+    viewer._whatifs.clear()
     viewer._sync_whatif_view_chip()
     assert chip.isHidden()
 
 
 def test_chip_sits_left_of_global_focus(viewer):
     from PySide6.QtWidgets import QWidget
+    viewer._gl_viewer = QWidget(viewer)
     viewer._whatif_view = "whatif"
     viewer._sync_whatif_view_chip()
     chip = viewer._whatif_view_chip
     viewer.menuBar().resize(1200, 30)
     anchor = QWidget(viewer.menuBar())
-    anchor.setGeometry(300, 2, 150, 24)
+    anchor.setGeometry(750, 2, 150, 24)
     anchor.show()
     viewer._position_whatif_view_chip(anchor)
-    assert chip.x() == 300 - chip.width() - 10
+    assert chip.x() == anchor.x() - chip.width() - 10
+    anchor.move(40, 2)
+    viewer._position_whatif_view_chip(anchor)
+    assert chip.x() == 0
 
 
 # --- tables that always fit -----------------------------------------------------
 
 @pytest.mark.parametrize("width", [600, 300, 220, 140])
 def test_fit_columns_table_keeps_the_last_column_in_view(qapp, width):
-    """The What-If comparison bug: shrinking the panel slid Δ off the
+    """The Scenario comparison bug: shrinking the panel slid Δ off the
     right edge. Every column must end inside the viewport at any width."""
     from PySide6.QtWidgets import QTableWidgetItem
     from fypa.viewer.whatif_panel import FitColumnsTable
     t = FitColumnsTable(0, 5, elide_cols=(0, 1))
-    t.setHorizontalHeaderLabels(["Headline", "Rail", "Base", "What-if", "Δ"])
+    t.setHorizontalHeaderLabels(["Headline", "Rail", "Base", "Scenario", "Δ"])
     t.setRowCount(2)
     for r, row in enumerate([
             ("Worst margin to min V", "P1V_PLANE_TEST", "171.9 mV",

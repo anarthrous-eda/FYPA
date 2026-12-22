@@ -11,6 +11,8 @@ from PySide6.QtGui import QColor, QPen
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QToolButton
 from fypa.viewer import prefs
 from fypa.viewer.backdrop import Backdrop
+from fypa.viewer.board_mode_menu import COMPARISON_ICONS, ComparisonGrid
+from fypa.viewer.chevrons import ChevronToolButton
 from fypa.viewer.display import has_temperature_field
 from fypa.viewer.scale_pin import Pin
 from fypa.viewer.theme import _T
@@ -36,7 +38,7 @@ class CanvasControls(QObject):
         self.iso = prefs.view_option("contours", True)
         self.bodies = prefs.view_option("bodies", True)
         gl.set_projection("orthographic" if prefs.view_option("ortho") else "perspective")
-        self.mode = self.button(gl)
+        self.mode = self.button(gl, ChevronToolButton)
         self.more = self.button(gl)
         self.mode.setAccessibleName("Board mode")
         for btn, fill in [(self.mode, self.mode_menu), (self.more, self.more_menu)]:
@@ -83,8 +85,8 @@ class CanvasControls(QObject):
         self.prepare()
         self.sync()
 
-    def button(self, parent):
-        b = QToolButton(parent)
+    def button(self, parent, button_type=QToolButton):
+        b = button_type(parent)
         b.setObjectName("canvasAction")
         b.setIconSize(QSize(22, 22))
         b.setFixedHeight(34)
@@ -200,7 +202,8 @@ class CanvasControls(QObject):
         w.scale_controller.setVisible(solved and not w._plain_copper)
         w._sync_scale_overlay_visible()
         self.ranges.clear()
-        signature = (id(w.solution), w._current_selection(), w._roi_key, w.src_ref_box.isChecked())
+        signature = (id(w.solution), w._whatif_view, id(w._board_reference_pair()[0]),
+                     w._current_selection(), w._roi_key, w.src_ref_box.isChecked())
         if signature != self._signature:
             self.pin.clear()
             self._signature = signature
@@ -223,7 +226,17 @@ class CanvasControls(QObject):
         menu = self.mode.menu()
         menu.clear()
         menu.setToolTipsVisible(True)
-        combo = self.w.mode_combo
+        w = self.w
+        combo = w.mode_combo
+        scenario = w._whatif_selected()
+        if (w._whatif_view != "base" and w._scenario_comparable(scenario)
+                and getattr(w, "_solve_worker", None) is None):
+            from fypa.viewer.scenario_mesh import comparable_layers
+
+            if comparable_layers(w._board_reference_pair(), (w.solution, w.metadata)):
+                grid = ComparisonGrid(menu, w)
+                grid.chosen.connect(self.select)
+                return
         for i in range(combo.count()):
             name = combo.itemText(i)
             act = menu.addAction(icon(MODE_ICONS[name], _T()["accent"]), name)
@@ -231,10 +244,18 @@ class CanvasControls(QObject):
             act.setEnabled(item.isEnabled())
             act.setToolTip(item.toolTip())
             act.setCheckable(True)
-            act.setChecked(i == combo.currentIndex() and not self.w._roi_value_map)
+            act.setChecked(i == combo.currentIndex() and not w._roi_value_map)
             act.triggered.connect(lambda checked=False, n=i: self.select(n))
 
-    def select(self, i):
+    def select(self, i, view="whatif"):
+        current = self.w._whatif_view
+        if current != view and (current in COMPARISON_ICONS or view in COMPARISON_ICONS):
+            # Change both together. Rendering the intermediate field could
+            # leave Swipe or trigger the fallback to Voltage Drop.
+            with QSignalBlocker(self.w.mode_combo):
+                self.w.mode_combo.setCurrentIndex(i)
+            self.w._whatif_set_view(view)
+            return
         if self.w._roi_value_map and i == self.w.mode_combo.currentIndex():
             self.w._clear_roi_value_map()
             self.w._render()
@@ -269,9 +290,16 @@ class CanvasControls(QObject):
         if self.mode.styleSheet() != sheet:
             for widget in (self.mode, self.more, self.bar):
                 widget.setStyleSheet(sheet)
-        self.mode.setText(mode + ((" · " + str(w._roi_key)) if w._roi_value_map else "") + "  ▾")
-        self.mode.setToolTip(self.mode.text() + "  (M / Shift+M)")
+        ref = w._board_reference_scenario()
+        against = ref.name if ref else "Base design"
+        prefix = {"swipe": f"Swipe against {against} · ",
+                  "diff": f"Change from {against} · "}.get(w._whatif_view, "")
+        self.mode.setText(mode + ((" · " + str(w._roi_key)) if w._roi_value_map else ""))
+        self.mode.setToolTip(prefix + self.mode.text() + "  (M / Shift+M)")
+        self.mode.setAccessibleName("Board mode, " + prefix + self.mode.text())
         self.mode.setIcon(icon(MODE_ICONS[mode], t["accent"]))
+        marker = COMPARISON_ICONS.get(w._whatif_view)
+        self.mode.set_trailing_icon(icon(marker, t["accent"]) if marker else None)
         self.more.setIcon(icon("more", t["fg_muted"]))
         self.more.setToolTip("More canvas controls")
         self.more.setAccessibleName("More canvas controls")

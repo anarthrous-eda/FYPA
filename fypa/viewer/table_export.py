@@ -50,7 +50,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-BUTTON_TEXT = "Export table ▾"
+from fypa.viewer.chevrons import ChevronPushButton
+
+BUTTON_TEXT = "Export table"
 
 # Marks the tables put round a number: fallback (~), lower bound (≥), set by
 # hand (✎). Dropped in plain-number mode.
@@ -414,7 +416,7 @@ class TableCsvExport(QObject):
         menu.deleteLater()
 
     def make_button(self) -> QPushButton:
-        btn = QPushButton(BUTTON_TEXT)
+        btn = ChevronPushButton(BUTTON_TEXT)
         btn.setToolTip(
             f"Save the {self._name} table as CSV - the rows the filters "
             "show or all of them, in the current sort order - or copy it "

@@ -126,8 +126,10 @@ def test_overlapping_drills_keep_the_patch(indexers):
     assert not indexers[-1].rings
 
 
-def test_value_only_resolve_keeps_the_rings(indexers):
-    """The cached attachment gives the same feeds to new node objects."""
+@pytest.mark.parametrize("available, cache", [(2 << 30, True), ((2 << 30) - 1, False)])
+def test_value_only_resolve_keeps_the_rings(indexers, monkeypatch, available, cache):
+    """Both cached and uncached via attachments must give identical feeds."""
+    monkeypatch.setattr(S, "_available_memory", lambda: available)
     top, bot = _strips()
     solved = []
     S.free_mesh_assembly_cache()
@@ -135,7 +137,10 @@ def test_value_only_resolve_keeps_the_rings(indexers):
         nets, records = _via((top, bot))
         prob = P.Problem(layers=[top, bot], networks=[*nets, _strip_drive(top, bot, amps)])
         solved.append(_amps(core.Solved(S.solve(prob), [top, bot]), records[0]))
-    assert indexers[1]._attachments is indexers[0]._attachments is not None
+    if cache:
+        assert indexers[1]._attachments is indexers[0]._attachments is not None
+    else:
+        assert indexers[1]._attachments is indexers[0]._attachments is None
     assert [len(i.rings) for i in indexers] == [2, 2]
     assert solved == pytest.approx([1.0, 2.0], abs=1e-6)
 

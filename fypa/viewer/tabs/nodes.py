@@ -186,6 +186,9 @@ class _NodesTabMixin:
         """False while the viewer holds a stub: a load-only import, a design
         still missing directives, or a solve that failed to mesh. A stub's
         layers carry no mesh, so anything sampled from the FEM is blank."""
+        if (getattr(self, "_whatif_selected_id", None)
+                and getattr(self, "_whatif_view", "base") == "base"):
+            return False
         solution = getattr(self, "solution", None)
         if solution is None:
             return False
@@ -224,6 +227,8 @@ class _NodesTabMixin:
 
         if self._has_solve_results():
             return None
+        if getattr(self, "_whatif_selected_id", None):
+            return ("Run Scenario", f"Run the selected scenario to show {shows}.", ACTION_SOLVE)
         if (getattr(self, "metadata", None) or {}).get("mesh_failed"):
             return ("The last solve failed to mesh",
                     "See the Messages tab for the copper it couldn't mesh. "
@@ -376,6 +381,10 @@ class _NodesTabMixin:
                 self._populate_vias_table()
             finally:
                 QApplication.restoreOverrideCursor()
+        elif index == getattr(self, "_scenarios_tab_index", -1):
+            self._refresh_whatif_compare()
+        elif index == getattr(self, "_properties_tab_index", -1):
+            self._sync_scenario_properties()
         elif index == getattr(self, "_sources_sinks_tab_index", -1):
             # Rows from the project; a design not in memory waits for the
             # tab's own Load button rather than loading on a tab switch.

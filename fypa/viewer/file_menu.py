@@ -742,7 +742,7 @@ class _FileMenuMixin:
         copper heat off the GUI thread, let the user tick what to include,
         then write the ``.fyheat`` (:mod:`fypa.fyta_export`)."""
         log = logging.getLogger(__name__)
-        # The base design's run, as the report documents, not a what-if.
+        # The base design's run, as the report documents, not a scenario.
         ensure_base = getattr(self, "_whatif_ensure_base", None)
         if ensure_base is not None:
             ensure_base()
@@ -904,7 +904,11 @@ class _FileMenuMixin:
         first; the worker only sees plain values."""
         if getattr(self, "_project_save_running", False):
             return False
-        self._whatif_ensure_base()
+        if getattr(self, "_scenario_form", None) and not self._scenario_form_valid():
+            return False
+        # Save the base pair even while inspecting a scenario or a comparison.
+        # All editable base inputs stay in their own Properties page.
+        solution, metadata = self._whatif_base_pair()
         proj = self._ensure_project()
         if path is None:
             path = self._project_path
@@ -913,19 +917,15 @@ class _FileMenuMixin:
             if path is None:
                 return False
         path = Path(path)
-        if self.metadata:
-            proj.prjpcb_path = (proj.prjpcb_path
-                                or self.metadata.get("prjpcb_path"))
-            proj.pcbdoc_path = (proj.pcbdoc_path
-                                or self.metadata.get("pcbdoc_path"))
+        if metadata:
+            proj.prjpcb_path = proj.prjpcb_path or metadata.get("prjpcb_path")
+            proj.pcbdoc_path = proj.pcbdoc_path or metadata.get("pcbdoc_path")
         self._store_viewer_settings(proj)
         stackup_entries = self._project_stackup_overrides_for_save()
         if stackup_entries is not None:
             proj.stackup_overrides = stackup_entries
 
         caches = self._project_pickle_paths()
-        solution = self.solution
-        metadata = self.metadata
         saved_whatifs: list[dict] = []
 
         def _work(status):
@@ -945,8 +945,8 @@ class _FileMenuMixin:
             self._bundle_caches_beside_project(
                 proj, path, status=status, caches=caches,
                 solution=solution, metadata=metadata)
-            # What-ifs: copy each result beside the .fypa, then record them.
-            status.begin("Saving what-ifs…")
+            # Scenarios: copy each result beside the .fypa, then record them.
+            status.begin("Saving scenarios…")
             saved_whatifs[:] = self._whatifs_for_save(path)
             proj.what_ifs = list(saved_whatifs)
             status.begin(f"Writing project file ({path.name})…")
@@ -1273,7 +1273,7 @@ class _FileMenuMixin:
                 and self._reload_would_change_nothing(prjpcb_path)
                 and not _ask_reload_unchanged(self, prjpcb_path.name)):
             return
-        # Before the setup is read: a What-If view parks the base aside.
+        # Before the setup is read: a Scenario view parks the base aside.
         self._whatif_ensure_base()
         setup = self._solve_setup_or_none()
         if setup is None:
@@ -1379,14 +1379,17 @@ class _FileMenuMixin:
         ``on_finished(solution, metadata, loaded)`` / ``on_failed(message)``
         / ``on_cancelled()`` replace the default handlers (which swap the
         result into this viewer, or on Cancel return to the launcher). The
-        What-If runner uses them to keep the base result in place.
+        Scenario runner uses them to keep the base result in place.
 
         With ``dialog_width_text`` the pop-up is sized as if it showed that
         text and then shows ``dialog_text``, so it can match another pop-up's
-        width (the What-If runner matches the Solve pop-up)."""
+        width (the Scenario runner matches the Solve pop-up)."""
         if _reject_if_solve_running(self):
             return
-        self._whatif_ensure_base()
+        if getattr(self, "_whatif_running_id", None) or getattr(self, "_scenario_after_base", None):
+            self._whatif_ensure_base(keep_selection=True)
+        else:
+            self._whatif_ensure_base()
         if _reject_if_background_load_running(self):
             return
         if dialog_text is None:
@@ -1452,7 +1455,7 @@ class _FileMenuMixin:
             # An Altium import brings back the setup saved beside the design.
             restore_setup=restore_setup,
             set_aside_setup=set_aside_setup,
-            # What-If punched vias (this solve only).
+            # Scenario punched vias (this solve only).
             added_vias=added_vias,
             via_clearance_mm=via_clearance_mm,
             parent=self,
@@ -1503,6 +1506,7 @@ class _FileMenuMixin:
 
         Fires from ``QThread.finished``, which is guaranteed regardless of
         success/failure, so this is the safe place to free both."""
+        self._scenario_after_base = None
         updater = getattr(self, "_solve_progress_updater", None)
         if updater is not None:
             updater.stop()
@@ -1606,7 +1610,11 @@ class _FileMenuMixin:
         warn_a: float, pct: float, new_settings,
     ) -> None:
         """Solve worker finished - refresh this viewer in place."""
-        self._apply_solve_result(
+        sid = getattr(self, "_scenario_after_base", None)
+        applied = self._apply_solve_result(
             new_solution, metadata, loaded_project, new_settings,
             warn_a, pct, mark_solved_since_save=True,
         )
+        if sid and applied and self._scenario_status(None) == "Solved":
+            self._whatif_after_worker(lambda: self._on_whatif_run()
+                                      if sid == self._whatif_selected_id else None)

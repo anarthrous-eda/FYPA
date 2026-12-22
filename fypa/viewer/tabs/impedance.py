@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fypa.viewer.chevrons import ChevronPushButton
 from fypa.viewer.numeric import _numeric_validator, _NumericCellDelegate, \
     _parse_numeric_text
 from fypa.viewer.tabs.capacitors import _PKG_CANONICAL_ROLE
@@ -132,7 +133,7 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
         case_row = QHBoxLayout()
         self.imp_case_combo = QComboBox()
         self.imp_case_combo.setToolTip(
-            "A what-if: capacitors left off, groups on another candidate "
+            "An AC case: capacitors left off, groups on another candidate "
             "model, virtual capacitors added. Switching needs no plane "
             "re-solve unless it adds a virtual capacitor.")
         self.imp_case_combo.currentIndexChanged.connect(
@@ -547,7 +548,7 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
         self.imp_summary_label.setTextInteractionFlags(
             Qt.TextSelectableByMouse)
         bottom.addWidget(self.imp_summary_label, 1)
-        export_btn = QPushButton("Export ▾")
+        export_btn = ChevronPushButton("Export")
         export_btn.setToolTip("Curves as CSV, the probes' impedance matrix "
                               "as Touchstone, or the case's BOM changes.")
         export_btn.clicked.connect(self._on_imp_export_menu)

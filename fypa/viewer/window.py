@@ -1056,7 +1056,7 @@ class PdnViewer(
                 self._whatif_after_base_solve(project=project,
                                               is_import=is_import)
             except Exception:
-                log.warning("What-If refresh after solve failed",
+                log.warning("Scenario refresh after solve failed",
                             exc_info=True)
             from fypa.viewer.heap import settle_heap
             settle_heap("solve result applied")

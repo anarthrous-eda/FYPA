@@ -6186,7 +6186,7 @@ def build_problem(
         from fypa.whatif_vias import CutFuture, cut_clearances
         active_layers = cut_clearances(active_layers, _cutouts)
         _rest_geom_future = CutFuture(_rest_geom_future, _cutouts)
-        _t_mark = _stage("What-If via clearances", _t_mark)
+        _t_mark = _stage("Scenario via clearances", _t_mark)
     pp_layers: list[_pp.Layer] = []
     layer_by_layer_and_net: dict[tuple[int, int], _pp.Layer] = {}
     stub_pieces_by_pair: dict[tuple[int, int], list] = {}

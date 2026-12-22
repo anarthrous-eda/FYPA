@@ -1,23 +1,9 @@
-"""The What-If panel: try a change, re-solve it, compare against the base.
+"""Scenario editor, Board and Topology sidebar, solve and result switching.
 
-The panel sits on the right of the heatmap, shown / hidden by the What-If
-button on the Board (or W). It is viewer-mode only: entering editor mode
-closes it and hides the button. It lists the saved what-ifs, runs one, and switches the viewer between
-
-* **Base** - the design's own result (what every tab normally shows),
-* **What-if** - the selected what-if's result; every tab follows it and a
-  banner on the heatmap says so, and
-* **Difference** - the base geometry coloured by what-if minus base for the
-  current heatmap mode (red = worse, blue = better).
-
-A what-if is only ever compared with the base. Its result lives in its own
-pickle, so the base solve is never replaced. The scenario model and the
-comparison maths are Qt-free in :mod:`fypa.whatif`.
-
-While a what-if is shown, ``self.solution`` / ``self.metadata`` hold the
-what-if's result and the base pair is parked in ``self._whatif_base``.
-Anything that must act on the base (a solve, a save, editor mode) calls
-:meth:`_whatif_ensure_base` first.
+The selected ID is the editing target even without a result. A solved
+scenario parks the base in _whatif_base and supplies all the result tabs.
+Only Board changes its rendering when comparing the two runs. The internal
+whatif names preserve the original project and result format.
 """
 from __future__ import annotations
 
@@ -57,8 +43,10 @@ from PySide6.QtWidgets import (
 )
 
 from fypa import whatif as W
+from fypa.viewer.chevrons import ChevronToolButton
 from fypa.viewer.editor.pending import RESOLVE_DIALOG_TEXT
 from fypa.viewer.numeric import _numeric_validator, _parse_numeric_text
+from fypa.viewer.scenarios_tab import ScenariosMixin
 from fypa.viewer.theme import _T
 from fypa.viewer.widgets import _ClickAbsorbingPanel, _esc
 
@@ -66,7 +54,7 @@ _log = logging.getLogger(__name__)
 
 # Heatmap modes that can be drawn as a difference.
 _DIFF_MODES = frozenset(
-    {"Voltage", "Voltage Drop", "Current Density", "Power Density"})
+    {"Voltage", "Voltage Drop", "Current Density", "Power Density", "Temperature"})
 # Modes where a HIGHER value is better (so red must mean "went down").
 _HIGHER_IS_BETTER_MODES = frozenset({"Voltage", "Voltage Drop"})
 
@@ -104,14 +92,22 @@ def _fmt_delta(v, scale: float = 1.0) -> str:
 # Scenario editor dialog
 # ---------------------------------------------------------------------------
 
+def _edit_number(value):
+    """Keep every significant digit when a user edits another field or just the notes."""
+    return str(float(value)).removesuffix(".0")
+
+
 class WhatIfDialog(QDialog):
-    """Create / edit one what-if. Every field shows the base value as its
+    """Create / edit one scenario. Every field shows the base value as its
     placeholder; a blank field means "same as base"."""
 
     def __init__(self, parent, scenario: W.WhatIfScenario, base_settings,
-                 stackup_rows: list[dict], existing_names: list[str]) -> None:
+                 stackup_rows: list[dict], existing_names: list[str], *, inline: bool = False) -> None:
         super().__init__(parent)
-        self.setWindowTitle("What-if")
+        self.setWindowTitle("Scenario")
+        if inline:
+            self.setWindowFlags(Qt.Widget)
+        self._inline = inline
         self._scenario = scenario
         self._base = base_settings
         self._rows = stackup_rows
@@ -121,7 +117,11 @@ class WhatIfDialog(QDialog):
 
         top = QFormLayout()
         self.name_edit = QLineEdit(scenario.name)
-        top.addRow("Name", self.name_edit)
+        if inline:
+            self.name_edit.setParent(self)
+            self.name_edit.hide()
+        else:
+            top.addRow("Name", self.name_edit)
         self.notes_edit = QPlainTextEdit(scenario.notes)
         self.notes_edit.setPlaceholderText(
             "Why: e.g. \"cost-down: 1 oz inner layers\" or \"hot enclosure\"")
@@ -131,11 +131,15 @@ class WhatIfDialog(QDialog):
 
         hint = QLabel(
             "Change only what you want to try - blank fields keep the base "
-            "design's value (shown greyed). The what-if is solved with the "
+            "design's value (shown greyed). The scenario is solved with the "
             "same design, directives and mesh as the base.")
         hint.setWordWrap(True)
         hint.setStyleSheet(f"QLabel {{ color: {t['fg_label']}; }}")
-        root.addWidget(hint)
+        if inline:
+            hint.setParent(self)
+            hint.hide()
+        else:
+            root.addWidget(hint)
 
         body = QWidget()
         body_layout = QVBoxLayout(body)
@@ -150,7 +154,7 @@ class WhatIfDialog(QDialog):
             base_val = getattr(base_settings, key, None)
             if kind == "float":
                 w = QLineEdit(
-                    "" if key not in ov else f"{float(ov[key]):.6g}")
+                    "" if key not in ov else _edit_number(ov[key]))
                 w.setValidator(_numeric_validator(self))
                 w.setPlaceholderText(f"{float(base_val):.6g}"
                                      if base_val is not None else "")
@@ -217,7 +221,7 @@ class WhatIfDialog(QDialog):
             base_um = float(row.get("copper_thickness_mm") or 0.0) * 1000.0
             thk = QLineEdit(
                 "" if lid not in scenario.stackup_thickness_mm
-                else f"{scenario.stackup_thickness_mm[lid] * 1000.0:.6g}")
+                else _edit_number(scenario.stackup_thickness_mm[lid] * 1000.0))
             thk.setValidator(_numeric_validator(self))
             thk.setPlaceholderText(f"{base_um:g}")
             thk.setMaximumWidth(90)
@@ -235,7 +239,7 @@ class WhatIfDialog(QDialog):
                     c.setCurrentIndex(0)))
             rho = QLineEdit(
                 "" if lid not in scenario.layer_resistivity
-                else f"{scenario.layer_resistivity[lid]:.6g}")
+                else _edit_number(scenario.layer_resistivity[lid]))
             rho.setValidator(_numeric_validator(self))
             rho.setPlaceholderText(f"{base_rho.get(lid, board_rho):g}")
             rho.setMaximumWidth(80)
@@ -259,7 +263,7 @@ class WhatIfDialog(QDialog):
         body_layout.addWidget(stack_box)
         body_layout.addStretch(1)
 
-        scroll = QScrollArea()
+        self.scroll = scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setWidget(body)
@@ -279,12 +283,21 @@ class WhatIfDialog(QDialog):
         buttons.button(QDialogButtonBox.Ok).setText("Save")
         buttons.accepted.connect(self._on_accept)
         buttons.rejected.connect(self.reject)
-        root.addWidget(buttons)
-        self.resize(640, 680)
+        if inline:
+            buttons.hide()
+            buttons.setParent(self)
+            self.notes_edit.textChanged.connect(lambda: parent._scenario_edited(self))
+            for field in (*self._edits.values(), *self._thk_edits.values(), *self._rho_edits.values()):
+                signal = field.textChanged if isinstance(field, QLineEdit) else field.currentIndexChanged
+                signal.connect(lambda *_: parent._scenario_edited(self))
+        else:
+            root.addWidget(buttons)
+            self.resize(640, 680)
 
         # Changed fields get the same outline as an edited field on the
         # Properties tab (the ``dirty`` property, styled below).
         self.setStyleSheet(
+            f"QLineEdit, QPlainTextEdit {{ placeholder-text-color: {t['fg_hint']}; }}"
             f"QLineEdit[dirty=\"true\"] {{ border: 1px solid {t['warn_fg']}; }}"
             f"QLineEdit[dirty=\"true\"]:focus {{ border: 1px solid "
             f"{t['warn_fg']}; }}"
@@ -307,6 +320,13 @@ class WhatIfDialog(QDialog):
         for edit in (*self._thk_edits.values(), *self._rho_edits.values()):
             edit.textChanged.connect(self._update_dirty)
         self._update_dirty()
+
+    def keyPressEvent(self, event):
+        # A form embedded in Properties must not close on Escape or Return.
+        if self._inline:
+            QWidget.keyPressEvent(self, event)
+        else:
+            super().keyPressEvent(event)
 
     @staticmethod
     def _mark(widget, dirty: bool) -> None:
@@ -368,9 +388,10 @@ class WhatIfDialog(QDialog):
     def _apply(self) -> None:
         name = self.name_edit.text().strip()
         if not name:
-            raise ValueError("Give the what-if a name.")
-        if name in self._existing:
-            raise ValueError(f"There is already a what-if called {name!r}.")
+            raise ValueError("Give the scenario a name.")
+        if name != self._scenario.name and name.casefold() in {
+                "base design", *(n.casefold() for n in self._existing)}:
+            raise ValueError(f"There is already a scenario called {name!r}.")
         overrides: dict[str, object] = {}
         for key, label, _unit, kind in W.TUNABLE_FIELDS:
             w = self._edits[key]
@@ -418,7 +439,8 @@ class WhatIfDialog(QDialog):
             if um <= 0:
                 raise ValueError(f"Layer {lid} thickness must be > 0 µm.")
             if abs(um / 1000.0 - base_thk.get(lid, -1.0)) > 1e-7:
-                thick[lid] = um / 1000.0
+                old = self._scenario.stackup_thickness_mm.get(lid)
+                thick[lid] = old if old is not None and old * 1000.0 == um else um / 1000.0
         rho: dict[int, float] = {}
         base_rho = dict(getattr(
             self._base, "layer_copper_resistivity_20c_microohm_cm",
@@ -442,7 +464,7 @@ class WhatIfDialog(QDialog):
             if abs(val - layer_base) > 1e-12 and text != f"{layer_base:g}":
                 rho[lid] = val
         s = self._scenario
-        # A what-if may be saved with nothing changed here: its change can
+        # A scenario may be saved with nothing changed here: its change can
         # be vias punched on the Board afterwards. It can't be RUN with
         # nothing to compare, though.
         if (self.run_requested
@@ -463,6 +485,7 @@ class WhatIfDialog(QDialog):
             s.status = W.STATUS_NOT_RUN
             s.summary = {}
             s.base_fingerprint = None
+            s.error = ""
         self.inputs_changed = changed
 
 
@@ -511,11 +534,12 @@ class FitColumnsTable(QTableWidget):
         avail = vw - num_w
         floor = self._MIN_TEXT_COL * len(text)
         if text and avail >= text_want:
-            # Room to spare: the labels get it (the first one most).
+            # The full-width Scenarios tab has room to separate the readings.
             extra = avail - text_want
-            for c in text:
-                widths[c] = want[c]
-            widths[text[0]] += extra
+            share = extra // (n + 1)
+            for c in range(n):
+                widths[c] += share
+            widths[text[0]] += extra - n * share
         elif text and avail >= floor:
             for c in text:
                 widths[c] = max(self._MIN_TEXT_COL,
@@ -547,7 +571,7 @@ class FitColumnsTable(QTableWidget):
 
 
 class _WhatIfSidePanel(_ClickAbsorbingPanel):
-    """The What-If panel: left edge drag-resizable, and its width is a
+    """The Scenarios panel: left edge drag-resizable, and its width is a
     preference rather than a fixed size.
 
     Why not setFixedWidth: a fixed width is also the panel's minimum, so
@@ -580,8 +604,8 @@ class _WhatIfSidePanel(_ClickAbsorbingPanel):
         return QSize(self._preferred_w, super().sizeHint().height())
 
 
-class _WhatIfMixin:
-    """What-If panel, runner and view switching for :class:`PdnViewer`."""
+class _WhatIfMixin(ScenariosMixin):
+    """Scenarios panel, runner and view switching for :class:`PdnViewer`."""
 
     # Default width (px); the user can drag the panel's left edge between
     # the min and "whatever leaves the plot this wide" (see
@@ -598,25 +622,29 @@ class _WhatIfMixin:
         self._whatif_state_ready = True
         self._whatifs: list[W.WhatIfScenario] = []
         self._whatif_selected_id: str | None = None
-        self._whatif_view = "base"            # "base" | "whatif" | "diff"
-        # (base_solution, base_metadata) while a what-if is swapped in.
+        self._whatif_view = "base"  # base, whatif, swipe or diff
+        self._scenario_mesh = None
+        # (base_solution, base_metadata) while a scenario is swapped in.
         self._whatif_base: tuple | None = None
         # Live difference context (dict) or None - see _whatif_set_view.
         self._whatif_diff: dict | None = None
         # The same, but only while the current heatmap mode supports it;
         # set at the start of every render (render.py reads this one).
         self._whatif_diff_live: dict | None = None
-        # One what-if result kept loaded: (id, solution, metadata).
+        # Keep at most the selected result and the optional Board reference
+        # loaded as (id, solution, metadata). Neither replaces the saved base.
         self._whatif_loaded: tuple | None = None
+        self._board_reference: tuple | None = None
         self._whatif_base_fp: str | None = None
         self._whatif_rows_cache: dict = {}
         self._whatif_running_id: str | None = None
+        self._unreadable_scenario_results: set[str] = set()
 
     # --- panel ---------------------------------------------------------------
 
     def _build_whatif_panel(self, outer_layout) -> None:
         """Add the panel to the heatmap tab's outer row, right of the plot.
-        Shown / hidden by the What-If button on the Board (or W)."""
+        Shown / hidden by the Scenarios button on the Board (or W)."""
         self._init_whatif_state()
         t = _T()
         # Left edge is a drag-to-resize grip (same as the editor panel).
@@ -635,28 +663,25 @@ class _WhatIfMixin:
         lay.setSpacing(6)
 
         head = QHBoxLayout()
-        title = QLabel("<b>What-Ifs</b>")
+        title = QLabel("<b>Scenarios</b>")
         title.setStyleSheet(f"QLabel {{ color: {t['fg_strong']}; }}")
         head.addWidget(title)
         head.addStretch(1)
-        self._whatif_new_btn = QPushButton("New…")
+        overview = QPushButton("Overview")
+        overview.clicked.connect(lambda: self.tabs.setCurrentIndex(self._scenarios_tab_index))
+        head.addWidget(overview)
+        self._whatif_new_btn = QPushButton("New scenario…")
         self._whatif_new_btn.setToolTip(
-            "Make a what-if: change copper weight, temperature, via plating "
+            "Make a scenario: change copper weight, temperature, via plating "
             "or fill, then solve it alongside the base.")
         self._whatif_new_btn.clicked.connect(self._on_whatif_new)
         head.addWidget(self._whatif_new_btn)
         lay.addLayout(head)
 
-        self._whatif_hint = QLabel("")
-        self._whatif_hint.setWordWrap(True)
-        self._whatif_hint.setStyleSheet(
-            f"QLabel {{ color: {t['fg_label']}; }}")
-        lay.addWidget(self._whatif_hint)
-
         self._whatif_list = QListWidget()
         self._whatif_list.setSelectionMode(QAbstractItemView.SingleSelection)
-        self._whatif_list.setMinimumHeight(90)
-        self._whatif_list.setMaximumHeight(180)
+        self._whatif_list.setMinimumHeight(54)
+        self._whatif_list.setMaximumHeight(104)
         self._whatif_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self._whatif_list.customContextMenuRequested.connect(
             self._on_whatif_context_menu)
@@ -669,18 +694,17 @@ class _WhatIfMixin:
         btns = QHBoxLayout()
         self._whatif_run_btn = QPushButton("Run")
         self._whatif_run_btn.setToolTip(
-            "Solve the selected what-if. The base result is kept.")
-        self._whatif_run_btn.clicked.connect(self._on_whatif_run)
+            "Solve the selected scenario. The base result is kept.")
+        self._whatif_run_btn.clicked.connect(lambda: self._on_solve_requested())
         self._whatif_edit_btn = QPushButton("Edit…")
         self._whatif_edit_btn.clicked.connect(self._on_whatif_edit)
-        more = QToolButton()
-        # Trailing spaces keep the label clear of Fusion's menu arrow
-        # (drawn in the bottom-right corner); a stylesheet padding would
-        # drop the native Fusion button look.
-        more.setText("More   ")
+        more = ChevronToolButton()
+        more.setText("More")
         more.setPopupMode(QToolButton.InstantPopup)
         more_menu = QMenu(more)
-        more_menu.addAction("Duplicate", self._on_whatif_duplicate)
+        more_menu.addAction("Properties", self._show_scenario_properties)
+        more_menu.addAction("Duplicate…", self._on_whatif_duplicate)
+        more_menu.addAction("Rename…", self._rename_scenario)
         more_menu.addAction("Delete", self._on_whatif_delete)
         more_menu.addSeparator()
         more_menu.addAction("Make this the base…", self._on_whatif_apply)
@@ -696,24 +720,23 @@ class _WhatIfMixin:
 
         self._whatif_changes = QLabel("")
         self._whatif_changes.setWordWrap(True)
+        self._whatif_changes.setMaximumHeight(100)
         self._whatif_changes.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self._whatif_changes.setStyleSheet(
             f"QLabel {{ color: {t['fg']}; background-color: {t['bg_alt']};"
             f" border: 1px solid {t['border']}; padding: 4px; }}")
         lay.addWidget(self._whatif_changes)
 
-        # Show: Base | What-if | Difference
+        # Show: Base | Scenario | Swipe | Change
         show_row = QHBoxLayout()
         show_row.addWidget(QLabel("Show"))
         self._whatif_view_group = QButtonGroup(panel)
         self._whatif_view_buttons: dict[str, QPushButton] = {}
         for key, text, tip in (
-            ("base", "Base", "The design's own result."),
-            ("whatif", "What-if",
-             "The selected what-if's result - every tab follows it."),
-            ("diff", "Difference",
-             "What-if minus base for the current heatmap mode: red where "
-             "it got worse, blue where it got better."),
+            ("base", "Base", "Return to the base design."),
+            ("whatif", "Scenario", "Show this scenario on every tab."),
+            ("swipe", "Swipe", "Compare the two runs in 2D on Board."),
+            ("diff", "Change", "Map the change from the base design on Board."),
         ):
             b = QPushButton(text)
             b.setCheckable(True)
@@ -724,16 +747,26 @@ class _WhatIfMixin:
                 f"QPushButton:checked {{ background-color: {t['accent_btn']};"
                 f" color: {t['fg_strong']}; font-weight: 600; }}"
                 f"QPushButton:disabled {{ color: {t['fg_hint']}; }}")
-            b.clicked.connect(lambda _c=False, k=key: self._whatif_set_view(k))
+            b.clicked.connect(lambda _c=False, k=key: (
+                self._select_scenario(None) if k == "base" else
+                self._show_scenario_board(k) if k in ("swipe", "diff") else
+                self._whatif_set_view(k)))
             self._whatif_view_group.addButton(b)
             self._whatif_view_buttons[key] = b
             show_row.addWidget(b)
         show_row.addStretch(1)
         lay.addLayout(show_row)
 
+        # Reparent the same tables when the Scenarios tab opens. Both
+        # views keep the same metric, filters, sampled values and export.
+        self._scenario_side_layout = lay
+        self._scenario_tables = QWidget()
+        lay.addWidget(self._scenario_tables, 1)
+        lay = QVBoxLayout(self._scenario_tables)
+        lay.setContentsMargins(0, 0, 0, 0)
         self._whatif_summary_table = FitColumnsTable(0, 5, elide_cols=(0, 1))
         self._whatif_summary_table.setHorizontalHeaderLabels(
-            ["Headline", "Rail", "Base", "What-if", "Δ"])
+            ["Headline", "Rail", "Base", "Scenario", "Δ"])
         self._setup_compare_table(self._whatif_summary_table)
         self._fit_table_height(self._whatif_summary_table, 6)
         lay.addWidget(self._whatif_summary_table)
@@ -756,7 +789,7 @@ class _WhatIfMixin:
 
         self._whatif_table = FitColumnsTable(0, 5, elide_cols=(0, 1))
         self._whatif_table.setHorizontalHeaderLabels(
-            ["Node", "Net", "Base", "What-if", "Δ"])
+            ["Node", "Net", "Base", "Scenario", "Δ"])
         self._setup_compare_table(self._whatif_table)
         lay.addWidget(self._whatif_table, 1)
 
@@ -772,16 +805,12 @@ class _WhatIfMixin:
         self._whatif_board_layout = outer_layout
         self._whatif_open = {"board": False, "topology": False}
 
-        # Banner on the heatmap while a what-if (or the difference) shows.
-        self._whatif_banner = QLabel("", self._gl_viewer)
-        self._whatif_banner.setStyleSheet(
-            "QLabel { background-color: rgba(214, 120, 20, 225);"
-            " color: white; font-weight: 600; padding: 4px 12px;"
-            " border-radius: 4px; }")
-        self._whatif_banner.hide()
+        from fypa.viewer.swipe import SwipeHandle
+        self._swipe = SwipeHandle(self._gl_viewer)
+        self._sync_whatif_view_chip()
 
         # Always starts hidden when a design loads (not remembered); opened
-        # only by the What-If button / W. Never open in editor mode.
+        # only by the Scenarios button / W. Never open in editor mode.
         panel.setVisible(False)
         self._refresh_whatif_panel()
 
@@ -808,7 +837,7 @@ class _WhatIfMixin:
             + 2 * table.frameWidth() + 2)
 
     def _on_whatif_panel_resized(self, proposed_w: int) -> None:
-        """Apply a user-dragged What-If panel width, clamped to the min
+        """Apply a user-dragged Scenarios panel width, clamped to the min
         width and to what the plot can give up while staying at least
         _WHATIF_PANEL_PLOT_RESERVE wide. The cap is measured from the
         plot's current width - never the row's - so the drag can only take
@@ -830,7 +859,7 @@ class _WhatIfMixin:
 
     def _whatif_context(self) -> str:
         """``"topology"`` while the Topology tab is showing, else
-        ``"board"`` - the tab whose What-If panel state applies."""
+        ``"board"`` - the tab whose Scenarios panel state applies."""
         tabs = getattr(self, "tabs", None)
         if (tabs is not None
                 and getattr(self, "_topology_whatif_layout", None) is not None
@@ -840,7 +869,7 @@ class _WhatIfMixin:
         return "board"
 
     def _toggle_whatif_panel_visible(self) -> None:
-        """W hotkey: same as clicking the showing tab's What-If button."""
+        """W hotkey: same as clicking the showing tab's Scenarios button."""
         if getattr(self, "_whatif_panel", None) is None:
             return
         where = self._whatif_context()
@@ -849,12 +878,12 @@ class _WhatIfMixin:
 
     def _set_whatif_panel_visible(self, visible: bool,
                                   where: str | None = None) -> None:
-        """Open / close the What-If panel on one tab (``"board"`` or
+        """Open / close the Scenarios panel on one tab (``"board"`` or
         ``"topology"``; default the one showing) and keep the buttons in
         step. On the Board the panel is viewer-mode only, so a show request
         in editor mode is refused. On the Topology tab it shares the
         right-hand side with the part sidebar - opening it closes the
-        sidebar - and opening it leaves editor mode (the what-if views swap
+        sidebar - and opening it leaves editor mode (the scenario views swap
         the design on screen, which the editor must not edit)."""
         panel = getattr(self, "_whatif_panel", None)
         if panel is None:
@@ -890,6 +919,11 @@ class _WhatIfMixin:
         if panel is None:
             return
         where = self._whatif_context()
+        in_tab = self.tabs.currentIndex() == getattr(self, "_scenarios_tab_index", -1)
+        layout = self._scenario_detail_layout if in_tab else self._scenario_side_layout
+        if layout.indexOf(self._scenario_tables) < 0:
+            layout.addWidget(self._scenario_tables, 1)
+            self._scenario_tables.show()
         board = getattr(self, "_whatif_board_layout", None)
         topo = getattr(self, "_topology_whatif_layout", None)
         target = topo if where == "topology" else board
@@ -910,19 +944,17 @@ class _WhatIfMixin:
             self._refresh_whatif_compare()
         # Punching needs the panel open on the Board; its markers show
         # only then too.
-        if not (visible and where == "board"):
+        if not (visible and self.tabs.currentIndex() == self._heatmap_tab_index):
             self._whatif_punch_disarm()
         self._sync_whatif_punch_controls()
 
     def _position_whatif_banner(self) -> None:
         banner = getattr(self, "_whatif_banner", None)
         gl = getattr(self, "_gl_viewer", None)
-        if banner is None or gl is None or not banner.isVisible():
+        if banner is None or gl is None or not self._whatifs:
             return
-        banner.adjustSize()
-        banner.move(max(54, (gl.width() - banner.width()) // 2),
-                    54 if getattr(self, "_canvas", None) else 8)
-        banner.raise_()
+        self._whatif_view_chip.place_banner(56, gl.width() - 56, gl.width() // 2,
+                                           54 if getattr(self, "_canvas", None) else 8)
 
     # --- helpers -------------------------------------------------------------
 
@@ -947,7 +979,7 @@ class _WhatIfMixin:
             return False
         return not bool(getattr(sol, "solver_info", {}).get("stub"))
 
-    def _whatif_compute_base_fp(self) -> str | None:
+    def _whatif_compute_base_fp(self, *, legacy_default=False) -> str | None:
         """Fingerprint of the base the current result was solved from.
 
         Uses the settings the metadata records (not the live form), so the
@@ -955,8 +987,14 @@ class _WhatIfMixin:
         _sol, meta = self._whatif_base_pair()
         if not meta:
             return None
+        from fypa.altium.annotations import DEFAULT_AUTO_SERIES_MAX_OHM
         from fypa.altium.loader import SolveSettings
         proj = getattr(self, "_project", None)
+        # The worker uses the same default before and after the first Save.
+        # Older results fingerprinted that limit as None before a project existed.
+        limit = getattr(proj, "auto_series_max_ohm", DEFAULT_AUTO_SERIES_MAX_OHM)
+        if legacy_default and limit == DEFAULT_AUTO_SERIES_MAX_OHM:
+            limit = None
         extra = {
             "prjpcb": str(meta.get("prjpcb_path") or ""),
             "pcbdoc": str(meta.get("pcbdoc_path") or ""),
@@ -969,7 +1007,7 @@ class _WhatIfMixin:
                     getattr(proj, "no_auto_bridge", None) or [])),
             "pdn_json": str(getattr(proj, "pdn_json", "") or ""),
             "pdn_corner": str(getattr(proj, "pdn_corner", "typ") or "typ"),
-            "auto_series": getattr(proj, "auto_series_max_ohm", None),
+            "auto_series": limit,
             "variant": getattr(proj, "variant", None),
         }
         return W.base_fingerprint(
@@ -994,15 +1032,17 @@ class _WhatIfMixin:
     # --- base changes / project load ------------------------------------------
 
     def _whatif_drop_view_state(self) -> None:
-        """Forget any swapped-in what-if without re-rendering - called at the
+        """Forget any swapped-in scenario without re-rendering - called at the
         start of a base result swap, which re-renders itself."""
         self._init_whatif_state()
         base = self._whatif_base
         if base is not None:
             self.solution, self.metadata = base
         self._whatif_base = None
+        self._board_reference = None
         self._whatif_diff = None
         self._whatif_diff_live = None
+        self._scenario_mesh = None
         self._whatif_view = "base"
         banner = getattr(self, "_whatif_banner", None)
         if banner is not None:
@@ -1016,13 +1056,16 @@ class _WhatIfMixin:
         was opened, drop them on an import of another design, and re-check
         which ones are out of date."""
         self._init_whatif_state()
+        self._board_reference = None
+        if project is not None or is_import:
+            self._unreadable_scenario_results.clear()
+            self._whatif_punch_history = {}
         if project is not None:
             self._whatifs = [
                 W.WhatIfScenario.from_dict(d)
                 for d in (getattr(project, "what_ifs", None) or [])
                 if isinstance(d, dict)]
-            self._whatif_selected_id = (
-                self._whatifs[0].id if self._whatifs else None)
+            self._whatif_selected_id = None
             self._whatif_loaded = None
         elif is_import:
             self._whatifs = []
@@ -1030,6 +1073,11 @@ class _WhatIfMixin:
             self._whatif_loaded = None
         self._whatif_rows_cache = {}
         self._whatif_base_fp = self._whatif_compute_base_fp()
+        if project and self._whatifs:
+            old = self._whatif_compute_base_fp(legacy_default=True)
+            for s in self._whatifs:
+                if old and s.base_fingerprint == old:
+                    s.base_fingerprint = self._whatif_base_fp
         self._refresh_whatif_panel()
 
     def _whatifs_for_save(self, target_fypa: Path) -> list[dict]:
@@ -1050,7 +1098,7 @@ class _WhatIfMixin:
                         shutil.copyfile(src, dest)
                     d["result_pickle"] = str(dest)
                 except OSError:
-                    _log.warning("Couldn't copy what-if result %s", src,
+                    _log.warning("Couldn't copy scenario result %s", src,
                                  exc_info=True)
             out.append(d)
         return out
@@ -1062,8 +1110,11 @@ class _WhatIfMixin:
             if d and d.get("result_pickle"):
                 s.result_pickle = d["result_pickle"]
 
-    def _whatif_ensure_base(self) -> None:
-        """Put the base back on screen before acting on it."""
+    def _whatif_ensure_base(self, *, keep_selection=False) -> None:
+        """Base-only operations leave scenario editing unless working on its behalf."""
+        if not keep_selection and getattr(self, "_whatif_selected_id", None):
+            self._select_scenario(None)
+            return
         if getattr(self, "_whatif_view", "base") != "base":
             self._whatif_set_view("base")
 
@@ -1076,61 +1127,33 @@ class _WhatIfMixin:
         t = _T()
         lst.blockSignals(True)
         lst.clear()
-        sel_row = -1
-        for i, s in enumerate(self._whatifs):
-            if s.id == self._whatif_running_id:
-                badge, color = "running…", t["accent"]
-            elif s.status == W.STATUS_FAILED:
-                badge, color = "failed", t["err"]
-            elif s.status != W.STATUS_OK:
-                badge, color = "not run", t["fg_hint"]
-            elif s.is_stale(self._whatif_base_fp):
-                badge, color = "out of date", t["warn_fg"]
-            else:
-                badge, color = "✓", t["ok"]
-            item = QListWidgetItem(f"{s.name}    [{badge}]")
+        sel_row = 0
+        lst.addItem(QListWidgetItem("Base design"))
+        for i, s in enumerate(self._whatifs, start=1):
+            badge = self._scenario_status(s)
+            color = {"Running…": "accent", "Failed": "err", "Solved": "ok",
+                     "Out of date": "warn_fg"}.get(badge, "fg_hint")
+            item = QListWidgetItem(f"{s.name}    ·    {badge}")
             item.setData(Qt.UserRole, s.id)
-            item.setForeground(_qcolor(color))
-            item.setToolTip("\n".join(W.describe_changes(
-                s, self._solve_settings,
-                (self._whatif_base_pair()[1] or {}).get("stackup")))
-                or "(no changes)")
+            item.setForeground(_qcolor(t[color]))
+            item.setToolTip("\n".join(self._scenario_changes(s)) or "No changes")
             lst.addItem(item)
             if s.id == self._whatif_selected_id:
                 sel_row = i
-        if sel_row < 0 and self._whatifs:
-            sel_row = 0
-            self._whatif_selected_id = self._whatifs[0].id
-        if sel_row >= 0:
-            lst.setCurrentRow(sel_row)
+        lst.setCurrentRow(sel_row)
         lst.blockSignals(False)
-
-        solved = self._whatif_base_is_solved()
-        if not solved:
-            hint = ("Solve the design first - a what-if is always compared "
-                    "with the base result.")
-        elif not self._whatifs:
-            hint = ("Try a change without losing this result: press "
-                    "<b>New…</b>, e.g. thinner copper to save cost or a "
-                    "hotter enclosure, or <b>Punch vias</b> to try extra "
-                    "vias on the Board.")
-        else:
-            hint = ""
-        self._whatif_hint.setText(hint)
-        self._whatif_hint.setVisible(bool(hint))
-        self._whatif_new_btn.setEnabled(solved)
-
         s = self._whatif_selected()
         busy = self._whatif_running_id is not None
-        self._whatif_run_btn.setEnabled(s is not None and solved and not busy)
-        self._whatif_run_btn.setText(
-            "Run again" if s is not None and s.status == W.STATUS_OK
-            else "Run")
+        self._whatif_new_btn.setEnabled(not busy and (
+            self._whatif_base_is_solved() or self._has_design_to_solve()))
+        self._whatif_run_btn.setEnabled(s is not None and not busy and self._has_design_to_solve())
+        self._whatif_run_btn.setText("Run Scenario")
         self._whatif_edit_btn.setEnabled(s is not None and not busy)
         self._whatif_more_btn.setEnabled(s is not None and not busy)
         if s is None:
+            self._whatif_changes.setToolTip("")
             self._whatif_changes.setText(
-                f"<span style='color:{t['fg_hint']};'>No what-if selected."
+                f"<span style='color:{t['fg_hint']};'>Base design"
                 "</span>")
         else:
             lines = W.describe_changes(
@@ -1149,78 +1172,79 @@ class _WhatIfMixin:
                          "date: the base changed since this ran. Run it "
                          "again to compare against the current base.</span>")
             self._whatif_changes.setText(text)
+            self._whatif_changes.setToolTip(text)
         has_result = s is not None and self._whatif_has_result(s)
+        comparable = self._scenario_comparable(s)
         for key, b in self._whatif_view_buttons.items():
-            b.setEnabled(key == "base" or (has_result and not busy))
+            enabled = has_result if key == "whatif" else comparable
+            b.setEnabled(key == "base" or (enabled and not busy))
             b.blockSignals(True)
             b.setChecked(key == self._whatif_view)
             b.blockSignals(False)
+        ref = self._board_reference_scenario()
+        against = ref.name if ref else "Base design"
+        self._whatif_view_buttons["swipe"].setToolTip(f"Compare with {against} in 2D on Board.")
+        self._whatif_view_buttons["diff"].setToolTip(f"Map the change from {against} on Board.")
         self._sync_whatif_punch_controls()
-        # A renamed what-if: the menu-bar chip names it.
-        if getattr(self, "_whatif_view_chip", None) is not None:
-            self._sync_whatif_view_chip()
+        self._update_whatif_banner()
+        self._sync_scenario_properties()
         self._refresh_whatif_compare()
+        self._refresh_solve_button()
+        # Source placement and net bridging change the shared circuit.
+        for attr in ("_sources_sinks_tab_index", "_bridges_tab_index"):
+            idx = getattr(self, attr, -1)
+            if idx >= 0 and (page := self.tabs.widget(idx)) is not None:
+                page.setEnabled(s is None)
+                page.setToolTip("Choose Base design to edit the circuit." if s else "")
 
     def _whatif_has_result(self, s: W.WhatIfScenario) -> bool:
         if s.status != W.STATUS_OK:
             return False
-        loaded = self._whatif_loaded
-        if loaded is not None and loaded[0] == s.id:
+        if any(entry is not None and entry[0] == s.id
+               for entry in (self._whatif_loaded, self._board_reference)):
             return True
-        return bool(s.result_pickle) and Path(s.result_pickle).exists()
+        return (s.id not in self._unreadable_scenario_results
+                and bool(s.result_pickle) and Path(s.result_pickle).is_file())
 
     def _on_whatif_selection_changed(self) -> None:
         item = self._whatif_list.currentItem()
         sid = item.data(Qt.UserRole) if item is not None else None
         if sid == self._whatif_selected_id:
             return
-        # The tool punches into one named what-if; re-arm for another.
-        self._whatif_punch_disarm()
-        self._whatif_selected_id = sid
-        if self._whatif_view != "base":
-            s = self._whatif_selected()
-            if s is not None and s.status == W.STATUS_OK:
-                # Keep the same kind of view, on the newly selected what-if.
-                self._whatif_set_view(self._whatif_view, force=True)
-            else:
-                self._whatif_set_view("base")
-        self._refresh_whatif_panel()
+        self._select_scenario(sid)
 
     def _on_whatif_context_menu(self, pos) -> None:
         item = self._whatif_list.itemAt(pos)
         if item is None:
             return
         self._whatif_list.setCurrentItem(item)
+        if not self._whatif_selected():
+            return
         menu = QMenu(self)
-        menu.addAction("Run", self._on_whatif_run)
+        menu.addAction("Run Scenario", lambda: self._on_solve_requested())
         menu.addAction("Edit…", self._on_whatif_edit)
-        menu.addAction("Duplicate", self._on_whatif_duplicate)
+        menu.addAction("Duplicate…", self._on_whatif_duplicate)
         menu.addAction("Delete", self._on_whatif_delete)
         menu.addSeparator()
         menu.addAction("Make this the base…", self._on_whatif_apply)
         menu.exec(self._whatif_list.viewport().mapToGlobal(pos))
 
-    def _whatif_edit_dialog(self, scenario: W.WhatIfScenario) -> QDialog:
+    def _whatif_edit_dialog(self, scenario: W.WhatIfScenario, *, inline=False) -> WhatIfDialog:
         _sol, meta = self._whatif_base_pair()
         return WhatIfDialog(
             self, scenario, self._solve_settings,
             list((meta or {}).get("stackup") or []),
-            [s.name for s in self._whatifs])
+            [s.name for s in self._whatifs], inline=inline)
 
     def _on_whatif_new(self) -> None:
-        if not self._whatif_base_is_solved():
+        name = self._ask_scenario_name("New scenario", W.unique_name([s.name for s in self._whatifs]))
+        if not name:
             return
-        scen = W.WhatIfScenario(
-            name=W.unique_name([s.name for s in self._whatifs]))
-        dlg = self._whatif_edit_dialog(scen)
-        if dlg.exec() != QDialog.Accepted:
-            return
+        scen = W.WhatIfScenario(name=name)
         self._whatifs.append(scen)
-        self._whatif_selected_id = scen.id
         self._whatif_mark_unsaved()
-        self._refresh_whatif_panel()
-        if dlg.run_requested:
-            QTimer.singleShot(0, self._on_whatif_run)
+        self._select_scenario(scen.id)
+        self._show_scenario_properties()
 
     def _on_whatif_edit(self) -> None:
         s = self._whatif_selected()
@@ -1229,35 +1253,30 @@ class _WhatIfMixin:
         dlg = self._whatif_edit_dialog(s)
         if dlg.exec() != QDialog.Accepted:
             return
-        if getattr(dlg, "inputs_changed", False):
-            if self._whatif_view != "base":
-                self._whatif_set_view("base")
-            if self._whatif_loaded and self._whatif_loaded[0] == s.id:
-                self._whatif_loaded = None
-            self._whatif_rows_cache = {}
-        self._whatif_mark_unsaved()
-        self._refresh_whatif_panel()
+        self._scenario_inputs_changed(dlg)
         if dlg.run_requested:
-            QTimer.singleShot(0, self._on_whatif_run)
+            QTimer.singleShot(0, self._on_solve_requested)
 
     def _on_whatif_duplicate(self) -> None:
         s = self._whatif_selected()
         if s is None:
             return
-        copy = s.copy_as(W.unique_name([x.name for x in self._whatifs],
-                                       stem=f"{s.name} copy"))
+        name = self._ask_scenario_name("Duplicate scenario", W.unique_name(
+            [x.name for x in self._whatifs], stem=f"{s.name} copy"))
+        if not name:
+            return
+        copy = s.copy_as(name)
         self._whatifs.append(copy)
-        self._whatif_selected_id = copy.id
         self._whatif_mark_unsaved()
-        self._refresh_whatif_panel()
+        self._select_scenario(copy.id)
 
     def _on_whatif_delete(self) -> None:
         s = self._whatif_selected()
         if s is None:
             return
         if QMessageBox.question(
-                self, "Delete what-if",
-                f"Delete the what-if “{s.name}” and its result?",
+                self, "Delete scenario",
+                f"Delete the scenario “{s.name}” and its result?",
         ) != QMessageBox.Yes:
             return
         if self._whatif_view != "base":
@@ -1274,13 +1293,14 @@ class _WhatIfMixin:
                 Path(s.result_pickle).unlink(missing_ok=True)
         except OSError:
             pass
-        self._whatif_selected_id = (self._whatifs[0].id if self._whatifs
-                                    else None)
+        self._whatif_selected_id = None
+        self._whatif_rows_cache.pop((s.id, "rows"), None)
+        getattr(self, "_whatif_punch_history", {}).pop(s.id, None)
         self._whatif_mark_unsaved()
         self._refresh_whatif_panel()
 
     def _on_whatif_apply(self) -> None:
-        """Make the selected what-if the base: copy its changes into the
+        """Make the selected scenario the base: copy its changes into the
         Properties tab's Base properties, then either adopt its result as the
         base result (when it is current - no re-solve) or re-solve."""
         s = self._whatif_selected()
@@ -1288,16 +1308,15 @@ class _WhatIfMixin:
             return
         if s.added_vias:
             # The base is the board as designed; a punched via only exists
-            # in the what-if until it is added in the layout tool.
+            # in the scenario until it is added in the layout tool.
             QMessageBox.information(
                 self, "Make this the base",
                 f"“{s.name}” adds {len(s.added_vias)} via(s) that aren't on "
                 "the board, so it can't become the base. Add them to the "
-                "layout and re-import, or duplicate the what-if and clear "
+                "layout and re-import, or duplicate the scenario and clear "
                 "its vias to make the rest of its changes the base.")
             return
-        fresh = (self._whatif_has_result(s)
-                 and not s.is_stale(self._whatif_base_fp))
+        fresh = self._scenario_status(s) == "Solved"
         how = ("Its result becomes the base result (no re-solve)."
                if fresh else
                "The design is then re-solved with them.")
@@ -1308,7 +1327,7 @@ class _WhatIfMixin:
                 "The current base result is replaced.",
         ) != QMessageBox.Yes:
             return
-        self._whatif_ensure_base()
+        self._select_scenario(None)
         new_settings = W.scenario_settings(self._solve_settings, s)
         fmt = self._fmt_settings_value
         for key, value in s.settings_overrides.items():
@@ -1340,7 +1359,7 @@ class _WhatIfMixin:
         self._on_settings_field_changed()
         pair = self._whatif_load(s) if fresh else None
         if pair is not None:
-            # Same design, directives and mesh as the base, so the what-if's
+            # Same design, directives and mesh as the base, so the scenario's
             # result IS the base result for these properties.
             new_settings.apply_to_modules()
             self._apply_solve_result(
@@ -1360,6 +1379,8 @@ class _WhatIfMixin:
         s = self._whatif_selected()
         if s is None or self._whatif_running_id is not None:
             return
+        if not self._scenario_form_valid():
+            return
         if not s.has_changes():
             QMessageBox.information(
                 self, "Nothing to run",
@@ -1371,25 +1392,23 @@ class _WhatIfMixin:
                 self, "Solver busy", "Another solve is running - wait for "
                 "it to finish.")
             return
-        if not self._whatif_base_is_solved():
-            QMessageBox.information(
-                self, "Solve the base first",
-                "A what-if is compared with the base result, so the design "
-                "needs a solve first.")
+        if self._scenario_status(None) != "Solved":
+            # Reuse the ordinary setup checks, progress and cancellation.
+            # Continue only after this particular base worker succeeded.
+            self._whatif_ensure_base(keep_selection=True)
+            if not self._whatif_base_is_solved() and not self._awaiting_first_solve:
+                self._mark_awaiting_first_solve()
+            self._scenario_after_base = s.id
+            self._on_resolve_clicked()
+            if getattr(self, "_solve_worker", None) is None:
+                self._scenario_after_base = None
             return
-        if getattr(self, "_project_dirty", False):
-            QMessageBox.information(
-                self, "Unsolved changes",
-                "The design has editor changes that aren't solved yet. "
-                "Press Run first, so the what-if and the base are "
-                "solved from the same design.")
-            return
-        self._whatif_ensure_base()
+        self._whatif_ensure_base(keep_selection=True)
         meta = self.metadata or {}
         prjpcb = meta.get("prjpcb_path")
         if not prjpcb or not Path(prjpcb).exists():
             QMessageBox.warning(
-                self, "Can't run what-if",
+                self, "Can't run scenario",
                 "This result isn't linked to an Altium or KiCad project on disk, so "
                 "the design can't be re-solved.")
             return
@@ -1432,8 +1451,8 @@ class _WhatIfMixin:
             loaded_project=getattr(self, "_loaded_project", None),
             is_resolve=True,
             adaptive_regulator_gain=adaptive,
-            dialog_title="Running what-if",
-            dialog_text=(f"Solving what-if “{s.name}”…\n"
+            dialog_title="Running scenario",
+            dialog_text=(f"Solving scenario “{s.name}”…\n"
                          "The base result is kept."),
             # Same width as the Solve pop-up (see _on_resolve_clicked), so
             # the per-stage status lines aren't cut off.
@@ -1460,11 +1479,11 @@ class _WhatIfMixin:
             fn()
         elif tries > 0:
             QTimer.singleShot(
-                50, lambda: self._whatif_after_worker(fn, tries - 1))
+                50, self, lambda: self._whatif_after_worker(fn, tries - 1))
 
     def _whatif_restore_base_modules(self) -> None:
-        # The what-if pushed its physics into the module globals; put the
-        # base's back so nothing downstream reads the what-if's values.
+        # The scenario pushed its physics into the module globals; put the
+        # base's back so nothing downstream reads the scenario's values.
         try:
             self._solve_settings.apply_to_modules()
         except Exception:
@@ -1479,45 +1498,47 @@ class _WhatIfMixin:
             return
         if bool(getattr(solution, "solver_info", {}).get("stub")):
             self._on_whatif_failed(
-                sid, "The what-if solve produced no result (meshing failed "
+                sid, "The scenario solve produced no result (meshing failed "
                 "or no closed rail).")
             return
         target = self._whatif_results_dir() / f"{s.id}.pkl"
         from fypa.cli import save_solution_file
         from fypa.viewer.save_progress import run_save_with_progress
         _, err = run_save_with_progress(
-            self, "Saving what-if result",
+            self, "Saving scenario result",
             lambda status: save_solution_file(target, solution, metadata,
                                               status=status))
         if err is not None:
-            _log.error("Couldn't save what-if result %s: %s", target, err)
+            _log.error("Couldn't save scenario result %s: %s", target, err)
             QMessageBox.warning(
-                self, "What-if result not saved",
-                f"The what-if solved but its result couldn't be written to "
+                self, "Scenario result not saved",
+                f"The scenario solved but its result couldn't be written to "
                 f"{target}:\n\n{err}\n\nIt is shown for this session only.")
             s.result_pickle = None
         else:
             s.result_pickle = str(target)
+        self._unreadable_scenario_results.discard(s.id)
         s.status = W.STATUS_OK
         s.error = ""
         s.base_fingerprint = fp
         s.run_at = W.now()
         self._whatif_loaded = (s.id, solution, metadata)
-        self._whatif_rows_cache = {
-            k: v for k, v in self._whatif_rows_cache.items() if k[0] != s.id}
+        self._whatif_rows_cache.pop((s.id, "rows"), None)
         try:
             rows = self._whatif_node_rows_for(solution, metadata)
             s.summary = W.summarise(rows, solution)
+            self._whatif_rows_cache[(s.id, "rows")] = (self._scenario_base_rows(), rows)
         except Exception:
-            _log.warning("What-if summary failed", exc_info=True)
+            _log.warning("Scenario summary failed", exc_info=True)
             s.summary = {}
         self._whatif_mark_unsaved()
         self._whatif_selected_id = s.id
         self._refresh_whatif_panel()
         # The finishing worker is only released on QThread.finished, a beat
-        # after this slot; show the difference once it has gone.
-        self._whatif_after_worker(lambda: self._whatif_set_view("diff"))
-        self.statusBar().showMessage(f"What-if “{s.name}” solved.",
+        # after this slot. Show the selected scenario once it has gone.
+        self._whatif_after_worker(lambda: self._whatif_set_view("whatif")
+                                  if self._whatif_selected() is s else None)
+        self.statusBar().showMessage(f"Scenario “{s.name}” solved.",
                                      5000)
 
     def _on_whatif_failed(self, sid: str, message: str) -> None:
@@ -1527,12 +1548,13 @@ class _WhatIfMixin:
         if s is not None:
             s.status = W.STATUS_FAILED
             s.error = message or "Solve failed"
+            self._whatif_mark_unsaved()
         self._refresh_whatif_panel()
         first = (message or "Solve failed").splitlines()[0]
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Critical)
-        box.setWindowTitle("What-if failed")
-        box.setText(f"The what-if couldn't be solved: {first}")
+        box.setWindowTitle("Scenario failed")
+        box.setText(f"The scenario couldn't be solved: {first}")
         if message and message != first:
             box.setDetailedText(message)
         box.exec()
@@ -1543,14 +1565,24 @@ class _WhatIfMixin:
         self._whatif_running_id = None
         self._whatif_restore_base_modules()
         self._refresh_whatif_panel()
-        self.statusBar().showMessage("What-if cancelled; base kept.", 5000)
+        self._whatif_after_worker(lambda: self._select_scenario(sid)
+                                  if self._whatif_selected_id == sid else None)
+        self.statusBar().showMessage("Scenario cancelled. Previous results kept.", 5000)
 
     # --- loading results ---------------------------------------------------
 
     def _whatif_load(self, s: W.WhatIfScenario) -> tuple | None:
-        """``(solution, metadata)`` of a what-if's result, or None."""
-        if self._whatif_loaded and self._whatif_loaded[0] == s.id:
-            return self._whatif_loaded[1], self._whatif_loaded[2]
+        """Load a scenario into the active slot, keeping Board's reference separate."""
+        pair = self._whatif_read_result(s)
+        if pair and s is not self._board_reference_scenario():
+            self._whatif_loaded = (s.id, *pair)
+        return pair
+
+    def _whatif_read_result(self, s: W.WhatIfScenario) -> tuple | None:
+        """Read a result without evicting either side of the Board comparison."""
+        for entry in (self._whatif_loaded, self._board_reference):
+            if entry is not None and entry[0] == s.id:
+                return entry[1:]
         if not s.result_pickle or not Path(s.result_pickle).exists():
             return None
         from fypa.cli import _load_solution_pickle
@@ -1558,69 +1590,81 @@ class _WhatIfMixin:
         try:
             sol, meta = _load_solution_pickle(Path(s.result_pickle))
         except Exception as e:
-            _log.error("Couldn't load what-if result %s: %s",
+            self._unreadable_scenario_results.add(s.id)
+            _log.error("Couldn't load scenario result %s: %s",
                        s.result_pickle, e)
             return None
         finally:
             QApplication.restoreOverrideCursor()
-        self._whatif_loaded = (s.id, sol, meta)
         return sol, meta
 
     # --- view switching -----------------------------------------------------
 
     def _whatif_set_view(self, view: str, *, force: bool = False) -> None:
-        """Show the base, the selected what-if, or their difference."""
+        """Keep every tab on the active solve. Only Board has comparison modes."""
         self._init_whatif_state()
+        s = self._whatif_selected()
+        if view == "whatif" and (not s or not self._whatif_has_result(s)):
+            view = "base"
+        elif view in ("swipe", "diff") and not self._scenario_comparable(s):
+            view = "base"
         if view == self._whatif_view and not force:
             self._refresh_whatif_panel()
+            if view == "base" and getattr(self, "_canvas", None):
+                self._render()
+                self._sync_placeholder_tabs()
             return
-        s = self._whatif_selected()
         pair = None
         if view != "base":
             if getattr(self, "_solve_worker", None) is not None:
                 return
-            # Vias are punched into the base copper; another view stops it.
             self._whatif_punch_disarm()
-            pair = self._whatif_load(s) if s is not None else None
+            pair = self._whatif_load(s)
             if pair is None:
-                QMessageBox.information(
-                    self, "No result",
-                    "This what-if has no result to show - press Run.")
+                self.statusBar().showMessage("Could not open this result. Run Scenario again.", 6000)
                 view = "base"
-        if view != "base" and self._editor_mode:
-            self._on_editor_mode_toggled(False)
-            btn = getattr(self, "_editor_toggle_btn", None)
-            if btn is not None:
-                btn.blockSignals(True)
-                btn.setChecked(False)
-                btn.blockSignals(False)
-        # Undo any current swap.
-        if self._whatif_base is not None:
-            self.solution, self.metadata = self._whatif_base
-            self._whatif_base = None
-        self._whatif_diff = None
-        if view == "whatif":
+        if view in ("swipe", "diff"):
+            from fypa.viewer.scenario_mesh import comparable_layers
+            if not comparable_layers(self._board_reference_pair(), pair):
+                self.statusBar().showMessage(
+                    "The runs have different board layers. Showing the scenario alone.", 8000)
+                self._board_reference = None
+                view = "whatif"
+            else:
+                self._clear_roi_value_map()
+                if view == "swipe":
+                    self.view_3d_box.setChecked(False)
+                if not self._scenario_field_supported(self.mode_combo.currentText(), pair):
+                    from PySide6.QtCore import QSignalBlocker
+                    with QSignalBlocker(self.mode_combo):
+                        self.mode_combo.setCurrentText("Voltage Drop")
+        previous = self.solution
+        if view == "base":
+            self._board_reference = None
+        self.solution, self.metadata = self._whatif_base_pair()
+        self._whatif_base = None
+        self._whatif_diff = self._whatif_diff_live = None
+        self._scenario_mesh = None
+        if pair is not None:
             self._whatif_base = (self.solution, self.metadata)
             self.solution, self.metadata = pair
-        elif view == "diff":
-            from fypa.solution_sampling import SolutionSampler
-            b_sampler = SolutionSampler(self.solution, self.metadata)
-            s_sampler = SolutionSampler(pair[0], pair[1])
-            b_off = W.source_return_offsets(b_sampler)
-            s_off = W.source_return_offsets(s_sampler)
-            self._whatif_diff = {
-                "id": s.id,
-                "name": s.name,
-                "solution": pair[0],
-                "metadata": pair[1],
-                "index_by_name": W.layer_index_by_name(pair[0]),
-                "offsets": {n: s_off.get(n, 0.0) - b_off.get(n, 0.0)
-                            for n in set(b_off) | set(s_off)},
-                "methods": set(),
-            }
+        if view in ("swipe", "diff"):
+            from fypa.viewer.scenario_mesh import ReferenceMesh
+            self._scenario_mesh = ReferenceMesh(self, self._board_reference_pair())
+            if view == "diff":
+                self._whatif_diff = {"id": s.id, "solution": pair[0], "metadata": pair[1]}
         self._whatif_view = view
-        self._whatif_refresh_derived()
+        if previous is not self.solution:
+            self._whatif_refresh_derived()
+        else:
+            self._render()
         self._refresh_whatif_panel()
+
+    def _scenario_field_supported(self, mode, pair):
+        if mode == "Temperature":
+            from fypa.viewer.display import has_temperature_field
+            return has_temperature_field(pair[0]) and has_temperature_field(self._board_reference_pair()[0])
+        return mode in _DIFF_MODES
 
     def _whatif_refresh_derived(self) -> None:
         """Re-point every solution-derived view at ``self.solution`` /
@@ -1661,24 +1705,36 @@ class _WhatIfMixin:
         self._update_whatif_banner()
 
     def _sync_whatif_view_chip(self) -> None:
-        """The menu-bar chip (fypa.viewer.whatif_chip) that says, on every
-        tab, that a what-if (or its difference) is what's on screen."""
-        try:
-            mb = self.menuBar()
-        except RuntimeError:
-            return
+        """Persistent design selector, including scenarios awaiting a run."""
         chip = getattr(self, "_whatif_view_chip", None)
         if chip is None:
-            from fypa.viewer.whatif_chip import WhatIfViewChip
-            chip = WhatIfViewChip(mb)
-            chip.open_requested.connect(self._on_whatif_chip_open)
-            chip.base_requested.connect(
-                lambda: self._whatif_set_view("base"))
+            from fypa.viewer.whatif_chip import ScenarioIndicator
+            chip = ScenarioIndicator(self.menuBar(), self._gl_viewer)
             self._whatif_view_chip = chip
+            self._whatif_banner = chip.banner
+            chip.menu.aboutToShow.connect(lambda: chip.fill_menu(
+                self._whatifs, self._whatif_selected(), self._scenario_status))
+            chip.menu.triggered.connect(lambda action: self._select_scenario(action.data()))
+            chip.base_button.clicked.connect(lambda: self._select_scenario(None))
+            chip.swap_button.clicked.connect(self._swap_board_comparison)
         s = self._whatif_selected()
-        view = getattr(self, "_whatif_view", "base")
-        chip.set_view(view if s is not None else "base",
-                      s.name if s is not None else "")
+        view = self._whatif_view
+        ref = self._board_reference_scenario() if view in ("swipe", "diff") else None
+        pending = ""
+        status = self._scenario_status(s) if s else ""
+        if s and view == "base":
+            if getattr(self, "_whatif_punch_armed", False):
+                pending = "Editing vias on base"
+            elif status == "Solved":
+                pending = "Base preview"
+            else:
+                pending = status + " · Run Scenario (F5)"
+        chip.set_result(bool(self._whatifs), s.name if s else None, on_board=True,
+                        reference=ref.name if ref else None,
+                        change=view == "diff", swipe=view == "swipe", pending=pending,
+                        stale=status == "Out of date" and view != "base")
+        if view == "swipe" and s and hasattr(self, "_swipe"):
+            self._swipe.set_runs(ref.name if ref else "Base design", s.name)
         positioner = getattr(self, "_global_focus_positioner", None)
         if positioner is not None:
             positioner.schedule()
@@ -1708,69 +1764,21 @@ class _WhatIfMixin:
         except RuntimeError:  # a widget went away mid-rebuild
             pass
 
-    def _on_whatif_chip_open(self) -> None:
-        """Chip clicked: the Board with the What-If panel open."""
-        tabs = getattr(self, "tabs", None)
-        if tabs is not None and hasattr(self, "_heatmap_tab_index"):
-            tabs.setCurrentIndex(self._heatmap_tab_index)
-        self._set_whatif_panel_visible(True, where="board")
-
     def _update_whatif_banner(self) -> None:
         self._sync_whatif_view_chip()
-        banner = getattr(self, "_whatif_banner", None)
-        if banner is None:
-            return
-        view = self._whatif_view
-        s = self._whatif_selected()
-        name = s.name if s is not None else "?"
-        if view == "whatif":
-            text = f"Viewing what-if: {name}  -  every tab shows this result"
-        elif view == "diff":
-            mode = self.mode_combo.currentText()
-            if mode in _DIFF_MODES:
-                text = (f"Difference: {name} − base  ·  {mode}  ·  "
-                        "red = worse, blue = better")
-                methods = (self._whatif_diff or {}).get("methods") or set()
-                if methods - {"identical"}:
-                    text += "  (meshes differ: interpolated)"
-            else:
-                text = (f"Difference: {name} − base  ·  not available in "
-                        f"{mode} mode - showing base")
-        else:
-            banner.hide()
-            return
-        banner.setText(text)
-        banner.show()
         self._position_whatif_banner()
 
-    # --- render hooks (called from render.py) -----------------------------
-
     def _whatif_begin_render(self, mode: str) -> dict | None:
-        """Set ``_whatif_diff_live`` for this render and return it."""
-        diff = getattr(self, "_whatif_diff", None)
-        live = diff if (diff is not None and mode in _DIFF_MODES) else None
-        self._whatif_diff_live = live
-        return live
-
-    def _whatif_diff_values(self, layer_index: int, derive_fn,
-                            base_vs: np.ndarray) -> np.ndarray:
-        """What-if minus base, per vertex of the base layer's mesh."""
-        d = self._whatif_diff_live
-        name = self.solution.problem.layers[layer_index].name
-        j = d["index_by_name"].get(name)
-        if j is None or base_vs.size == 0:
-            return np.zeros_like(base_vs)
-        from fypa.altium_geometry import solve_copper_conductivity
-        sigma = solve_copper_conductivity(d["metadata"], name)
-        xys, tris, vals = W.layer_vertex_field(
-            d["solution"], j, derive_fn, sigma)
-        geom = self._layer_geometry(layer_index)
-        mapped, method = W.map_field_to_points(
-            xys, tris, vals, geom["xs"], geom["ys"])
-        d["methods"].add(method)
-        out = mapped - base_vs
-        out[~np.isfinite(out)] = 0.0
-        return out
+        if self._whatif_view in ("swipe", "diff") and (
+                not self._scenario_field_supported(mode, (self.solution, self.metadata))
+                or (self._whatif_view == "swipe" and self.view_3d_box.isChecked())):
+            self._whatif_view = "whatif"
+            self._scenario_mesh = None
+            self._whatif_diff = None
+            self._whatif_view_buttons["whatif"].setChecked(True)
+        self._swipe.show_split(False)
+        self._whatif_diff_live = self._whatif_diff
+        return self._whatif_diff_live
 
     def _whatif_diff_cmap(self, mode: str) -> str:
         # Red always means "worse": for voltages a fall is worse.
@@ -1815,14 +1823,7 @@ class _WhatIfMixin:
         pair = self._whatif_load(s)
         if pair is None:
             return None
-        base_sol, base_meta = self._whatif_base_pair()
-        b_key = ("__base__", id(base_sol))
-        base_rows = self._whatif_rows_cache.get(b_key)
-        if base_rows is None:
-            base_rows = self._whatif_node_rows_for(base_sol, base_meta)
-            self._whatif_rows_cache[b_key] = base_rows
-            self._whatif_rows_cache[("__base_summary__", id(base_sol))] = (
-                W.summarise(base_rows, base_sol))
+        base_rows = self._scenario_base_rows()
         scen_rows = self._whatif_node_rows_for(*pair)
         out = (base_rows, scen_rows)
         self._whatif_rows_cache[key] = out
@@ -1833,6 +1834,7 @@ class _WhatIfMixin:
         if table is None:
             return
         t = _T()
+        self._refresh_scenario_overview()
         s = self._whatif_selected()
         summ = self._whatif_summary_table
         table.setRowCount(0)
@@ -1841,21 +1843,24 @@ class _WhatIfMixin:
         status = ""
         if s is None or s.status != W.STATUS_OK or not self._whatif_base_is_solved():
             if s is not None and s.status == W.STATUS_NOT_RUN:
-                status = "Run the what-if to compare it with the base."
+                status = "Run the scenario to compare it with the base."
             self._whatif_status.setText(status)
             return
-        if getattr(self, "_whatif_panel", None) is not None and not (
-                self._whatif_panel.isVisible()):
+        if not self._scenario_comparable(s):
+            self._whatif_status.setText(self._scenario_status(s) + " · Run Scenario to compare.")
+            return
+        if (not self._scenario_tables.isVisible()
+                and self.tabs.currentIndex() != getattr(self, "_scenarios_tab_index", -1)):
             # Comparing samples every node; skip while nobody can see it.
             return
         try:
             rows = self._whatif_rows(s)
         except Exception:
-            _log.warning("What-if comparison failed", exc_info=True)
+            _log.warning("Scenario comparison failed", exc_info=True)
             rows = None
         if rows is None:
             self._whatif_status.setText(
-                "The result file for this what-if is missing - press Run.")
+                "The result file for this scenario is missing - press Run.")
             return
         base_rows, scen_rows = rows
         base_sol, _bm = self._whatif_base_pair()
@@ -1864,11 +1869,8 @@ class _WhatIfMixin:
             # Global Focus: the focused rail's nodes, and headline numbers
             # worked out from those alone. Copper loss and temperature rise
             # are whole-board figures, so they drop out of the summary.
-            def _in_focus(r: dict) -> bool:
-                return (r.get("net") in focus_nets
-                        or self._global_focus_allows_rail(r.get("rail")))
-            base_rows = [r for r in base_rows if _in_focus(r)]
-            scen_rows = [r for r in scen_rows if _in_focus(r)]
+            base_rows = self._scenario_focus_rows(base_rows)
+            scen_rows = self._scenario_focus_rows(scen_rows)
             base_summary = W.summarise(base_rows)
             scen_summary = W.summarise(scen_rows)
         else:
@@ -1877,9 +1879,7 @@ class _WhatIfMixin:
             # The stored summary has the copper loss (needs the full
             # solution); where each worst case sits is re-read from the rows,
             # so results saved before rails were recorded still name them.
-            scen_summary = {**(s.summary or {}), **{
-                k: v for k, v in W.summarise(scen_rows).items()
-                if k.endswith(("_rail", "_node")) or k == "fails_rails"}}
+            scen_summary = {**(s.summary or {}), **W.summarise(scen_rows)}
         colors = {"better": t["ok"], "worse": t["err"], "same": t["fg_hint"]}
 
         def _cell(text, verdict="", align=Qt.AlignRight, sort=None):
@@ -1927,7 +1927,7 @@ class _WhatIfMixin:
         if hdr is not None:
             table.setHorizontalHeaderLabels(
                 ["Node", "Net", f"Base ({unit})" if unit else "Base",
-                 f"What-if ({unit})" if unit else "What-if", "Δ"])
+                 f"Scenario ({unit})" if unit else "Scenario", "Δ"])
         n_better = n_worse = 0
         for r, row in enumerate(cmp_rows):
             v = row["verdict"]
@@ -1952,8 +1952,8 @@ class _WhatIfMixin:
         # gone too - a deferred pass catches that).
         for tbl in (summ, table):
             tbl.fit_columns()
-            QTimer.singleShot(0, tbl.fit_columns)
-        stale = s.is_stale(self._whatif_base_fp)
+            QTimer.singleShot(0, tbl, tbl.fit_columns)
+        stale = self._scenario_status(s) == "Out of date"
         status = (f"{n_better} node(s) better, {n_worse} worse "
                   f"(of {len(base_rows)}).")
         if stale:

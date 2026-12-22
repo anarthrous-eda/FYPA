@@ -539,6 +539,9 @@ class _AttachedPdnMixin:
             return False, False, False, (
                 "This result isn't linked to a design, so there is nothing "
                 "to solve it from.")
+        if getattr(self, "_whatif_selected_id", None):
+            return (not getattr(self, "_whatif_running_id", None), False, False,
+                    "Run the selected scenario, solving the base first if needed (F5)")
         errs = getattr(self, "_sources_sinks_errors", list)()
         if errs:
             more = f" (and {len(errs) - 1} more)" if len(errs) > 1 else ""
@@ -597,7 +600,12 @@ class _AttachedPdnMixin:
         except Exception:  # noqa: BLE001 - a window without editor state
             enabled, up_to_date, blocked, tip = False, False, False, ""
         from fypa.viewer.prefs import load_run_ask_loads
-        choose = bool(load_run_ask_loads())
+        scenario = bool(getattr(self, "_whatif_selected_id", None))
+        title = "Run Scenario" if scenario else "Run"
+        if btn.text() != title:
+            btn.setText(title)
+            btn.setFixedWidth(round(btn.sizeHint().width() * (1.12 if scenario else 1.5)))
+        choose = not scenario and bool(load_run_ask_loads())
         btn.choose_on_click = choose
         if choose and enabled and not blocked:
             tip += ("\nOpens the Run chooser first: which loads to solve, "
@@ -612,6 +620,7 @@ class _AttachedPdnMixin:
         # another choice of loads is a new solve.
         act = getattr(self, "_act_solve", None)
         if act is not None:
+            act.setText("R&un Scenario" if scenario else "R&un")
             act.setEnabled(enabled and not blocked
                            and (not up_to_date or choose))
 
@@ -626,6 +635,9 @@ class _AttachedPdnMixin:
         checks below see the real design. *design_wait* False is that
         second call."""
         if design_wait and self._run_waits_for_design(forced):
+            return
+        if getattr(self, "_whatif_selected_id", None):
+            self._on_whatif_run()
             return
         # The Topology part sidebar shows the result being replaced.
         if (self.tabs.currentIndex() == getattr(self, "_topology_tab_index", -1)

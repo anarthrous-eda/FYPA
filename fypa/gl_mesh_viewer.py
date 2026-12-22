@@ -1,3 +1,5 @@
+# Swipe clipping from FYTA fyta/viewer/fypa_copies/gl_mesh_viewer.py at
+# ee12e84, adapted for FYPA mesh runs. AGPL-3.0-or-later, see NOTICE.
 # Adapted from FYTA fyta/viewer/fypa_copies/gl_mesh_viewer.py at be1b92b for FYPA display and controls.
 # AGPL-3.0-or-later. See NOTICE.
 # Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/gl_mesh_viewer.py at commit
@@ -665,6 +667,8 @@ class MarkerGroup:
     world_obrounds: (list[tuple[float, float, float, bool] | None]
                      | None) = None
     occludable: bool = True
+    # Only additions such as punched vias need clipping in a swipe.
+    swipe_side: str | None = None
 
 
 # GL marker pass. Each marker is one instance of a screen-facing quad
@@ -1188,6 +1192,8 @@ class GLMeshViewer(OffscreenGLWidget):
         # --- CPU-side cached mesh data (re-uploaded when changed) ---
         self._n_indices: int = 0
         self._n_vertices: int = 0
+        self._swipe_runs: int | None = None
+        self._swipe_fraction = 0.5
         # Index-buffer runs to draw (see set_mesh_draw_ranges); None = all.
         self._mesh_ranges: tuple[list[int], list[int]] | None = None
         # FYTA: per run of _mesh_ranges, whether it writes depth in 2D
@@ -1209,6 +1215,7 @@ class GLMeshViewer(OffscreenGLWidget):
         # N == 2 * num_segments. The thick-line geometry shader widens
         # each segment at draw time (see _draw_lines).
         self._n_line_vertices: int = 0
+        self._swipe_line_split: int | None = None
         self._pending_line_positions: np.ndarray | None = None
         self._pending_line_colors: np.ndarray | None = None
         # Relief (value, weight) per outline vertex; only used while it
@@ -1439,6 +1446,8 @@ class GLMeshViewer(OffscreenGLWidget):
         # jump highlight as a side effect of toggling a legend row).
         self._legend_press_consumed: bool = False
         self._markers: list[MarkerGroup] = []
+        self._swipe_markers: list[MarkerGroup] = []
+        self._swipe_reference_markers: list[MarkerGroup] = []
         # Markers always on top (Settings > Display options). When False,
         # the GL marker pass depth-tests each glyph pixel against the scene,
         # so copper drawn above a marker's layer hides the part it covers.
@@ -1600,6 +1609,7 @@ class GLMeshViewer(OffscreenGLWidget):
         self._n_vertices = positions.shape[0]
         self._n_indices = indices.size
         # A new mesh draws whole until the host narrows it again.
+        self._swipe_runs = None
         self._mesh_ranges = None
         self._mesh_range_depth = None
         # A new mesh invalidates any per-vertex alpha (vertex count and
@@ -1634,6 +1644,7 @@ class GLMeshViewer(OffscreenGLWidget):
         without writing its depth, so a see-through layer's surface does not
         hide the outlines drawn behind it later; ``None``: every run writes.
         """
+        self._swipe_runs = None
         if firsts is None:
             self._mesh_ranges = None
             self._mesh_range_depth = None
@@ -1662,6 +1673,31 @@ class GLMeshViewer(OffscreenGLWidget):
             return False
         return self._mesh_ranges is None or bool(self._mesh_ranges[0])
 
+    def set_swipe_position(self, fraction: float) -> None:
+        """Dragging only changes the clipping boundary of already uploaded runs."""
+        self._swipe_fraction = min(1.0, max(0.0, fraction))
+        self.update()
+
+    def set_swipe_runs(self, left: int, fraction: float) -> None:
+        self._swipe_runs = left
+        self.set_swipe_position(fraction)
+
+    def _swipe_passes(self, split: int, total: int, draw, start: int = 0) -> None:
+        # The active viewport includes both display scaling and any supersampling.
+        # paintGL starts with scissoring off. Leave it off for the common overlays.
+        x, y, w, h = map(int, GL.glGetIntegerv(GL.GL_VIEWPORT))
+        cut = round(w * self._swipe_fraction)
+        GL.glEnable(GL.GL_SCISSOR_TEST)
+        try:
+            if cut and split > start:
+                GL.glScissor(x, y, cut, h)
+                draw(start, split)
+            if cut < w and split < total:
+                GL.glScissor(x + cut, y, w - cut, h)
+                draw(split, total)
+        finally:
+            GL.glDisable(GL.GL_SCISSOR_TEST)
+
     def _draw_mesh_elements(self, *, per_run_depth: bool = False) -> None:
         """Issue the indexed draw for the mesh (the index buffer is bound):
         the whole buffer, or just the runs the host left visible.
@@ -1673,17 +1709,26 @@ class GLMeshViewer(OffscreenGLWidget):
             return
         n = self._n_indices
         writes = self._mesh_range_depth if per_run_depth else None
-        for j, (first, count) in enumerate(zip(*self._mesh_ranges)):
-            if first < 0 or count <= 0 or first + count > n:
-                continue
+        firsts, counts = self._mesh_ranges
+
+        def draw(start: int, end: int) -> None:
+            for j in range(start, end):
+                first, count = firsts[j], counts[j]
+                if first < 0 or count <= 0 or first + count > n:
+                    continue
+                if writes is not None:
+                    GL.glDepthMask(GL.GL_TRUE if j >= len(writes) or writes[j]
+                                   else GL.GL_FALSE)
+                GL.glDrawElements(GL.GL_TRIANGLES, count, GL.GL_UNSIGNED_INT,
+                                  ctypes.c_void_p(first * 4))
+        try:
+            if self._swipe_runs is None:
+                draw(0, len(firsts))
+            else:
+                self._swipe_passes(self._swipe_runs, len(firsts), draw)
+        finally:
             if writes is not None:
-                GL.glDepthMask(GL.GL_TRUE if j >= len(writes) or writes[j]
-                               else GL.GL_FALSE)
-            # The offset is in bytes into the uint32 index buffer.
-            GL.glDrawElements(GL.GL_TRIANGLES, count, GL.GL_UNSIGNED_INT,
-                              ctypes.c_void_p(first * 4))
-        if writes is not None:
-            GL.glDepthMask(GL.GL_TRUE)
+                GL.glDepthMask(GL.GL_TRUE)
 
     def set_view_mode(self, mode: str) -> None:
         """Switch between ``"2d"`` (orthographic top-down) and ``"3d"``
@@ -2326,7 +2371,8 @@ class GLMeshViewer(OffscreenGLWidget):
 
     def set_outlines(self, positions: np.ndarray,
                      colors: np.ndarray,
-                     relief: np.ndarray | None = None) -> None:
+                     relief: np.ndarray | None = None, *,
+                     swipe_split: int | None = None) -> None:
         """Push a batch of outline line segments to the GPU.
 
         ``positions`` is an (N, 2) OR (N, 3) float array; vertices come
@@ -2370,6 +2416,7 @@ class GLMeshViewer(OffscreenGLWidget):
         self._pending_line_positions = pos
         self._pending_line_colors = col
         self._pending_line_relief = rel
+        self._swipe_line_split = swipe_split
         self._n_line_vertices = pos.shape[0]
         self._n_line_relief = rel.shape[0]
         self.update()
@@ -3454,11 +3501,22 @@ class GLMeshViewer(OffscreenGLWidget):
         self.update()
 
     def set_markers(self, groups: list[MarkerGroup]) -> None:
-        self._markers = list(groups)
+        self._markers = []
+        self._swipe_markers = []
+        self._swipe_reference_markers = []
+        for group in groups:
+            if self._swipe_runs is not None and group.swipe_side == "left":
+                self._swipe_reference_markers.append(group)
+            elif self._swipe_runs is not None and group.swipe_side == "right":
+                self._swipe_markers.append(group)
+            else:
+                self._markers.append(group)
         self.update()
 
     def clear_markers(self) -> None:
         self._markers = []
+        self._swipe_markers = []
+        self._swipe_reference_markers = []
         self.update()
 
     def set_markers_always_on_top(self, on: bool) -> None:
@@ -5535,7 +5593,11 @@ class GLMeshViewer(OffscreenGLWidget):
             GL.glEnable(GL.GL_BLEND)
         GL.glBlendFuncSeparate(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA,
                                GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
-        GL.glDrawArrays(GL.GL_LINES, 0, self._n_line_vertices)
+        if self._swipe_runs is None or self._swipe_line_split is None:
+            GL.glDrawArrays(GL.GL_LINES, 0, self._n_line_vertices)
+        else:
+            self._swipe_passes(self._swipe_line_split, self._n_line_vertices,
+                               lambda a, b: GL.glDrawArrays(GL.GL_LINES, a, b - a))
         GL.glBlendFuncSeparate(*saved)
         if not blend_was_on:
             GL.glDisable(GL.GL_BLEND)
@@ -5857,7 +5919,18 @@ class GLMeshViewer(OffscreenGLWidget):
                 finally:
                     painter.endNativePainting()
         else:
-            self._draw_markers(painter)
+            self._draw_markers(painter, self._markers)
+        # Common markers stay in the GL pass. Clip each run's additional
+        # vias separately, including pads that straddle the divider.
+        if self._swipe_runs is not None:
+            cut = round(self.width() * self._swipe_fraction)
+            for groups, x, width in ((self._swipe_reference_markers, 0, cut),
+                                     (self._swipe_markers, cut, self.width() - cut)):
+                if groups and width:
+                    painter.save()
+                    painter.setClipRect(x, 0, width, self.height())
+                    self._draw_markers(painter, groups)
+                    painter.restore()
         # Second label pass: ``on_top`` labels (e.g. via-span text) sit
         # above the marker dots so they stay legible inside the via.
         self._draw_overlay_labels(painter, on_top=True)
@@ -6749,13 +6822,13 @@ class GLMeshViewer(OffscreenGLWidget):
                 painter.drawText(QPointF(px + dx, py + dy), text)
         painter.restore()
 
-    def _draw_markers(self, painter: QPainter) -> None:
+    def _draw_markers(self, painter: QPainter, groups: list[MarkerGroup]) -> None:
         """QPainter glyphs - the fallback when the GL marker program is
         unavailable (always on top; see :meth:`_draw_markers_gl`)."""
-        if not self._markers:
+        if not groups:
             return
         mpp = max(float(self._mm_per_pixel), 1e-9)
-        for group in self._markers:
+        for group in groups:
             if group.xs.size == 0:
                 continue
             fill = QBrush(QColor(group.color))

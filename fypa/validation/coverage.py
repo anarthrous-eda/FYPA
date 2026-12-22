@@ -9,7 +9,7 @@ behind it:
   on its datasheet curve, and a non-synchronous buck's freewheel diode.
 * **Remote sense** - a source and a regulator sensing at their load.
 * **Electrothermal** - a strip heating itself, in closed form.
-* **What-If** - copper weight, temperature and via plating on the Sandbox.
+* **Scenario** - copper weight, temperature and via plating on the Sandbox.
 * **Worst case and sensitivity** - against solving every corner outright.
 
 Where the feature lives in the loader (schematic parameters, the regulator
@@ -20,7 +20,7 @@ design takes: :func:`fypa.altium.annotations.parse_annotations`, then
 the result, :func:`fypa.altium.loader.build_solve_metadata` and the Nodes
 table's :func:`fypa.solution_sampling.compute_node_rows`. Remote sense and
 the electrothermal strip are solver features and are built as solver
-problems. The What-If rows solve the shipped Sandbox design.
+problems. The Scenario rows solve the shipped Sandbox design.
 
 Every reference is a hand formula or an outright solve of the case the
 feature claims to stand for, never FYPA's figure from the same path.
@@ -56,7 +56,7 @@ REGULATORS = "Regulators"
 SERIES = "Series parts and diodes"
 REMOTE_SENSE = "Remote sense"
 THERMAL = "Electrothermal"
-WHATIF = "What-If scaling"
+WHATIF = "Scenario scaling"
 WORST = "Worst case and sensitivity"
 
 # A circuit identity: the model holds it exactly, so only round-off remains.
@@ -594,7 +594,7 @@ def electrothermal_strip(mesh_size: float | None = None) -> list[Check]:
     ]
 
 
-# ---------------------------------------------------------------- What-If
+# ---------------------------------------------------------------- Scenario
 
 # On the Sandbox, mm: the 1 mm x 100 mm strip on Top (layer|net, source
 # pad, sink pad), and the first via of P1V_VIA (net, centre).
@@ -616,12 +616,12 @@ def not_run() -> list[str]:
     listed by ``FYPA.py validate``, never left out without a word."""
     if _sandbox_path() is not None:
         return []
-    return ["What-If scaling (4 checks): the Sandbox example design "
+    return ["Scenario scaling (4 checks): the Sandbox example design "
             "(ExampleDesigns/Sandbox) is not in this copy of FYPA"]
 
 
 def _whatif_solve(loaded, scenario):
-    """Solve ``scenario`` the way the What-If panel does: its settings over
+    """Solve ``scenario`` the way the Scenarios panel does: its settings over
     the base's, its copper thicknesses swapped into the stackup."""
     from fypa import whatif as W
     from fypa.altium.loader import SolveSettings, replace_loaded, solve_problem_adaptive
@@ -652,7 +652,7 @@ def _whatif_solve(loaded, scenario):
 
 
 def whatif_scaling(mesh_size: float | None = None) -> list[Check]:
-    """The Sandbox solved as designed and under three What-If scenarios.
+    """The Sandbox solved as designed and under three Scenarios.
     Each scenario changes one thing, and the drop it changes must scale by
     the law that thing follows. The 1 A load is fixed, so a drop is a
     resistance:

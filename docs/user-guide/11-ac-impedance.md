@@ -110,7 +110,7 @@ and targets update at once.
 
 ## 7. Cases
 
-**Cases…** keeps what-ifs side by side:
+**Cases…** compares AC impedance cases side by side.
 
 - leave capacitors off (**Choose capacitors in this case…**);
 - put a group on another candidate model;

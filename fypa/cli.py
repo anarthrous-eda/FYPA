@@ -413,7 +413,7 @@ def _build_parser() -> argparse.ArgumentParser:
                          "the plane-pair model, with position-dependent "
                          "transfer impedance between probes.")
     sp.add_argument("--case", default=None,
-                    help="A what-if case saved in the project (name or id). "
+                    help="An AC impedance case saved in the project (name or id). "
                          "Default: as designed.")
     sp.add_argument("--project", type=Path, default=None,
                     help="A .fypa project to take the AC setup and capacitor "
@@ -1553,7 +1553,7 @@ def per_net_geometry_for_solve(extracted, cache_path: Path,
                                                      with_layers=False)
     if not write_cache:
         log.info("Per-net geometry built for the solve in %.2fs (not cached: "
-                 "what-if).", time.monotonic() - t0)
+                 "scenario).", time.monotonic() - t0)
         return layers
     log.info("Per-net geometry built for the solve in %.2fs; caching it.",
              time.monotonic() - t0)

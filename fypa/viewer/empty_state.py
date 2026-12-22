@@ -171,7 +171,10 @@ def run_empty_state_action(window, what: str) -> None:
     if what == "chooser":
         open_setup_chooser(window)
     elif what == "solve":
-        window._on_resolve_clicked()
+        if getattr(window, "_whatif_selected_id", None):
+            window._on_solve_requested()
+        else:
+            window._on_resolve_clicked()
     else:
         run_setup_route(window, what)
 

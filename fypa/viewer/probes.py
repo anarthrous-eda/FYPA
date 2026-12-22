@@ -459,6 +459,17 @@ class _ProbeMixin:
         elif self._layer_probes:
             hit = self._probe_at_point(world_x, world_y)
         canvas = getattr(self, "_canvas", None)
+        if getattr(self, "_whatif_view", "base") == "swipe" and self._layer_probes:
+            from fypa.viewer.scenario_mesh import swipe_readout
+            left = self._scenario_mesh._probe_at_point(world_x, world_y)
+            labels = ("Left", "Right") if self._board_reference_scenario() else ("Base", "Scenario")
+            self._set_probe_line(world_x, world_y, swipe_readout(left, hit, self._probe_unit, labels))
+            self._hide_cursor_tooltip()
+            if canvas:
+                px, _ = self._gl_viewer.last_hover_pixel()
+                side = left if px < self._gl_viewer.width() * self._swipe.fraction else hit
+                canvas.pin.follow(side[0] if side else None)
+            return
         if canvas:
             canvas.pin.follow(hit[0] if hit and self.mode_combo.currentText() != "Via Current" else None)
         if hit is None:
@@ -2075,6 +2086,7 @@ class _ProbeMixin:
                 self.tabs.setCurrentIndex(i)
                 break
 
+        self._refresh_whatif_panel()
         status = getattr(self, "_theme_status_label", None)
         if status is not None:
             status.setText(
@@ -2123,9 +2135,11 @@ class _ProbeMixin:
         _board_rho = float(getattr(
             _cur_settings, "copper_resistivity_20c_microohm_cm", _default_rho))
 
-        rows: list[dict] = []
-        if self.metadata:
-            rows = list(self.metadata.get("stackup") or [])
+        # Theme rebuilds can occur during a comparison. These controls
+        # belong to Base design even when the scenario is visible.
+        base = getattr(self, "_whatif_base", None)
+        metadata = base[1] if base else self.metadata
+        rows = list((metadata or {}).get("stackup") or [])
 
         body = QWidget()
         body_layout = QVBoxLayout(body)

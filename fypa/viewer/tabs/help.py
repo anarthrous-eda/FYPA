@@ -184,7 +184,7 @@ no one set of properties applies across roles.</p>
   <li><b>Global Focus</b> - the gold eye on the menu bar, just left of
     the DC / AC + DC button. Pick a rail and every tab shows only that rail: the Board draws
     only its copper, vias and markers, and Nodes, Vias, Bridges, Fixes,
-    Capacitors, Impedance, Topology, Properties and the What-If comparison
+    Capacitors, Impedance, Topology, Properties and the Scenario comparison
     list only its rows. The per-tab rail pickers are hidden and the tab
     warning counts are for that rail. Return nets (GND) and rails upstream
     of a regulator are left out. In editor mode only that rail's copper
@@ -368,7 +368,7 @@ solve and a collapsed <b>Mesh settings</b> section. A design you open
 starts its Analysis values from Settings &gt; Solver &gt; Defaults for new
 designs, then keeps its own. Edited fields are outlined; <b>Re-run
 Solver</b> (or Run) replaces the base result with one solved from the new
-values. To try alternatives without changing the base, use What-Ifs. The
+values. To try alternatives without changing the base, use Scenarios. The
 capacitor loop-inductance settings are on the Capacitors tab.
 <b>Right:</b> a read-only
 report of what the solver was given: extracted records, stackup, physics
@@ -412,7 +412,7 @@ Undo on the Sources &amp; Sinks tab takes it back). <b>Auto setup&hellip;</b> pr
 design and, optionally, a folder of datasheets, for you to review and apply.
 To add and edit them by hand as a table, use the <b>Sources &amp;
 Sinks</b> tab.
-<b>What-If</b> (or <b>W</b>) shows the What-If panel on the right, in place of
+<b>Scenarios</b> (or <b>W</b>) shows the Scenarios panel on the right, in place of
 the part sidebar - open / closed is kept separately from the Board's.
 <b>Run</b>, at the right-hand end of the tab row (or <kbd>F5</kbd>),
 runs the solver again with your changes.</p>
@@ -575,7 +575,7 @@ shaded and not judged until you enter real values. <i>Advanced</i> adds the
 four-element model, an imported output impedance, phases and output-capacitor
 handling.</p>
 <h3>Cases and views</h3>
-<p><b>Cases&hellip;</b> makes what-ifs: capacitors left off, groups on
+<p><b>Cases&hellip;</b> creates AC impedance cases for capacitors left off, groups on
 another candidate model, <i>virtual capacitors</i> placed where there are
 none, and presets (bare board, no decoupling, bulk only). Overlay cases with
 <i>Compare cases</i>. <b>Optimise decoupling&hellip;</b> finds the fewest
@@ -613,22 +613,49 @@ keeps the previous mesh because only values changed is not checked) or
 <i>Off</i>. The design report shows the result, or <i>Skipped</i> and
 why.</p>
 """),
-    ("What-Ifs", """
-<p>Try a change and see whether it helps or hurts, without losing the
-current (base) result. The <b>What-If</b> button at the top-left of the
-heatmap shows and hides the panel on the right (<b>W</b>
-does the same). It is not available in editor mode: the button is hidden
-there, and entering editor mode closes the panel. Drag the panel's left
-edge to make it wider if the tables don't fit.</p>
+    ("Scenarios", """
+<p>Use <b>Scenarios</b> to compare named changes with the <b>Base design</b>.
+Select a row or switch designs in the menu bar from any tab. Click <b>×</b>
+to return to the base. Press <kbd>W</kbd> on Board or Topology to open the
+resizable Scenarios panel. Use <b>Overview</b> there for the full table.</p>
+<h3>Try a change</h3>
+<ol>
+<li>Choose <b>New scenario…</b>, name it and open <b>Properties</b>.
+For example, change Top copper from 35 to 70 µm. Unchanged settings follow
+the base. Click the change count to review <b>Changes from base</b>, click
+a row to find the field or use <b>↺</b> to reset it. <b>Reset all</b> also
+removes added vias. Use <b>Duplicate…</b> to start with another scenario’s edits.</li>
+<li>Choose <b>Run Scenario</b> or press <kbd>F5</kbd>. FYPA solves the base
+first if needed. The progress window lets you cancel. Return to Scenarios
+and choose a load pin under <b>Compare node</b> to compare its drop, voltage
+and margin across runs. Choose <b>Worst cases</b> for the board headlines.</li>
+<li>Choose <b>Show on Board</b> to inspect one result or <b>Compare on Board</b>
+for <b>Swipe</b>. Drag the divider across the copper. The reference is on the left
+and the active scenario on the right. Both use the same layers, camera and scale.
+Hover for both values and their difference (active minus reference).</li>
+</ol>
+<p>Double-click to centre the handle. With it focused use Left or Right for
+1%, Shift for 10%, Home for all scenario or End for all reference.</p>
+<p>In the Board mode menu, <b>Compare against</b> starts at <b>Base design</b>.
+Choose another solved scenario to compare the two runs. <b>Swap</b> on the
+banner exchanges them and changes the active scenario on all tabs. The
+Scenarios table and reports always compare with the project base.</p>
+<p>Open the Board mode menu and click a field name for the scenario alone,
+the split rectangles under <b>Swipe</b> to compare in 2D, or <b>Δ</b> under
+<b>Change</b> for the signed change from the reference. Red means worse
+and blue means better. The highlighted cell marks the current choice.
+Voltage, Voltage Drop, Current Density and Power Density support both
+comparisons. Temperature requires thermal results in both runs. Hover over
+a dimmed icon to see why it is unavailable.</p>
+<h3>Changing the design</h3>
+<p>Scenarios can vary temperature, copper resistivity, via plating, via fill,
+the electrothermal model and each layer’s thickness or resistivity. Choose
+Base design to edit the shared circuit, sources, loads, bridges and mesh.</p>
 <ul>
-<li><b>New…</b> makes a what-if: change any of board temperature, copper
-resistivity, via plating, via fill, the electro-thermal model, or a layer's
-copper thickness (with ½-3 oz quick picks) or resistivity. Blank fields keep
-the base value.</li>
-<li><b>Punch vias</b> adds vias to the selected what-if (2D Board, base
+<li><b>Punch vias</b> adds vias to the selected scenario (2D Board, base
 view): click copper for one via, drag for a grid at the <b>Pitch</b> beside
 it, drag an added via to move it (any time the panel shows it on the 2D
-base view; it clears the what-if's result), click one to remove it, Shift-drag a box to remove those inside, <b>Esc</b> to
+base view; it clears the scenario's result), click one to remove it, Shift-drag a box to remove those inside, <b>Esc</b> to
 stop. <b>Undo</b> / <b>Redo</b> (<kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Y</kbd>)
 step back through via changes. The list shows each added via (click to go
 to it, double-click X / Y to type a position, current after a run);
@@ -636,31 +663,29 @@ to it, double-click X / Y to type a position, current after a run);
 (Altium's; KiCad's with Y down the page), to place
 the vias in the layout. <b>Via</b> picks one of the board's
 via types (with a <b>Span</b> choice for blind / buried / micro types), or
-copies the nearest via on the net. With no what-if selected it makes a
+copies the nearest via on the net. With no scenario selected it makes a
 vias-only one. Other nets' pours and planes the via passes
-through are repoured with a hole at the <b>Clearance</b> (per what-if,
+through are repoured with a hole at the <b>Clearance</b> (per scenario,
 starting at the board's PlaneClearance rule; <b>Board rule</b> resets it).
 A via is refused when its net has copper on fewer than two of its layers
 (it would carry no current), when its pad would touch another net's tracks,
 pads or fixed regions, or when it overlaps another via. Added vias exist
-only in the what-if; <b>Clear</b> removes them.</li>
-<li><b>Run</b> solves the design with those changes. The base result is
-untouched; each what-if keeps its own result.</li>
-<li><b>Show:</b> <i>Base</i>, <i>What-if</i> (every tab then shows the
-what-if, with a banner on the heatmap) or <i>Difference</i> - a per-vertex
-map of what-if minus base for the current mode, red where it got worse and
-blue where it got better.</li>
-<li>The table compares each node (drop, voltage, margin, |J|, power) and the
+only in the scenario; <b>Clear</b> removes them.</li>
+<li>The lower table compares each node (drop, voltage, margin, |J|, power) and the
 headline numbers (worst drop, failures, copper I&sup2;R loss) against base,
-marked better / worse.</li>
-<li>Only one what-if is compared with the base at a time. A what-if run
-against an older base (the design, directives or base inputs changed since)
-is marked <i>out of date</i>; Run it again to refresh.</li>
-<li><b>Make this the base</b> copies a what-if's changes into the Properties
+marked better / worse. Use <b>Export table</b> to copy or save the node comparison.</li>
+<li>The overview compares every current run. Board and the lower tables
+compare one selected run with the base. For an <i>Out of date</i> scenario,
+choose <b>Show previous run</b> to inspect the saved result. Run it again
+to include it in the overview.</li>
+<li><b>Make this the base</b> copies a scenario's changes into the Properties
 tab's Base properties and makes its result the base result (re-solving if
-the result is missing or out of date). A what-if that adds vias can't be
+the result is missing or out of date). A scenario that adds vias can't be
 made the base: they aren't on the board.</li>
-<li>What-ifs and their results are saved with the project (.fypa).</li>
+<li>Scenarios and their results are saved with the project (.fypa).
+In <b>Reports &gt; Generate Report…</b>, tick <b>Include the scenarios</b>
+to share current results. Other rows show their status. The report verdict
+applies to the base design.</li>
 </ul>
 """),
     ("Heat for FYTA", """
@@ -676,7 +701,7 @@ loss. FYTA shows them for review before applying them.</li>
 via, which FYTA adds to the board on top of the parts' power. It needs a
 solved run.</li>
 </ul>
-<p>The file is for the base design, not a what-if. The external switch FETs
+<p>The file is for the base design, not a scenario. The external switch FETs
 and freewheel diodes of a regulator have no figure of their own: their loss
 is in the regulator's.</p>
 """),
@@ -694,7 +719,7 @@ each at the default mesh and a fine one.</li>
 <li><b>One check for each other feature</b>, at the default mesh:
 regulators (LDO, buck, negative output, multi-phase), series parts and
 diodes (with a freewheel diode), remote sense, the electro-thermal model,
-What-If scaling on the Sandbox, and worst case and copper sensitivity
+Scenario scaling on the Sandbox, and worst case and copper sensitivity
 against solving every case outright.</li>
 </ul>
 <p>Each row has its pass mark. The last line counts them, for example

@@ -95,11 +95,11 @@ If you want a harder one, the drop: 30 squares of strip plus two barrels of
   vias that share unequally, voltage on shapes with published answers -
   at two mesh sizes, then gives every other feature one check at the
   default mesh (regulators, series parts and diodes, remote sense, the
-  electro-thermal model, What-If, worst case and copper sensitivity). It
+  electro-thermal model, scenarios, worst case and copper sensitivity). It
   writes the tables and ends with a line such as
-  `161 checks, 0 outside their pass mark`. The What-If checks solve the
+  `161 checks, 0 outside their pass mark`. The scenario checks solve the
   Sandbox board, so keep the `ExampleDesigns` folder beside `FYPA.exe`:
-  without it the last line reads `NOT RUN: What-If scaling (4 checks)`.
+  without it the last line reads `NOT RUN: Scenario scaling (4 checks)`.
 - **On your own board.** Every design report carries a *Solve self-check*
   in its appendix: current and power must balance on any board, and FYPA
   checks that they do after every solve that meshes (a re-solve that only

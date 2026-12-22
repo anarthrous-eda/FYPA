@@ -1,4 +1,4 @@
-"""What-If scenarios: the Qt-free model, merge, mapping and comparison."""
+"""Scenarios: the Qt-free model, merge, mapping and comparison."""
 from __future__ import annotations
 
 import numpy as np
@@ -64,8 +64,8 @@ def test_copy_is_unrun_and_independent():
 
 
 def test_unique_name():
-    assert W.unique_name([]) == "What-if 1"
-    assert W.unique_name(["What-if 1", "What-if 2"]) == "What-if 3"
+    assert W.unique_name([]) == "Scenario 1"
+    assert W.unique_name(["Scenario 1", "Scenario 2"]) == "Scenario 3"
 
 
 # --- merging onto the base --------------------------------------------------
@@ -78,7 +78,7 @@ def test_scenario_settings_merges_without_touching_base():
     assert out.electrothermal is True
     assert out.conductive_fill_mode == "none"
     assert out.layer_copper_resistivity_20c_microohm_cm == {40: 3.0, 1: 2.0}
-    # Mesh settings are never a what-if's business.
+    # Mesh settings are never a scenario's business.
     assert out.mesh_max_size_mm == base.mesh_max_size_mm
     assert base.temperature_c == 25.0
     assert base.layer_copper_resistivity_20c_microohm_cm == {40: 3.0}

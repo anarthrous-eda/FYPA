@@ -9,7 +9,6 @@ from PySide6.QtGui import (
     QColor,
     QIcon,
     QPainter,
-    QPainterPath,
     QPen,
     QPixmap,
     QPolygonF,
@@ -173,10 +172,8 @@ def _triangle_icon(color: str, up: bool = True) -> QIcon:
 
 
 
-def _question_badge_pixmap(badge: str, mark: str) -> QPixmap:
-    """A filled circle with a question mark knocked out of it, drawn as
-    strokes (no font needed) at 2x for crisp HiDPI rendering. 20 x 20
-    logical px."""
+def _scenario_badge_pixmap(badge: str, mark: str) -> QPixmap:
+    """Two fields separated by the Swipe divider."""
     scale = 2
     pm = QPixmap(20 * scale, 20 * scale)
     pm.setDevicePixelRatio(scale)
@@ -185,23 +182,12 @@ def _question_badge_pixmap(badge: str, mark: str) -> QPixmap:
     p.setRenderHint(QPainter.Antialiasing, True)
     p.setPen(Qt.NoPen)
     p.setBrush(QColor(badge))
-    p.drawEllipse(QRectF(1.5, 1.5, 17.0, 17.0))
-    # The hook: an arc over the top and down the right, then the stem.
-    hook = QPainterPath()
-    oval = QRectF(6.6, 4.6, 6.8, 6.0)
-    hook.arcMoveTo(oval, 165.0)
-    hook.arcTo(oval, 165.0, -255.0)
-    hook.lineTo(10.0, 11.9)
-    pen = QPen(QColor(mark), 2.1)
-    pen.setCapStyle(Qt.RoundCap)
-    pen.setJoinStyle(Qt.RoundJoin)
-    p.setPen(pen)
-    p.setBrush(Qt.NoBrush)
-    p.drawPath(hook)
-    # The dot.
-    p.setPen(Qt.NoPen)
-    p.setBrush(QColor(mark))
-    p.drawEllipse(QPointF(10.0, 14.9), 1.35, 1.35)
+    p.drawRoundedRect(QRectF(1, 3, 18, 14), 2, 2)
+    p.setPen(QPen(QColor(mark), 1.7))
+    p.drawLine(QPointF(10, 3), QPointF(10, 17))
+    for side in (-1, 1):
+        for dy in (-2.5, 2.5):
+            p.drawLine(QPointF(10 + side * 3, 10 + dy), QPointF(10 + side * 5.5, 10))
     p.end()
     return pm
 
@@ -286,12 +272,10 @@ def _autosetup_icon(accent: str, bg: str) -> QIcon:
 
 
 def _whatif_icon(accent: str, bg: str) -> QIcon:
-    """Icon for the viewport's What-If button: an accent badge with the
-    question mark in the background colour, inverted for the checked
-    (panel open) state, when the button itself turns accent."""
+    """Scenarios button, inverted when the panel is open."""
     icon = QIcon()
-    icon.addPixmap(_question_badge_pixmap(accent, bg), QIcon.Normal, QIcon.Off)
-    icon.addPixmap(_question_badge_pixmap(bg, accent), QIcon.Normal, QIcon.On)
+    icon.addPixmap(_scenario_badge_pixmap(accent, bg), QIcon.Normal, QIcon.Off)
+    icon.addPixmap(_scenario_badge_pixmap(bg, accent), QIcon.Normal, QIcon.On)
     return icon
 
 

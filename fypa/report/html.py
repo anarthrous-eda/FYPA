@@ -283,7 +283,35 @@ def _summary(r: Report) -> str:
                'passes. Drop is measured from the setpoint and includes the '
                f'return path. {esc(PEAK_J_SUMMARY_NOTE)}</p>')
     out.append(_issue_list(r))
+    if r.scenarios:
+        out.append('<h3 id="scenarios">Scenarios</h3><table><thead><tr>')
+        out.extend(f"<th>{esc(title)}</th>" for title in SCENARIO_HEADINGS)
+        out.append("</tr></thead><tbody>")
+        for row in scenario_cells(r):
+            out.append("<tr>")
+            for i, value in enumerate(row):
+                cls = ' class="num"' if 2 <= i <= 5 else ""
+                out.append(f"<td{cls}>{esc(value)}</td>")
+            out.append("</tr>")
+        out.append(f'</tbody></table><p class="note">{esc(SCENARIO_NOTE)}</p>')
     return "\n".join(out)
+
+
+SCENARIO_HEADINGS = ["Design", "Changes from base", "Worst drop", "Δ drop", "Min margin",
+                     "Copper loss", "Status"]
+SCENARIO_NOTE = (
+    "The verdict applies to the base design. Drop is signed relative to the source. "
+    "Δ drop compares each run’s worst sink drop with the base’s worst sink drop. "
+    "The worst pin can change between runs. Only current runs have values.")
+
+
+def scenario_cells(r: Report):
+    """Plain text shared by HTML and PDF. Each renderer escapes its own markup."""
+    for row in r.scenarios:
+        yield [row["name"], " · ".join(row["changes"]) or "-",
+               fmt_mv(row["worst_drop_v"]), fmt_mv(row["delta_drop_v"], signed=True),
+               fmt_mv(row["worst_margin_v"], signed=True), fmt_w(row["copper_loss_w"]),
+               row["status"]]
 
 
 def _rail_table(r: Report) -> str:

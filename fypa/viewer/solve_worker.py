@@ -426,10 +426,10 @@ class _SolveWorker(QThread):
                   via_clearance_mm: float | None = None,
                   parent=None) -> None:
         super().__init__(parent)
-        # What-If punched vias (fypa.whatif_vias.AddedVia), appended to the
+        # Scenario punched vias (fypa.whatif_vias.AddedVia), appended to the
         # extract for this solve only, with the clearance the pours they
         # pass through are repoured with (None = board rule). Set only by
-        # the What-If runner, which also passes write_solve_cache=False.
+        # the Scenario runner, which also passes write_solve_cache=False.
         self._added_vias = list(added_vias or [])
         self._via_clearance_mm = via_clearance_mm
         self._n_added_vias = 0
@@ -454,7 +454,7 @@ class _SolveWorker(QThread):
         # while annotations are parsed, so it reaches load_project.
         self._variant = variant
         self._prjpcb_path = prjpcb_path
-        # False for What-If solves: the solve cache holds ONE result per
+        # False for Scenario solves: the solve cache holds ONE result per
         # project, and it must stay the base design's.
         self._write_solve_cache = bool(write_solve_cache)
         # A Tomachie power-tree file supplying PDN_* directives (File > Load
@@ -1265,7 +1265,7 @@ class _SolveWorker(QThread):
             # Builds a new LoadedProject - the pristine one is untouched.
             if self._added_vias:
                 self.stage_changed.emit(
-                    f"Adding {len(self._added_vias)} what-if via(s)…")
+                    f"Adding {len(self._added_vias)} scenario via(s)…")
                 from fypa.whatif_vias import apply_added_vias
                 loaded, av_warnings, self._n_added_vias = apply_added_vias(
                     loaded, self._added_vias, self._via_clearance_mm)
@@ -1431,7 +1431,7 @@ class _SolveWorker(QThread):
                 )
             elif not self._write_solve_cache:
                 _cache_log.info(
-                    "Solve cache NOT written: What-If solve (the cache "
+                    "Solve cache NOT written: Scenario solve (the cache "
                     "keeps the base design's result).",
                 )
             elif (self._stackup_overrides or self._sink_overrides
@@ -1543,7 +1543,7 @@ class _SolveWorker(QThread):
         if not room:
             _last_copper = None
         token = None
-        # Read-only What-If solves can borrow this entry. Never publish
+        # Read-only Scenario solves can borrow this entry. Never publish
         # their results to the base session or its disk cache.
         if (key is not None and self._use_design_cache
                 and not self._refresh_design_cache and not self._added_vias

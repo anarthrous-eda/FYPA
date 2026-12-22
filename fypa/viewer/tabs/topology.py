@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fypa.viewer.chevrons import ChevronToolButton
 from fypa.viewer.theme import _file_dialog_options, _T, current_theme
 from fypa.viewer.widgets import _esc
 
@@ -694,15 +695,12 @@ class _TopologyTabMixin:
         toolbar.addSpacing(12)
 
         # View options: one drop-down holding the diagram's display toggles.
-        view_btn = QToolButton()
-        view_btn.setText("View options ▾")
+        view_btn = ChevronToolButton()
+        view_btn.setText("View options")
         view_btn.setToolTip("Choose what the topology diagram shows")
         view_btn.setCursor(Qt.PointingHandCursor)
         view_btn.setPopupMode(QToolButton.InstantPopup)
-        # The label carries its own arrow; hide Qt's indicator so the two
-        # don't stack.
-        view_btn.setStyleSheet(
-            btn_qss + "QToolButton::menu-indicator { image: none; width: 0; }")
+        view_btn.setStyleSheet(btn_qss)
         view_menu = QMenu(view_btn)
         view_menu.setToolTipsVisible(True)
         from fypa.viewer.assets import _menu_check_indicator_qss
@@ -771,7 +769,7 @@ class _TopologyTabMixin:
         toolbar.addWidget(view_btn)
         toolbar.addStretch()
 
-        # Setup + What-If: 34 x 34 icon-only squares (6 px radius,
+        # Setup + Scenario: 34 x 34 icon-only squares (6 px radius,
         # bold, the Board's badge icons) that widen on hover to reveal their
         # label, like the Board's editor-mode column (hover_expand). The
         # icon is held left at its centred spot (1 + 8 + 16 + 8 + 1) so it
@@ -818,8 +816,8 @@ class _TopologyTabMixin:
             "design (and a datasheet folder, if you have one), then review "
             "and apply them.",
             self._topology_run_autosetup)
-        # Same pastel orange and badge as the Board's What-If button. Shows
-        # the What-If panel on this tab's right-hand side, in place of the
+        # Same pastel orange and badge as the Board's Scenarios button. Shows
+        # the Scenarios panel on this tab's right-hand side, in place of the
         # part sidebar; open / closed is kept apart from the Board's.
         whatif_orange = (self._WHATIF_ORANGE_DARK
                          if current_theme_mode() == "dark"
@@ -830,7 +828,7 @@ class _TopologyTabMixin:
         wbtn.setCursor(Qt.PointingHandCursor)
         wbtn.setCheckable(True)
         wbtn.setToolTip(
-            "Show / hide the What-If panel (W): try a change - copper "
+            "Show / hide the Scenarios panel (W): try a change - copper "
             "weight, temperature, via plating - and compare it with this "
             "result. Replaces the part sidebar while open; leaves editor "
             "mode if it is on.")
@@ -851,7 +849,7 @@ class _TopologyTabMixin:
         from fypa.viewer.empty_state import EmptyStatePanel, run_empty_state_action
         self._topology_view.set_empty_panel(EmptyStatePanel(
             lambda what: run_empty_state_action(self, what)))
-        # Setup + What-If: a column of squares floating over the
+        # Setup + Scenario: a column of squares floating over the
         # diagram's top-left corner (like the Board's buttons), so the
         # diagram runs the tab's full width. Parented straight to the view
         # (not its viewport, so they stay put while the diagram scrolls, and
@@ -871,7 +869,7 @@ class _TopologyTabMixin:
         self._topology_expanders = {
             self._topology_autosetup_btn: HoverExpander(
                 self._topology_autosetup_btn, lambda: "Auto setup…", always),
-            wbtn: HoverExpander(wbtn, lambda: "What-If", always),
+            wbtn: HoverExpander(wbtn, lambda: "Scenarios", always),
         }
         self._topology_setup_btns = setup_btns
         self._topology_view.set_background(_t["bg"])
@@ -879,7 +877,7 @@ class _TopologyTabMixin:
         self._topology_sidebar = self._build_topology_sidebar()
         self._topology_split.addWidget(self._topology_sidebar)
         # The add panel (click-to-add) shares the right-hand side with the
-        # part sidebar and What-If: one of them at a time.
+        # part sidebar and Scenario: one of them at a time.
         self._topology_add_side = self._build_topology_add_side()
         self._topology_split.addWidget(self._topology_add_side)
         self._topology_split.setStretchFactor(0, 1)
@@ -887,14 +885,14 @@ class _TopologyTabMixin:
         self._topology_split.setStretchFactor(2, 0)
         self._topology_sidebar.hide()
         self._topology_add_side.hide()
-        # View controls sit over the diagram only, so the What-If panel to
+        # View controls sit over the diagram only, so the Scenarios panel to
         # the right runs from the top of the tab.
         diagram_col = QVBoxLayout()
         diagram_col.setContentsMargins(0, 0, 0, 0)
         diagram_col.setSpacing(4)
         diagram_col.addLayout(toolbar)
         diagram_col.addWidget(self._topology_split, 1)
-        # Diagram (+ part sidebar), with the What-If panel's Topology home
+        # Diagram (+ part sidebar), with the Scenarios panel's Topology home
         # to its right: the panel moves here from the Board while this tab
         # shows (see _whatif_place_panel).
         split_row = QHBoxLayout()
@@ -1038,7 +1036,7 @@ class _TopologyTabMixin:
         if sel is None:
             return
         self._topology_close_add()
-        # One right-hand panel at a time: the part form replaces What-If.
+        # One right-hand panel at a time: the part form replaces Scenario.
         # It edits the base design, so put the base back on screen.
         if getattr(self, "_whatif_open", {}).get("topology"):
             self._set_whatif_panel_visible(False, where="topology")
@@ -1093,7 +1091,7 @@ class _TopologyTabMixin:
 
     def _topology_close_sidebar(self) -> None:
         """Clear the right-hand side: the part sidebar and the add panel
-        (What-If has its own button)."""
+        (Scenario has its own button)."""
         self._topology_close_part_form()
         self._topology_close_add()
 
@@ -1227,7 +1225,7 @@ class _TopologyTabMixin:
 
     def _topology_show_setup_panel(self, on: bool) -> None:
         """Show (or hide) the "nothing set up yet" panel over the diagram;
-        Solve's tooltip says why it is greyed out. What-If stays selectable,
+        Solve's tooltip says why it is greyed out. Scenario stays selectable,
         as on the Board: its panel itself says a solve is needed first."""
         from fypa.viewer.empty_state import (
             ACTION_SETUP, SETUP_TITLE, EmptyStatePanel,
