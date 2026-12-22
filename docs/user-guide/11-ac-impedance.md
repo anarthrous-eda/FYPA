@@ -21,6 +21,14 @@ The **Rating** column says how well each one is connected: Good, Marginal or
 Poorly connected against the loop-inductance limit, Not on a plane, or No
 model. Hover a rating for the reason.
 
+The mounted inductance takes every escape via at its own position, coupled to
+all the others, and the run from the pad at the width of its copper. Earlier
+versions had a *via mutual-coupling factor k* in the loop inductance settings.
+It is gone, and a value saved in an older project is not used, so inductances
+and impedance curves differ from those versions. By how much, and how the new
+figures compare with a 3D inductance solver, is in
+[validation.md](../validation.md#inductance-against-fasthenry).
+
 **Compute Tier 2/3** refines the loop inductance with a plane-pair FEM. It is
 optional for impedance: the quasi-static and plane levels solve the plane pair
 themselves.

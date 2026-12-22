@@ -40,9 +40,9 @@ class CapLoopSettings:
     escape_cluster_slack: float = 1.5
 
     # --- inductance model -------------------------------------------------
-    # Mutual-coupling derating for N parallel via pairs:
-    # L_N = L_single * k / N (k = 1 would be fully independent pairs).
-    mutual_coupling_factor: float = 0.8
+    # (There was a mutual_coupling_factor here, 0.8 by default. The coupling
+    # between vias now comes from their positions; from_dict skips the value
+    # an older project saved.)
     # Tier-1 closed-form spreading radius when the cap has no target device.
     tier1_r_far_default_mm: float = 5.0
     # Fallback loop inductance for degenerate via geometry (missing drill),

@@ -70,8 +70,7 @@ def row_model_kwargs(row: dict) -> dict:
 
 
 def rating(row: dict, limit_nh: float) -> tuple[str, str]:
-    """Per-capacitor rating with a plain reason, no solve needed (the
-    HyperLynx Quick Analysis pattern)."""
+    """Per-capacitor rating with a plain reason, no solve needed."""
     if not row.get("included", True):
         return "Excluded", "Not part of the analysis (Use is unticked)."
     if not row.get("model_known", True):
@@ -222,9 +221,10 @@ def _port_from_pins(label: str, p_pins, n_pins, extracted, rail_idx: set[int],
     """Port at the escape vias of a device's rail pins, plus the via-pair
     inductance from its pins down to the cavity."""
     from fypa.caploop.identify import associate_escape_vias
-    from fypa.caploop.tier1 import parallel_via_reduction, via_pair_loop_h
+    from fypa.caploop.partial import via_group_loop_h
     from fypa.caploop.tier2_fem import _MIN_PORT_RADIUS_MM, _pads_at, \
         _via_radius
+    from fypa.caploop.tier3 import barrels
 
     enabled = extracted.enabled_copper_layer_ids()
     layer = int(p_pins[0].get("layer_id") or 1) if p_pins else 1
@@ -246,17 +246,8 @@ def _port_from_pins(label: str, p_pins, n_pins, extracted, rail_idx: set[int],
                                       settings, layer,
                                       via_arrays=via_arrays) if rpads else ()
     if vias and rvias:
-        cx = sum(v.x_mm for v in vias) / len(vias)
-        cy = sum(v.y_mm for v in vias) / len(vias)
-        rx = sum(v.x_mm for v in rvias) / len(rvias)
-        ry = sum(v.y_mm for v in rvias) / len(rvias)
-        s = math.hypot(cx - rx, cy - ry)
-        r = 0.5 * sum(v.drill_mm for v in vias + rvias) / len(vias + rvias)
-        h = cav_depth_fn(layer) + 0.5 * h_cav_mm
-        if s > 0 and r > 0:
-            l_via = parallel_via_reduction(
-                via_pair_loop_h(h, s, r), min(len(vias), len(rvias)),
-                settings.mutual_coupling_factor)
+        l_via = via_group_loop_h(barrels(vias), barrels(rvias),
+                                 cav_depth_fn(layer) + 0.5 * h_cav_mm)
     elif not vias:
         note = "no escape vias found - port placed at the pins"
     return PortInput(label=label, port_xys=xys, port_radius_mm=radius,
@@ -613,6 +604,8 @@ _MIN_PAIR_AREA_MM2 = 20.0
 _MAX_PAIRS = 6
 _MAX_LINKS_PER_PAIR = 12
 _MAX_LINKS = 60
+# A return via further than this from a rail via does not serve it.
+_MAX_RETURN_VIA_MM = 5.0
 
 
 def discover_plane_pairs(extracted, shapes, rail_idx: set[int],
@@ -700,10 +693,14 @@ def discover_links(extracted, cavities: list[CavityInput], rail_idx: set[int],
 
     import numpy as np
     import shapely as _sh
+    from scipy.spatial import cKDTree
 
     from fypa.altium.loader import _via_pad_layer_span
     from fypa.caploop.identify import _via_arrays
-    from fypa.caploop.tier1 import parallel_via_reduction, via_pair_loop_h
+    from fypa.caploop.partial import (
+        via_group_local_return_h,
+        via_group_loop_h,
+    )
 
     if len(cavities) < 2:
         return []
@@ -744,6 +741,7 @@ def discover_links(extracted, cavities: list[CavityInput], rail_idx: set[int],
             continue
         other = (_spanning(return_idx, {ra, rb})
                  if need_rail and need_ret else np.empty(0, dtype=np.int64))
+        other_tree = cKDTree(xy[other])
         cell = max(2.0, math.sqrt(max(min(a.shape.area, b.shape.area), 1.0))
                    / 6.0)
         while True:
@@ -757,20 +755,30 @@ def discover_links(extracted, cavities: list[CavityInput], rail_idx: set[int],
         h = abs(a.z_mid_mm - b.z_mid_mm)
         for members in cells.values():
             pts = xy[members]
-            cx, cy = pts.mean(axis=0)
             drills = [vias[i].hole_diameter_mm for i in members
                       if vias[i].hole_diameter_mm > 0]
             r = 0.5 * (float(np.median(drills)) if drills else 0.3)
+
+            def _barrels(idx) -> list[tuple[float, float, float]]:
+                return [(float(xy[i, 0]), float(xy[i, 1]),
+                         0.5 * vias[i].hole_diameter_mm
+                         if vias[i].hole_diameter_mm > 0 else r)
+                        for i in idx]
+            back: list[int] = []
+            # With no return via near, the return current is taken as spread
+            # round each via: at 5 mm between separate return planes, at about
+            # a via-to-antipad distance where the plane is shared.
+            s = 1.0
             if other.size:
-                d = np.hypot(xy[other, 0] - cx, xy[other, 1] - cy)
-                s = float(min(d.min(), 5.0))
-            else:
-                # Shared plane: the return current spreads in it; the loop is
-                # about a via-to-antipad distance.
-                s = 1.0
-            l_h = parallel_via_reduction(
-                via_pair_loop_h(h, max(s, 2.1 * r), r), len(members),
-                settings.mutual_coupling_factor)
+                s = _MAX_RETURN_VIA_MM
+                # The nearest four of each: further ones carry little.
+                dist, near = other_tree.query(pts, k=[1, 2, 3, 4],
+                                              distance_upper_bound=s)
+                back = sorted({int(other[k])
+                               for k in near[np.isfinite(dist)].tolist()})
+            l_h = (via_group_loop_h(_barrels(members), _barrels(back), h)
+                   if back else
+                   via_group_local_return_h(_barrels(members), h, s))
             links.append(LinkInput(
                 key_a=a.key, key_b=b.key,
                 xys=tuple((float(p[0]), float(p[1])) for p in pts[:12]),

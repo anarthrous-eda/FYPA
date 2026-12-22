@@ -17,7 +17,7 @@
 | 8. Error budget | Done | `tools/error_budget.py`, tables in validation.md | - |
 | 9. Something a user can check | Partly | `FYPA.py validate` with its Help tab entry, Sandbox README for the structures it already has, five-minute walkthrough, validation.md reorganised. Seven new structures drawn in the Altium Sandbox on 21 Dec 2026 by `tools/sandbox_validation_structures.py`, which regenerates the files byte for byte from the committed design: a hatched pour, a round hole, a neck-down and a van der Pauw square on Top, each within its mark against FEMM or its formula (`tests/test_sandbox_validation_structures.py`), and a ring of six vias, an unequal via pair and a ladder of eight in a 30 mm strip the board grew by, each via within 0.10 % (`tests/test_validation_sandbox_vias.py`); Sandbox README. The planes keep out of the strip (a split line, and split planes over the old area only, read as Altium's film reads them), so no older result moved | The new structures and the larger board were written into the Altium files directly and have not yet been opened, re-poured or checked in Altium |
 | 10. Bench measurement | Not done | Protocols in validation.md | A board |
-| Coverage map | Partly | One check each for regulators, series parts and diodes, remote sense, electrothermal, What-If, worst case and sensitivity (`fypa/validation/coverage.py`, 41 rows, all inside their marks) | The AC rows (Intel PDN Tool, an inductance solver), which need other tools |
+| Coverage map | Partly | One check each for regulators, series parts and diodes, remote sense, electrothermal, What-If, worst case and sensitivity (`fypa/validation/coverage.py`, 41 rows, all inside their marks) | The AC lumped level against the PDN Tool's own output, which needs its licence accepted. The inductance solver row is done (FastHenry); it found the escape and via-pair terms outside their marks, and both have been replaced |
 
 Found and since fixed: a hatched pour read about 13 % low at the default
 mesh, because the mesher sized elements from a pour's outline and the
@@ -95,7 +95,7 @@ results, in a form both readers can check for themselves.
 | Geometry | Plane connections and plane shapes match Altium's Gerbers | Not checked for whole boards, layer by layer |
 | A user's own board | Residual and ground-node current are computed | Nothing tells the user how far to trust this particular solve |
 | Regulators, series parts, thermal, What-If | Unit tests of each | Not gathered where a user can see them |
-| AC | Plane solve against the cavity sums | Lumped level against the Intel PDN Tool, capacitor loops against an independent solver |
+| AC | Plane solve against the cavity sums and FastHenry (within 3.8 %); network arithmetic against scikit-rf; capacitor mounting and via pairs against FastHenry | Mounting reads 10 to 25 % high on most layouts, inside its mark; the escape and via terms have been replaced. Lumped level against the PDN Tool |
 | Measurement | Protocols written | No results |
 
 ## What counts as evidence
@@ -492,9 +492,9 @@ see that every feature has some evidence behind it.
 | Hatched pours | Geometry test; resistance against FEMM (1.1 % low at the default mesh; 12.6 % before the mesher refined thin copper); chamfered and diamond patterns against a fine mesh | Nothing further | - |
 | Plane connections and reliefs | Geometry against Altium's Gerbers; one relief against FEMM (spokes within 0.67 %, resistance -1.4 %) | Nothing further | - |
 | KiCad and Gerber import | Regression golden, loader tests | Item 6's two-route comparison | With item 6 |
-| AC lumped level | None against an outside reference | The Intel PDN Tool comparison already written up in validation.md; needs no hardware | Small |
-| Capacitor loop inductance | Internal consistency of the tiers | An independent inductance solver (FastHenry, free) on three mounting patterns | Medium |
-| AC plane solve | Cavity sums, within 3.5 % | Nothing further without a VNA | - |
+| AC lumped level | Network arithmetic against scikit-rf, within 1e-9 (`studies/lumped_network.py`) | The PDN Tool comparison written up in validation.md; its licence must be accepted by whoever runs it | Small |
+| Capacitor loop inductance | FastHenry on eighteen mountings, eight via groups and four port pairs (`studies/fasthenry_cases.py`): plane spreading within 3.8 %, via groups within 5 %, mountings -4 to +25 %. Nine of the mountings and two of the groups were not used to develop the model | Share the half gap inside the plane pair properly between the via term and Tier 2's port, which reads high on thick dielectrics; winding traces and holes in the plane under the part | Small |
+| AC plane solve | Cavity sums, within 3.5 %; spreading and current depth against FastHenry, within 3.8 % and 1.3 % | Nothing further without a VNA | - |
 | Report pass and fail rules | Unit tests | Nothing further | - |
 
 ## Rules for every new case

@@ -12,7 +12,11 @@ All four terms are series elements of one current loop, so they add. The
 per-rail rollup combines the included caps in parallel, which is what the IC
 actually sees at frequencies where every cap is still capacitive.
 
-The via terms reuse :func:`fypa.caploop.tier1.via_pair_loop_h`. Plating
+The device's vias run from the plane pair to its package, whose own planes
+close the loop there, so they are taken as barrels between two planes
+(:func:`fypa.caploop.partial.via_group_loop_h`), each coupled to every other
+from its position. The capacitor's have no plane above them; see Tier 1.
+Plating
 thickness - which dominates the DC barrel *resistance* model in
 :func:`fypa.altium.loader._barrel_segment_resistance_ohm` - is irrelevant
 here: loop inductance is set by the current's enclosed area, and the return
@@ -27,9 +31,9 @@ from dataclasses import dataclass
 
 from fypa.caploop.constants import CapLoopSettings
 from fypa.caploop.identify import CapInstance, EscapeVia, associate_escape_vias
+from fypa.caploop.partial import Barrel, via_group_loop_h
 from fypa.caploop.tier1 import (
     Tier1Result,
-    parallel_via_reduction,
     via_pair_loop_h,
 )
 
@@ -132,9 +136,8 @@ def build_ic_geometry(
     return IcGeometry(vias_rail, vias_return, layer_id, z_mount)
 
 
-def _centroid(vias: tuple[EscapeVia, ...]) -> tuple[float, float]:
-    return (sum(v.x_mm for v in vias) / len(vias),
-            sum(v.y_mm for v in vias) / len(vias))
+def barrels(vias: tuple[EscapeVia, ...]) -> list[Barrel]:
+    return [(v.x_mm, v.y_mm, 0.5 * v.drill_mm) for v in vias]
 
 
 def ic_via_loop_h(
@@ -142,20 +145,17 @@ def ic_via_loop_h(
     cavity_mid_z_mm: float,
     settings: CapLoopSettings | None = None,
 ) -> tuple[float, int]:
-    """The IC's via-pair loop from the cavity up to its balls, and the pair
-    count it was derated by."""
+    """The IC's via loop from the cavity up to its balls, and how many pairs
+    share it. The settings fallback when no via has a drill or the run is
+    zero."""
     settings = settings or CapLoopSettings()
-    c_rail = _centroid(ic.vias_rail)
-    c_return = _centroid(ic.vias_return)
-    s_mm = math.hypot(c_rail[0] - c_return[0], c_rail[1] - c_return[1])
-    all_vias = ic.vias_rail + ic.vias_return
-    drill_mm = sum(v.drill_mm for v in all_vias) / len(all_vias)
     hop_mm = abs(cavity_mid_z_mm - ic.z_mount_mm)
     n_pairs = min(len(ic.vias_rail), len(ic.vias_return))
-    single = barrel_pair_loop_h(drill_mm, hop_mm, s_mm, settings)
-    return (parallel_via_reduction(single, n_pairs,
-                                   settings.mutual_coupling_factor),
-            n_pairs)
+    loop = via_group_loop_h(barrels(ic.vias_rail), barrels(ic.vias_return),
+                            hop_mm)
+    if loop <= 0.0:
+        loop = settings.fallback_via_loop_nh * 1e-9
+    return loop, n_pairs
 
 
 def total_loop(

@@ -738,3 +738,54 @@ def test_merge_is_off_unless_a_unit_is_named():
     assert _parse_banded_tokens(
         "100 nF", _CAPACITANCE_BAND_F, exclude_char="v",
     ) is None
+
+
+# --- the run from the pads to the vias ----------------------------------------
+
+
+def _track(x0, y0, x1, y1, width, net=PWR, layer=1):
+    from fypa.altium.extract import NO_POLYGON, RawTrack
+    return RawTrack(a=Pt2D(x0, y0), b=Pt2D(x1, y1), width_mm=width,
+                    layer_id=layer, net_index=net, polygon_index=NO_POLYGON,
+                    is_polygon_outline=False, component_index=-1,
+                    is_keepout=False)
+
+
+def _run_width(copper=None, tracks=(), via=(-1.6, 0.0)):
+    shapes = _plane_shapes()
+    if copper is not None:
+        shapes[(1, PWR)] = copper
+    cap = _identify(_standard_cap_project(
+        vias=(_via(*via, PWR), _via(0.9, 0.0, GND)), tracks=tracks),
+        net_layer_shapes=shapes)[0]
+    return cap.vias_rail[0]
+
+
+def test_run_takes_the_width_of_the_trace():
+    trace = shapely.geometry.box(-1.7, -0.1, -0.5, 0.1)
+    v = _run_width(trace)
+    assert v.entry_xy == pytest.approx((-0.8, 0.0))
+    assert v.width_mm == pytest.approx(0.2)
+
+
+def test_run_across_a_pour_is_no_wider_than_the_pad():
+    v = _run_width(shapely.geometry.box(-5.0, -5.0, 0.0, 5.0))
+    assert v.width_mm == pytest.approx(0.5)
+
+
+def test_bent_run_takes_the_track_at_the_via():
+    # The copper goes round, not straight from pad to via.
+    copper = shapely.geometry.box(-1.7, 1.0, -0.5, 1.2)
+    v = _run_width(copper, (_track(-1.6, 1.1, -1.6, 0.0, 0.15),
+                            _track(-1.6, 0.0, -1.6, -1.0, 0.4, net=GND)))
+    assert v.width_mm == pytest.approx(0.15)
+
+
+def test_run_without_known_copper_takes_the_pad_width():
+    assert _run_width().width_mm == pytest.approx(0.5)
+
+
+def test_via_in_the_pad_has_no_run():
+    v = _run_width(via=(-0.6, 0.1))
+    assert v.entry_xy == pytest.approx((-0.6, 0.1))
+    assert v.width_mm is None and v.escape_mm == 0.0

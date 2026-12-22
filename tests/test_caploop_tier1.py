@@ -11,10 +11,15 @@ import math
 import pytest
 
 from fypa.caploop.constants import MU0_H_PER_MM, CapLoopSettings
+from fypa.caploop.partial import (
+    Branch,
+    microstrip_h_per_mm,
+    mount_loop_h,
+    via_group_local_return_h,
+    via_group_loop_h,
+)
 from fypa.caploop.tier1 import (
-    escape_h,
     mounted_inductance,
-    parallel_via_reduction,
     spreading_closed_form_h,
     via_pair_loop_h,
 )
@@ -51,22 +56,149 @@ def test_via_pair_degenerate_geometry_is_zero():
     assert via_pair_loop_h(1.0, 1.0, 0.0) == 0.0
 
 
-def test_parallel_reduction():
-    assert parallel_via_reduction(1e-9, 2, 0.8) == pytest.approx(0.4e-9)
-    assert parallel_via_reduction(1e-9, 1, 0.8) == pytest.approx(0.8e-9)
-    assert parallel_via_reduction(1e-9, 0, 0.8) == pytest.approx(0.8e-9)
+def test_strip_over_a_plane_hand_value():
+    # As wide as it is high: Hammerstad and Jensen's f(1) = 6.0000, so
+    # (mu0/2 pi) ln(6 + sqrt 5) = 0.2 nH x 2.1085.
+    assert microstrip_h_per_mm(0.5, 0.5) == pytest.approx(0.42170e-9, rel=1e-4)
+    # Narrow: a round wire of a quarter of the width, ln(8 h / w).
+    assert microstrip_h_per_mm(0.1, 10.0) == pytest.approx(
+        0.2e-9 * math.log(800.0), rel=1e-3)
+    # Very wide: a parallel plate, mu0 h / w.
+    assert microstrip_h_per_mm(500.0, 0.5) == pytest.approx(
+        MU0_H_PER_MM * 0.5 / 500.0, rel=0.01)
 
 
-def test_escape_hand_value():
-    # len=1 mm, w=0.5 mm, h_d=0.2 mm → μ0·0.2·1/0.5 ≈ 0.503 nH
-    assert escape_h(1.0, 0.5, 0.2) == \
-        pytest.approx(MU0_H_PER_MM * 0.4, rel=1e-9)
-    assert escape_h(1.0, 0.5, 0.2) == pytest.approx(0.5027e-9, rel=1e-3)
+def test_two_pairs_side_by_side_hand_value():
+    """Two thin rail wires 1 mm apart facing two return wires 2 mm away:
+    (mu0/2 pi) ln(s D / (r p)), with D the diagonal."""
+    got = via_group_loop_h([(0, 0, 0.01), (0, 1, 0.01)],
+                           [(2, 0, 0.01), (2, 1, 0.01)], 1.0)
+    want = 0.2e-9 * math.log(2.0 * math.sqrt(5.0) / (0.01 * 1.0))
+    assert got == pytest.approx(want, rel=1e-4)
+    # More than half of one pair: neighbours of one net oppose each other.
+    one = via_group_loop_h([(0, 0, 0.01)], [(2, 0, 0.01)], 1.0)
+    assert 0.5 * one < got < one
 
 
-def test_escape_zero_length_or_depth():
-    assert escape_h(0.0, 0.5, 0.2) == 0.0
-    assert escape_h(1.0, 0.5, 0.0) == 0.0
+def test_one_pair_is_the_exact_formula_whatever_the_drills():
+    assert via_group_loop_h([(0, 0, 0.15)], [(1, 0, 0.15)], 2.0) == \
+        pytest.approx(via_pair_loop_h(2.0, 1.0, 0.15))
+    # Unequal: (mu0/2 pi) acosh((s^2 - a^2 - b^2) / 2ab) = acosh(29.1667).
+    assert via_group_loop_h([(0, 0, 0.1)], [(1, 0, 0.15)], 1.0) == \
+        pytest.approx(0.2e-9 * math.acosh(0.9675 / 0.03), rel=1e-9)
+
+
+def test_nets_in_turn_beat_nets_side_by_side():
+    d = 0.8
+    turn = via_group_loop_h([(0, 0, 0.1), (d, d, 0.1)],
+                            [(d, 0, 0.1), (0, d, 0.1)], 1.0)
+    side = via_group_loop_h([(0, 0, 0.1), (0, d, 0.1)],
+                            [(d, 0, 0.1), (d, d, 0.1)], 1.0)
+    assert turn < 0.5 * via_pair_loop_h(1.0, d, 0.1) < side
+
+
+def test_a_via_drawn_twice_is_one_via():
+    one = via_group_loop_h([(0, 0, 0.15)], [(1, 0, 0.15)], 1.0)
+    assert via_group_loop_h([(0, 0, 0.15)] * 3, [(1, 0, 0.15)], 1.0) == \
+        pytest.approx(one, rel=1e-6)
+    assert via_group_local_return_h([(0, 0, 0.15)] * 3, 1.0, 1.0) == \
+        pytest.approx(via_group_local_return_h([(0, 0, 0.15)], 1.0, 1.0),
+                      rel=1e-6)
+
+
+def test_vias_with_their_return_round_them():
+    # Alone: a coaxial line, (mu0/2 pi) ln(s / r).
+    alone = via_group_local_return_h([(0, 0, 0.15)], 2.0, 1.0)
+    assert alone == pytest.approx(0.4e-9 * math.log(1.0 / 0.15))
+    far = via_group_local_return_h([(0, 0, 0.15), (3, 0, 0.15)], 2.0, 1.0)
+    near = via_group_local_return_h([(0, 0, 0.15), (0.5, 0, 0.15)], 2.0, 1.0)
+    assert far == pytest.approx(0.5 * alone)
+    assert 0.5 * alone < near < alone
+
+
+def test_large_groups_stay_finite():
+    rail = [(0.5 * (i % 50), 1.0 * (i // 50), 0.1) for i in range(1500)]
+    ret = [(x, y + 0.5, r) for x, y, r in rail]
+    got = via_group_loop_h(rail, ret, 1.0)
+    assert 0.0 < got < via_pair_loop_h(1.0, 0.5, 0.1) / 500
+    assert 0.0 < via_group_local_return_h(rail, 1.0, 1.0) < 1e-11
+
+
+@pytest.mark.parametrize(("rail", "ret", "h"), [
+    ([], [(1, 0, 0.1)], 1.0), ([(0, 0, 0.1)], [], 1.0),
+    ([(0, 0, 0.1)], [(1, 0, 0.1)], 0.0), ([(0, 0, 0.0)], [(1, 0, 0.1)], 1.0),
+    ([(0, 0, 0.1)], [(1, 0, 0.1)], -1.0)])
+def test_groups_with_nothing_to_work_out_are_zero(rail, ret, h):
+    assert via_group_loop_h(rail, ret, h) == 0.0
+
+
+def test_nets_drawn_on_the_same_spot_stay_finite():
+    got = via_group_loop_h([(0, 0, 0.15)], [(0, 0, 0.15)], 1.0)
+    assert math.isfinite(got) and got > 0.0
+
+
+# --- the loop over one plane ----------------------------------------------
+
+
+def _mount(wide=0.1, gap=2.0, via_x=3.0, depth=4.0, r=0.025):
+    ends = ((-gap / 2, 0.0), (gap / 2, 0.0))
+    rail, ret = ([Branch(e, (s * via_x, 0.0, r), wide)]
+                 for s, e in zip((-1, 1), ends))
+    return mount_loop_h(rail, ret, ends, wide, depth)
+
+
+def test_mounting_is_half_the_textbook_rectangle():
+    """A thin loop and its image are one rectangle of round wire, 6 x 8 mm,
+    whose inductance is in any handbook (Grover, surface current)."""
+    a, b, r = 6.0, 8.0, 0.025
+    diag = math.hypot(a, b)
+    rectangle = 0.4e-9 * (
+        a * math.log(2 * a / r) + b * math.log(2 * b / r) + 2 * diag
+        - a * math.asinh(a / b) - b * math.asinh(b / a) - 2 * (a + b))
+    got = _mount()
+    strip = 2.0 * microstrip_h_per_mm(0.1, 4.0)
+    assert got.total_h + strip == pytest.approx(0.5 * rectangle, rel=0.005)
+    assert got.total_h == pytest.approx(
+        got.escape_rail_h + got.escape_return_h + got.via_h)
+    assert got.escape_rail_h == pytest.approx(got.escape_return_h)
+
+
+def test_wider_shorter_and_shallower_runs_have_less():
+    base = _mount().total_h
+    assert _mount(wide=0.4).total_h < base
+    assert _mount(via_x=2.0).total_h < base
+    assert _mount(depth=2.0).total_h < base
+
+
+@pytest.mark.parametrize("kw", [
+    {"depth": 0.0}, {"wide": 0.0}, {"gap": 0.0}, {"gap": 6.0}, {"r": 0.0},
+    {"via_x": 0.0, "gap": 0.0}, {"depth": 1e-6}, {"depth": 50.0},
+    {"wide": 20.0, "depth": 0.05}])
+def test_degenerate_mountings_are_finite_and_not_negative(kw):
+    got = _mount(**kw)
+    for v in (got.total_h, got.escape_rail_h, got.escape_return_h, got.via_h):
+        assert math.isfinite(v) and v >= 0.0
+
+
+def test_vias_on_both_sides_share_the_run():
+    ends = ((-0.25, 0.0), (0.25, 0.0))
+
+    def loop(ys):
+        rail, ret = ([Branch((s * 0.5, math.copysign(0.25, y)),
+                             (s * 0.5, y, 0.15), 0.5) for y in ys]
+                     for s in (-1, 1))
+        return mount_loop_h(rail, ret, ends, 0.5, 0.2, 0.1)
+    one, two = loop((0.65,)), loop((-0.65, 0.65))
+    assert 0.4 * one.total_h < two.total_h < 0.75 * one.total_h
+
+
+def test_a_saved_coupling_factor_is_not_used():
+    """Projects saved before the coupling was worked out from positions
+    carry k = 0.8 (or the user's own). It is skipped, not applied."""
+    saved = {"mutual_coupling_factor": 0.8, "far_plane_warn_mm": 0.6}
+    got = CapLoopSettings.from_dict(saved)
+    assert got == CapLoopSettings(far_plane_warn_mm=0.6)
+    assert "mutual_coupling_factor" not in got.to_dict()
 
 
 def test_spreading_hand_value():
@@ -120,6 +252,33 @@ def test_mounted_inductance_single_via_is_larger():
         dataclasses.replace(cap, vias_rail=cap.vias_rail[:1],
                             vias_return=cap.vias_return[:1]))
     assert single.via_loop_h > both.via_loop_h
+
+
+def test_mounted_inductance_without_pad_outlines():
+    """An importer with no outlines: the run is laid in from the vias."""
+    import dataclasses
+    cap = _identify(_standard_cap_project())[0]
+    assert cap.body_ends == (pytest.approx((-0.2, 0.0)),
+                             pytest.approx((0.2, 0.0)))
+    bare = dataclasses.replace(
+        cap, body_ends=None, body_width_mm=None,
+        vias_rail=tuple(dataclasses.replace(v, entry_xy=None, width_mm=None)
+                        for v in cap.vias_rail),
+        vias_return=tuple(dataclasses.replace(v, entry_xy=None, width_mm=None)
+                          for v in cap.vias_return))
+    got, full = mounted_inductance(bare), mounted_inductance(cap)
+    assert not got.is_fallback
+    assert 0.3 * full.total_h < got.total_h < 1.5 * full.total_h
+
+
+def test_mounted_inductance_with_a_missing_drill():
+    import dataclasses
+    cap = _identify(_standard_cap_project())[0]
+    odd = dataclasses.replace(cap, vias_rail=(
+        dataclasses.replace(cap.vias_rail[0], drill_mm=0.0),
+        *cap.vias_rail[1:]))
+    assert mounted_inductance(odd).total_h == pytest.approx(
+        mounted_inductance(cap).total_h)
 
 
 def test_mounted_inductance_fallback_without_cavity():

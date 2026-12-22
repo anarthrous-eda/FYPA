@@ -13,7 +13,8 @@ on this page, because they prove different things:
   third-party finite element program) on one via in 3D and on shapes with
   no formula, Altium's own Gerber output for the copper geometry, and a
   separate 3D solve of one via. Shows that the copper and the
-  sheet-per-layer model are right.
+  sheet-per-layer model are right. For AC, FastHenry on inductance and
+  scikit-rf on the lumped network.
 - **Measurement.** A real board on the bench. This is what shows the *model*
   is right: that copper thickness, plating, capacitor models and the things
   FYPA leaves out add up to what a meter reads. None has been made yet.
@@ -63,7 +64,8 @@ The same cases are asserted on every commit by the test suite:
 [test_validation_coverage.py](../tests/test_validation_coverage.py),
 [test_sandbox_test_structures.py](../tests/test_sandbox_test_structures.py),
 [test_study_via_3d.py](../tests/test_study_via_3d.py),
-[test_study_femm.py](../tests/test_study_femm.py) and
+[test_study_femm.py](../tests/test_study_femm.py),
+[test_study_ac_references.py](../tests/test_study_ac_references.py) and
 [test_acpdn_engine.py](../tests/test_acpdn_engine.py).
 
 ## Summary
@@ -78,7 +80,8 @@ evidence of that kind exists.
 | **Via current** | 0.08 % at the default mesh, 0.06 % at 0.15 mm, on four arrangements. On the Altium Sandbox: series vias 1.0000 A of 1 A; a ring of six, an unequal pair and a ladder of eight within 0.10 % | Not yet | FEMM: nine vias in a plane, each within 0.06 %; the four spokes of a thermal relief within 0.67 %. One via in 3D (FEMM, and a solver written for the study, which agree within 0.42 %): FYPA's model within 0.9 % for half- and one-ounce copper, 2 to 7 % high on heavy copper and microvias | Not yet |
 | **Geometry** | - | - | Altium's own Gerbers for the Sandbox, Top and Bottom: 0.0031 % of area, worst edge 1.8 µm | - |
 | **Other features** | Regulators, series parts, diodes, remote sense, What-If, worst case and sensitivity: circuit identities to one part per million. Electrothermal rise +0.43 % | - | Worst case against solving every corner outright: 0.00 % | Not yet |
-| **AC (plane pair)** | Resonances 0.17 %; transfer impedance 3.5 % across 1 MHz to 2 GHz; spreading inductance 2.3 % | Not yet | Not yet | Not yet |
+| **AC (plane pair)** | Resonances 0.17 %; transfer impedance 3.5 % across 1 MHz to 2 GHz; spreading inductance 2.3 % | Not yet | FastHenry: spreading inductance within 3.8 % | Not yet |
+| **AC (capacitors and network)** | - | Not yet | scikit-rf: network arithmetic within 1e-9. FastHenry: groups of vias within 5 %; capacitor mounting within 25 % on eighteen layouts, nine of them (-4 to +18 %) not used to develop the model (see [Known limits](#known-limits)) | Not yet |
 
 ## What accuracy to expect at the default mesh
 
@@ -1081,12 +1084,159 @@ pad), so the result follows the via, not the element size.
 | Plane capacitance, `ε0 εr A / h` | 2.2844 nF | 2.2844 nF | 0.00 % |
 | Self impedance at 1 kHz, `1 / ωC` | 69.657 kΩ | 69.671 kΩ | -0.02 % |
 
+### Lumped network against scikit-rf
+
+The arithmetic that puts capacitors, their mounting inductance, the
+regulator's R and L and the plane capacitance together, checked against
+[scikit-rf](https://scikit-rf.org) 2.3.0, an open-source microwave network
+library. scikit-rf cascades its own resistor, inductor and capacitor
+elements as scattering parameters; FYPA adds admittances. The circuit is the
+one in Figure 1-1 of Altera's PDN Tool User Guide (March 2009). The parts
+are made up: 50 capacitors of six kinds, 1 nF to 330 µF, on a 1.3 mΩ, 14 nH
+regulator.
+
+| Case, 1 kHz to 1 GHz, 241 points | Range of \|Z\| | Worst difference |
+|---|---|---|
+| Lumped, at the planes | 0.66 mΩ to 3.7 Ω | 7e-13 |
+| Lumped, through the device's vias and package | 0.82 mΩ to 1.5 Ω | 5e-13 |
+| Four plane nodes in a row, capacitors on three, the regulator behind a ferrite bead (the N-port reduction of the plane levels) | 0.67 mΩ to 3.4 Ω | 1e-9 |
+
+This proves the arithmetic and nothing more: both programs were given the
+same values. It is **not** a comparison with the PDN Tool's own output, which
+is still to be made (see
+[Lumped impedance against the PDN Tool](#lumped-impedance-against-the-intel-pdn-tool)).
+([studies/lumped_network.py](../studies/lumped_network.py), asserted by
+[test_study_ac_references.py](../tests/test_study_ac_references.py).)
+
+### Inductance against FastHenry
+
+[FastHenry](https://github.com/ediloren/FastHenry2) (MIT) finds the
+inductance of three-dimensional conductors by splitting them into filaments.
+It shares neither method nor code with FYPA. Its answers are stored, so it
+is not needed to run the tests
+([studies/fasthenry_cases.py](../studies/fasthenry_cases.py), asserted by
+[test_study_ac_references.py](../tests/test_study_ac_references.py)).
+
+The pass marks were set before any comparison: 5 % for plane spreading,
+where this page already claimed 2.3 %, and for one via pair, whose formula is
+exact; 20 % for via pairs in parallel and 25 % for a whole capacitor
+mounting, for which FYPA's documents claim no figure.
+
+**Can the set-up be trusted?** On shapes with a formula FastHenry is within
+0.05 %: a straight bar, two parallel bars, a rectangular loop, and a long
+pair of barrels (749.54 against 749.53 pH/mm). Plane and mounting cases were
+solved on three grids; the last refinement moved them by 0.5 % and 1.0 % at
+most. Its iterative and direct solvers agree within 0.01 %. FYPA's models
+are for current on the surface of the copper, so the references use 1 µm
+copper at 10 GHz, where resistance and depth of current play no part.
+
+**Plane spreading between two ports: inside its mark.** 30 x 20 mm planes.
+
+| Ports | FastHenry | Tier 2 | Error | AC levels | Error |
+|---|---|---|---|---|---|
+| 0.15 mm radius, 10 mm apart, 0.1 mm dielectric | 186.08 pH | 180.92 pH | -2.8 % | 180.97 pH | -2.7 % |
+| 0.40 mm radius, 10 mm apart | 146.47 pH | 143.00 pH | -2.4 % | 142.99 pH | -2.4 % |
+| 0.15 mm radius, 3 mm apart | 123.49 pH | 118.82 pH | -3.8 % | 118.99 pH | -3.6 % |
+| 0.15 mm radius, 10 mm apart, 0.5 mm dielectric | 912.23 pH | 904.60 pH | -0.8 % | 904.86 pH | -0.8 % |
+
+About 1 % of each difference is FastHenry's own grid: the same grid solved as
+a flat network reads 0.8 to 1.2 % above the exact double sum.
+
+**Depth of the current in the planes: the AC levels are right, Tier 2 leaves
+it out.** With 35 µm planes on a 0.1 mm dielectric the current also fills
+part of the copper, which adds inductance until skin effect pushes it to the
+facing surfaces. Ratio to surface current:
+
+| Frequency | FastHenry | AC levels | Difference |
+|---|---|---|---|
+| 10 kHz | 1.22 | 1.23 | +1.0 % |
+| 1 MHz | 1.22 | 1.23 | +0.8 % |
+| 10 MHz | 1.20 | 1.20 | -0.4 % |
+| 100 MHz | 1.08 | 1.07 | -1.3 % |
+
+The via and mounting figures below are for the model described in
+[cap_loop_inductance.md](cap_loop_inductance.md#tier-1---closed-forms). It
+replaced two formulas that this comparison found wrong: an escape term
+`μ0 h len / w`, which holds only for a strip much wider than its height above
+the plane, and a factor `k / N` on `N` via pairs, with `k` 0.8. "Before"
+is what those gave. The new model comes from published formulas and was not
+fitted to these cases. Rows under **not used to develop it** are layouts for
+which FYPA's answer was written down before FastHenry was run on them; they
+are the honest test.
+
+**Groups of vias: inside their marks.** Per millimetre of length, each net's
+barrels in parallel. Barrels of 0.15 mm radius; 0.1 mm in the last two rows.
+
+| Layout | FastHenry | FYPA | Error | Before |
+|---|---|---|---|---|
+| One pair, 1 mm apart | 749.5 pH/mm | 749.5 pH/mm | 0.0 % | -20 % |
+| One pair, 2 mm apart | 1033.7 pH/mm | 1033.8 pH/mm | 0.0 % | -20 % |
+| Two pairs, 2 mm from each other | 395.0 pH/mm | 396.2 pH/mm | +0.3 % | -24 % |
+| Two pairs, 1 mm from each other | 437.3 pH/mm | 441.8 pH/mm | +1.0 % | -31 % |
+| Two pairs, 0.5 mm from each other | 514.9 pH/mm | 532.0 pH/mm | +3.3 % | -42 % |
+| Four pairs in a row, 0.5 mm pitch | 325.4 pH/mm | 340.1 pH/mm | +4.5 % | -54 % |
+| **Not used to develop it** | | | | |
+| Four vias in a 0.8 mm square, nets in turn | 345.0 pH/mm | 340.2 pH/mm | -1.4 % | -91 % |
+| Three rail vias round one return via | 532.3 pH/mm | 531.5 pH/mm | -0.1 % | -25 % |
+
+What is left is that current crowds to one side of a barrel when its
+neighbours are close, which the model allows for between opposite nets only.
+
+**The run along the surface: inside its mark.** A 0.5 mm strip:
+
+| Height above the plane | FastHenry | FYPA | Error | Before |
+|---|---|---|---|---|
+| 0.2 mm | 257 pH/mm | 261 pH/mm | +1.3 % | +95 % |
+| 0.5 mm | 417 pH/mm | 422 pH/mm | +1.1 % | +201 % |
+| 1.0 mm | 551 pH/mm | 556 pH/mm | +0.9 % | +356 % |
+
+**Capacitor mounting: inside its mark, and mostly high.** A capacitor over a
+plane pair, 0.3 mm drills, with the planes shorted 8 mm away. The 0402 rows
+have 0.5 mm square pads 0.5 mm apart and a 0.1 mm plane pair. FYPA's figure is
+the sum of its escape, via and Tier 2 terms, which leaves out the capacitor
+itself. In the reference a flat strip stands for the capacitor; "less the
+strip" takes off that strip's own inductance over the plane.
+
+| Layout | Planes below | Whole loop | Less the strip | FYPA | Error | Before |
+|---|---|---|---|---|---|---|
+| 0402, vias in the pads | 0.2 mm | 397 pH | 268 pH | 303 pH | +13 % | +3 % |
+| 0402, vias in the pads | 1.0 mm | 992 pH | 716 pH | 824 pH | +15 % | +6 % |
+| 0402, vias off the pad ends | 0.2 mm | 765 pH | 637 pH | 706 pH | +11 % | +33 % |
+| 0402, vias off the pad ends | 0.5 mm | 1247 pH | 1039 pH | 1164 pH | +12 % | +80 % |
+| 0402, vias off the pad ends | 1.0 mm | 1875 pH | 1599 pH | 1772 pH | +11 % | +124 % |
+| 0402, 1 mm of 0.2 mm trace to each via | 0.2 mm | 1225 pH | 1097 pH | 1212 pH | +11 % | +25 % |
+| 0402, vias beside the pads | 0.2 mm | 538 pH | 410 pH | 498 pH | +21 % | +66 % |
+| 0402, vias on both sides of each pad | 0.2 mm | 383 pH | 254 pH | 305 pH | +20 % | +134 % |
+| 0402, vias on both sides of each pad | 1.0 mm | 751 pH | 475 pH | 593 pH | +25 % | +414 % |
+| **Not used to develop it** | | | | | | |
+| 0201, vias in the pads, 1.3 mm dielectric | 0.1 mm | 2078 pH | 2009 pH | 2102 pH | +5 % | 0 % |
+| 0402, vias in the pads, 0.6 mm dielectric | 0.12 mm | 1090 pH | 998 pH | 1075 pH | +8 % | +2 % |
+| 0201, 0.15 mm trace off the pad ends | 0.1 mm | 552 pH | 483 pH | 551 pH | +14 % | +29 % |
+| 0201, vias on both sides of each pad | 0.3 mm | 444 pH | 319 pH | 378 pH | +18 % | +271 % |
+| 0603, two vias off each pad's end | 0.3 mm | 842 pH | 686 pH | 661 pH | -4 % | +3 % |
+| 0603, vias in the pads, 0.5 mm dielectric | 0.4 mm | 1249 pH | 1063 pH | 1156 pH | +9 % | +3 % |
+| 0603, vias on both sides of each pad | 0.8 mm | 907 pH | 637 pH | 701 pH | +10 % | +145 % |
+| 0805, 0.3 mm trace beside each pad | 0.35 mm | 1093 pH | 903 pH | 957 pH | +6 % | +8 % |
+| 1206, three vias off each pad's end | 0.7 mm | 1621 pH | 1115 pH | 1138 pH | +2 % | -3 % |
+
+The deep 0402 with vias on both sides is at +24.8 %, only just inside.
+
+**With vias in the pads the old figure was closer**, by 4 to 10 points in
+these cases, and it was also close on three other new layouts. Its faults
+happened to cancel there: the factor of 0.8 offset length counted twice. On
+other layouts they did not, and the same formulas were wrong by up to five
+times, so they could rank two mountings the wrong way round. A part of what
+is left on a thick dielectric is the half gap that each barrel is charged
+inside the plane pair, some of which Tier 2's port already covers.
+
 ### What these AC checks do not cover
 
-They test the plane-pair field solve on an ideal rectangle. They do not
-test the parts of an impedance result that come from models and data:
-capacitor ESL and ESR, the mounted loop inductance, the regulator model,
-DC-bias derating, or coupling between plane pairs. Those are described,
+They test the plane-pair field solve on an ideal rectangle, the network
+arithmetic, and the inductance of vias and of four capacitor sizes on
+eighteen layouts. They do not test the values that come from data: capacitor ESL
+and ESR, whether a regulator behaves as R and L, or DC-bias derating. Nor
+do they test coupling between plane pairs, planes with splits, or two
+capacitors close together. Those are described,
 with what is left out, in [pdn_impedance.md](pdn_impedance.md) and
 [cap_loop_inductance.md](cap_loop_inductance.md), and they are what the
 bench comparisons below are for.
@@ -1216,9 +1366,20 @@ geometry and its own pads.
 ### Lumped impedance against the Intel PDN Tool
 
 A cross-check of the lumped level against a widely used spreadsheet, with
-no hardware needed. FYPA's default MLCC library is taken from the same tool
-(PDN Tool 2.0), so use identical capacitor values, ESR, ESL, mounting
-inductance and regulator R-L in both.
+no hardware needed.
+
+No result yet. The tool is a spreadsheet, now published by Altera under a
+licence packed with the download, which downloading or using the tool
+accepts. That is for the person running the comparison to decide, so the
+workbook was not opened for this page. Read the terms first, and check that
+they allow this use and publishing the result. The network arithmetic has been checked another way
+([Lumped network against scikit-rf](#lumped-network-against-scikit-rf)).
+
+To make the comparison, download "Power Delivery Network (PDN) Tool - Device
+agnostic" from Altera's PDN page
+(altera.com/design/resource/power/pdn-network). FYPA's default MLCC library
+is taken from PDN Tool 2.0, so use identical capacitor values, ESR, ESL,
+mounting inductance and regulator R-L in both.
 
 1. Pick a rail and list its capacitors by value and case size.
 2. Enter them in the PDN Tool, with its plane spreading and BGA via terms
@@ -1397,6 +1558,29 @@ whether it gives a wrong number or stops the program.
     pad, so a smaller real imbalance there would pass. Voltage sources and
     regulators are never checked.
 
+12. **Capacitor mounting inductance reads high, by 10 to 15 % on most
+    layouts.** Wrong number, no warning, on the pessimistic side. Against
+    FastHenry eighteen layouts read between 4 % low and 25 % high; the worst
+    are vias beside a pad or on both sides of it. A run that does not go
+    straight from pad to via is counted as if it did, and holes in the plane
+    under the part are left out; both would make FYPA read low, and neither
+    has been measured. See
+    [Inductance against FastHenry](#inductance-against-fasthenry). (Until
+    December 2026 a run over deep planes read up to five times too high.)
+13. **Vias that join two plane pairs with a plane in common are a rough
+    figure.** Their return current is taken as spread 1 mm round each via.
+    There is no reference for it. Where the return planes differ, and for a
+    device's vias, the real positions are used and groups are within 5 % of
+    FastHenry. (Until December 2026 a factor `k` of 0.8 made via pairs read
+    20 to 91 % low.)
+14. **Tier 2 leaves out the current's depth in the planes.** It gives the
+    high-frequency value. With 35 µm planes on a 0.1 mm dielectric the
+    spreading inductance reads 18 % low below about 1 MHz, 17 % at 10 MHz and
+    7 % at 100 MHz; less on a thicker dielectric. The Capacitors tab and the
+    lumped level use Tier 2; the quasi-static and plane levels include the
+    effect and are within 1.3 %. The mounting itself (escape and vias) is a
+    high-frequency value at every level.
+
 ## Not yet validated
 
 - **No full 3D solver.** FEMM covers two dimensions and bodies of
@@ -1414,9 +1598,11 @@ whether it gives a wrong number or stops the program.
   Altium's design rule check, and Altium has made no Gerbers of them.
 - **Current density, voltage and via current against a published
   measurement**, other than Novak's single plane resistance.
-- **AC:** the lumped level against the Intel PDN Tool, capacitor loop
-  inductance against an independent inductance solver, and any VNA
-  measurement.
+- **AC:** the lumped level against the PDN Tool's own output (its licence
+  has to be accepted first), and any VNA measurement. Capacitor mounting
+  is checked for 0201 to 1206 parts with straight runs on unbroken planes;
+  winding traces, planes with splits or many holes under the part, and
+  coupling between neighbouring capacitors are not.
 - **Regulators, series parts, remote sense, electrothermal, What-If,
   worst case** have one check each
   ([The rest of FYPA](#the-rest-of-fypa-one-check-each)), against hand

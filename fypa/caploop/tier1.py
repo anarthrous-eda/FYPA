@@ -4,12 +4,13 @@ Pure geometry over :class:`~fypa.caploop.identify.CapInstance`; no solve, so
 the Capacitors tab can populate on project load. The mounted loop decomposes
 per TI SWPA222A §3 / Fig. 6:
 
-* **escape** - each pad's run to its escape vias, modelled as a trace over
-  the nearest reference plane: ``L ≈ μ0 · h_d · len / w``.
-* **via pair** - the anti-parallel barrel pair down to the reference cavity:
-  ``L = (μ0/π) · h · acosh(s / 2r)``, derated for N parallel pairs by
-  ``k_mutual / N`` (fully independent pairs would be ``1/N``; real adjacent
-  pairs share flux).
+* **escape** - each pad's run from the part's end of the pad to its vias, a
+  flat strip over the nearest reference plane, shared between the vias.
+* **vias** - the barrels down to the reference cavity, every one coupled to
+  every other from their positions. Both terms come from one calculation,
+  :func:`fypa.caploop.partial.mount_loop_h`, which says where its formulas
+  are from. It closes a finite loop over the plane, so the two terms are not
+  independent: the via term carries what the loop's ends add or take away.
 * **spreading** - a radial closed-form stand-in for the plane-pair term,
   ``L = (μ0 · h_cav / π) · ln(r_far / r_port)``, replaced by the FEM value
   when Tier 2 has run (the closed form knows nothing about splits or
@@ -27,11 +28,13 @@ All inputs mm, all outputs henries (GUI converts to nH).
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from dataclasses import dataclass
 
 from fypa.caploop.constants import MU0_H_PER_MM, CapLoopSettings
 from fypa.caploop.identify import CapInstance, EscapeVia
+from fypa.caploop.partial import Branch, mount_loop_h
 
 # acosh(s/2r) needs s > 2r; overlapping barrels are a geometry error, so the
 # argument is clamped just above 1 (log-slow region - the exact clamp barely
@@ -57,24 +60,12 @@ class Tier1Result:
 
 
 def via_pair_loop_h(h_mm: float, s_mm: float, r_mm: float) -> float:
-    """Loop inductance of one anti-parallel round-barrel pair of length h."""
+    """Loop inductance of one anti-parallel round-barrel pair, a length h of
+    a long pair (or of one between two planes)."""
     if h_mm <= 0.0 or r_mm <= 0.0:
         return 0.0
     arg = max(s_mm / (2.0 * r_mm), _MIN_ACOSH_ARG)
     return (MU0_H_PER_MM / math.pi) * h_mm * math.acosh(arg)
-
-
-def parallel_via_reduction(l_single_h: float, n_pairs: int,
-                           k_mutual: float) -> float:
-    """N parallel via pairs, derated for mutual coupling."""
-    return l_single_h * k_mutual / max(n_pairs, 1)
-
-
-def escape_h(len_mm: float, w_mm: float, h_d_mm: float) -> float:
-    """Pad/trace escape over a reference plane at depth ``h_d``."""
-    if len_mm <= 0.0 or h_d_mm <= 0.0:
-        return 0.0
-    return MU0_H_PER_MM * h_d_mm * len_mm / max(w_mm, 0.05)
 
 
 def spreading_closed_form_h(h_cav_mm: float, r_port_mm: float,
@@ -95,19 +86,40 @@ def _centroid(vias: tuple[EscapeVia, ...]) -> tuple[float, float]:
             sum(v.y_mm for v in vias) / len(vias))
 
 
+def _branches(vias: tuple[EscapeVia, ...], end: tuple[float, float],
+              pad_width_mm: float) -> list[Branch]:
+    return [Branch(
+        entry=v.entry_xy if v.entry_xy is not None else end,
+        via=(v.x_mm, v.y_mm, 0.5 * v.drill_mm),
+        width_mm=v.width_mm if v.width_mm is not None else pad_width_mm)
+        for v in vias]
+
+
+def _assumed_body_ends(cap: CapInstance, a: tuple[float, float],
+                       b: tuple[float, float], s_mm: float
+                       ) -> tuple[tuple[float, float], tuple[float, float]]:
+    """Where the part meets its pads when the outlines are not known: the
+    shortest escape run in from each via cluster, on the line between them."""
+    ux, uy = (b[0] - a[0]) / s_mm, (b[1] - a[1]) / s_mm
+    ra = min(min(v.escape_mm for v in cap.vias_rail), 0.5 * s_mm)
+    rb = min(min(v.escape_mm for v in cap.vias_return), 0.5 * s_mm)
+    return ((a[0] + ux * ra, a[1] + uy * ra), (b[0] - ux * rb, b[1] - uy * rb))
+
+
 def mounted_inductance(
     cap: CapInstance,
     settings: CapLoopSettings | None = None,
 ) -> Tier1Result:
     """Tier-1 mounted inductance of one capacitor.
 
-    Effective values: s = distance between the two sides' escape-cluster
-    centroids, r = mean drill radius over all escapes, n = min(pairs per
-    side), h = mounting surface to the middle of the reference cavity (both
+    Every via is taken at its own position with its own drill. Barrels run
+    from the mounting surface to the middle of the reference cavity (both
     barrels together traverse the full depth to their respective planes, so
-    the pair-average run is depth + h_cav/2). Each side's escape run is the
-    *pad-edge* distance to its nearest via, over that side's own pad width,
-    so a via-in-pad contributes no escape term at all. Degenerate geometry (a
+    the pair-average run is depth + h_cav/2). Each via's run starts at the
+    end of the pad that faces the other pad, crosses the pad and goes on to
+    the via over the copper's own width. The part between the two pads is
+    left out: its ESL is counted elsewhere. ``s_mm``, ``r_eff_mm`` and
+    ``n_pairs`` in the result only describe the layout. Degenerate geometry (a
     side with no escape at all, or no reference cavity) can't be modelled by
     the closed forms - those caps get the settings fallback value and
     ``is_fallback`` so the table shows an estimate, not a confident number.
@@ -135,19 +147,20 @@ def mounted_inductance(
 
     h_via_mm = cav.depth_mm + 0.5 * cav.h_cav_mm
     n_pairs = min(len(cap.vias_rail), len(cap.vias_return))
-    via_loop = parallel_via_reduction(
-        via_pair_loop_h(h_via_mm, s_mm, r_eff_mm),
-        n_pairs, settings.mutual_coupling_factor)
-
-    # Escape run per side: shortest pad-edge→via distance, over that side's
-    # own pad width, at the depth of the nearer cavity plane.
-    h_d_mm = cav.depth_mm
-    escape_rail = escape_h(
-        min(e.escape_mm for e in cap.vias_rail),
-        cap.pad_width_rail_mm, h_d_mm)
-    escape_return = escape_h(
-        min(e.escape_mm for e in cap.vias_return),
-        cap.pad_width_return_mm, h_d_mm)
+    # A via with no drill on record takes the mean of the others.
+    drills = [v.drill_mm for v in all_escapes if v.drill_mm > 0.0]
+    known = sum(drills) / len(drills)
+    rail, ret = ([v if v.drill_mm > 0.0
+                  else dataclasses.replace(v, drill_mm=known) for v in side]
+                 for side in (cap.vias_rail, cap.vias_return))
+    ends = cap.body_ends or _assumed_body_ends(cap, cx_rail, cx_return, s_mm)
+    loop = mount_loop_h(
+        _branches(tuple(rail), ends[0], cap.pad_width_rail_mm),
+        _branches(tuple(ret), ends[1], cap.pad_width_return_mm),
+        ends,
+        cap.body_width_mm
+        or 0.5 * (cap.pad_width_rail_mm + cap.pad_width_return_mm),
+        cav.depth_mm, cav.h_cav_mm)
 
     if cap.target_pins:
         tx = sum(p["x_mm"] for p in cap.target_pins) / len(cap.target_pins)
@@ -161,10 +174,10 @@ def mounted_inductance(
         cav.h_cav_mm, max(0.5 * s_mm, r_eff_mm), r_far_mm)
 
     return Tier1Result(
-        total_h=escape_rail + escape_return + via_loop + spread_cf,
-        escape_rail_h=escape_rail,
-        escape_return_h=escape_return,
-        via_loop_h=via_loop,
+        total_h=loop.total_h + spread_cf,
+        escape_rail_h=loop.escape_rail_h,
+        escape_return_h=loop.escape_return_h,
+        via_loop_h=loop.via_h,
         spread_cf_h=spread_cf,
         s_mm=s_mm,
         r_eff_mm=r_eff_mm,

@@ -411,3 +411,46 @@ def test_step_response_keeps_a_high_frequency_peak():
                        )[: t.size]
     want = 0.002 + float(np.max(ramp))
     assert est.step_droop_v == pytest.approx(want, rel=0.03)
+
+
+# --- vias joining two plane pairs ---------------------------------------------
+
+
+def _links(vias, key_b=(40, 32)):
+    from shapely.geometry import box
+
+    from fypa.acpdn.inputs import discover_links
+    from fypa.acpdn.rail import CavityInput
+    from fypa.caploop.constants import CapLoopSettings
+    from tests.test_caploop_identify import GND, PWR, _proj, _via
+    proj = _proj(vias=tuple(
+        _via(x, y, PWR if net == "rail" else GND) for x, y, net in vias))
+    sheet = box(-10.0, -10.0, 10.0, 10.0)
+    cavs = [CavityInput(key=k, name=str(k), shape=sheet,
+                        physics=Physics(h_mm=0.1), z_rail_mm=z,
+                        z_return_mm=z + 0.1)
+            for k, z in (((1, 39), 0.0), (key_b, 1.0))]
+    return discover_links(proj, cavs, {PWR}, {GND}, [1, 39, 40, 32],
+                          CapLoopSettings())
+
+
+def test_link_uses_the_return_vias_where_they_are():
+    from fypa.caploop.partial import via_group_loop_h
+    (link,) = _links([(1.0, 1.0, "rail"), (1.8, 1.0, "return")])
+    assert link.l_h == pytest.approx(via_group_loop_h(
+        [(1.0, 1.0, 0.15)], [(1.8, 1.0, 0.15)], 1.0))
+    (two,) = _links([(1.0, 1.0, "rail"), (1.8, 1.0, "return"),
+                     (1.8, 1.8, "rail"), (1.0, 1.8, "return")])
+    assert two.n_vias == 2 and two.l_h < 0.5 * link.l_h
+
+
+def test_link_without_a_return_via_near_or_with_a_shared_plane():
+    near = _links([(1.0, 1.0, "rail"), (1.8, 1.0, "return")])[0].l_h
+    far = _links([(1.0, 1.0, "rail"), (-8.0, -8.0, "return")])[0].l_h
+    none = _links([(1.0, 1.0, "rail")])[0].l_h
+    assert 0.0 < none < far and near < far
+    # (mu0/2 pi) ln(5 mm / 0.15 mm) over 1 mm.
+    assert far == pytest.approx(0.2e-9 * np.log(5.0 / 0.15), rel=1e-6)
+    shared = _links([(1.0, 1.0, "rail"), (1.8, 1.0, "return")],
+                    key_b=(40, 39))[0].l_h
+    assert shared == pytest.approx(0.2e-9 * np.log(1.0 / 0.15), rel=1e-6)

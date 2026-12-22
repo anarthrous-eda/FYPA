@@ -230,12 +230,6 @@ class _SettingsTabMixin:
          "Cluster membership window as a multiple of the nearest "
          "candidate's distance - rejects stitching fields that fall inside "
          "the search radius."),
-        ("mutual_coupling_factor",
-         "Via mutual-coupling factor k",
-         "",
-         "Derating for N parallel via pairs: L = L_single · k / N. "
-         "k = 1 would mean fully independent pairs; real adjacent pairs "
-         "share flux (≈ 0.8)."),
         ("tier1_r_far_default_mm",
          "Default spreading radius",
          "mm",
