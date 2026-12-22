@@ -95,7 +95,7 @@ results, in a form both readers can check for themselves.
 | Geometry | Plane connections and plane shapes match Altium's Gerbers | Not checked for whole boards, layer by layer |
 | A user's own board | Residual and ground-node current are computed | Nothing tells the user how far to trust this particular solve |
 | Regulators, series parts, thermal, What-If | Unit tests of each | Not gathered where a user can see them |
-| AC | Plane solve against the cavity sums and FastHenry (within 3.8 %); network arithmetic against scikit-rf; capacitor mounting and via pairs against FastHenry | Mounting reads 10 to 25 % high on most layouts, inside its mark; the escape and via terms have been replaced. Lumped level against the PDN Tool |
+| AC | Plane solve against the cavity sums and FastHenry (within 3.8 %); network arithmetic against scikit-rf; capacitor mounting and via pairs against FastHenry | Mounting is -11 to +12 % on twenty-four layouts, inside its mark; the escape and via terms have been replaced, and the plane gap is no longer counted twice. Lumped level against the PDN Tool |
 | Measurement | Protocols written | No results |
 
 ## What counts as evidence
@@ -494,7 +494,7 @@ see that every feature has some evidence behind it.
 | Plane connections and reliefs | Geometry against Altium's Gerbers; one relief against FEMM (spokes within 0.67 %, resistance -1.4 %) | Nothing further | - |
 | KiCad and Gerber import | Regression golden, loader tests | Item 6's two-route comparison | With item 6 |
 | AC lumped level | Network arithmetic against scikit-rf, within 1e-9 (`studies/lumped_network.py`) | The PDN Tool comparison written up in validation.md; its licence must be accepted by whoever runs it | Small |
-| Capacitor loop inductance | FastHenry on eighteen mountings, eight via groups and four port pairs (`studies/fasthenry_cases.py`): plane spreading within 3.8 %, via groups within 5 %, mountings -4 to +25 %. Nine of the mountings and two of the groups were not used to develop the model | Share the half gap inside the plane pair properly between the via term and Tier 2's port, which reads high on thick dielectrics; winding traces and holes in the plane under the part | Small |
+| Capacitor loop inductance | FastHenry on twenty-four mountings, eight via groups and four port pairs (`studies/fasthenry_cases.py`): plane spreading within 3.8 %, via groups within 5 %, mountings -11 to +12 %. Fifteen of the mountings and two of the groups were not used to develop the model. The loop above one plane is checked by a second method (`studies/mount_surface_check.py`) | The run from pad to via: several vias off a pad's end read 7 to 11 % low, vias beside a pad up to 12 % high. The plane gap at the device's own vias, which is still shared the old way; winding traces and holes in the plane under the part | Small |
 | AC plane solve | Cavity sums, within 3.5 %; spreading and current depth against FastHenry, within 3.8 % and 1.3 % | Nothing further without a VNA | - |
 | Report pass and fail rules | Unit tests | Nothing further | - |
 

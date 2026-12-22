@@ -15,6 +15,7 @@ import shapely.geometry
 import pdnsolver.problem as _pp
 from pdnsolver import mesh as _mesh
 from fypa.caploop.constants import MU0_H_PER_MM
+from fypa.caploop.partial import port_mean_radius_mm
 from fypa.caploop.tier1 import spreading_closed_form_h
 from fypa.caploop.tier2_fem import (
     Tier2Error,
@@ -83,6 +84,27 @@ def test_unbroken_cavity_matches_closed_form():
     assert fem_h == pytest.approx(closed_h, rel=0.20)
     # Sanity: a realistic cavity spreading term is a few hundred pH.
     assert 0.05e-9 < fem_h < 1e-9
+
+
+@pytest.mark.parametrize("apart", [0.7, 1.2, 2.5])
+def test_port_and_gap_term_make_up_the_one_barrel_between_the_planes(apart):
+    """The mounting model adds ``ln(port radius / barrel radius)`` to the
+    solve with one port over both nets' vias. Together that must be the solve
+    with a port at the one barrel that is in the gap. Which side of the part
+    that barrel is on moves the answer; the mean of the two sides is taken."""
+    r_port, r_via = 0.4, 0.15
+    x = -SEP / 2
+    pair = [(x - apart / 2, 0.0), (x + apart / 2, 0.0)]
+    sheet = _solid_cavity()
+    ic = _make_port("U1", [(SEP / 2, 0.0)], R_PORT, sheet.shape)
+
+    def solve(xys, r):
+        port = _make_port("C1", xys, r, sheet.shape)
+        return solve_cavity_matrix(sheet, [port], ic, MESHER)[0, 0]
+    true = 0.5 * (solve(pair[:1], r_via) + solve(pair[1:], r_via))
+    gap = 0.5 * MU0_H_PER_MM / np.pi * H_CAV * np.log(
+        port_mean_radius_mm(pair, r_port) / r_via)
+    assert solve(pair, r_port) + gap == pytest.approx(true, rel=0.015)
 
 
 def test_spreading_scales_linearly_with_cavity_height():
