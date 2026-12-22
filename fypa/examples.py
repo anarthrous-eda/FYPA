@@ -2,8 +2,9 @@
 
 Laid out like FYTA's ``fyta/examples.py``. ``ExampleDesigns/`` holds the
 Sandbox board, an Altium project whose test structures
-``tests/test_sandbox_test_structures.py`` checks, and a minimal KiCad
-project. The examples sit beside the ``fypa`` package: at the repository root
+``tests/test_sandbox_test_structures.py`` checks, a minimal KiCad project, and
+a KiCad board of vias in heavy copper that shows a known limit
+(``tests/test_kicad_heavy_copper.py``). The examples sit beside the ``fypa`` package: at the repository root
 in a working copy, and in the application folder of a packaged build. The
 launcher's mode cards open them, so FYPA can be tried without a design of
 one's own. Only the entries listed here are offered, never every folder
@@ -21,6 +22,9 @@ _EXAMPLES = (
      "IR drop is known from their size"),
     ("Sandbox (KiCad)", "KiCad_Sandbox/KiCad_Sandbox.kicad_pcb",
      "A minimal KiCad project for trying the KiCad import"),
+    ("Vias in 2 oz copper (KiCad)", "KiCad_HeavyCopper/KiCad_HeavyCopper.kicad_pcb",
+     "Where FYPA is weakest: close vias in heavy copper, with the answers of a "
+     "3D solver to compare"),
 )
 
 

@@ -67,6 +67,7 @@ The same cases are asserted on every commit by the test suite:
 [test_study_via_3d.py](../tests/test_study_via_3d.py),
 [test_study_femm.py](../tests/test_study_femm.py),
 [test_study_elmer.py](../tests/test_study_elmer.py),
+[test_kicad_heavy_copper.py](../tests/test_kicad_heavy_copper.py),
 [test_study_ac_references.py](../tests/test_study_ac_references.py) and
 [test_acpdn_engine.py](../tests/test_acpdn_engine.py).
 
@@ -782,6 +783,15 @@ answers are stored with their mesh sizes in
 `studies/elmer_cases.py` prints the whole comparison. The planned pass mark
 is 5 %.
 
+**To see it for yourself**, open
+[ExampleDesigns/KiCad_HeavyCopper](../ExampleDesigns/KiCad_HeavyCopper/README.md)
+in FYPA. It is a KiCad board with three of these cases on it, all in 2 oz on
+0.2 mm: the 5 x 5 array between planes and the ladder, which are the weak
+case, and the straight-on layer change of a 0.3 mm trace, which is not. Its
+copper is the copper Elmer was given, and every via reads as in the tables
+below. ([test_kicad_heavy_copper.py](../tests/test_kicad_heavy_copper.py)
+checks both.)
+
 **In short.** In 1 oz copper, vias of ordinary size are inside the mark in
 everything tried: the busiest via of every array within 0.4 %, every via within
 2 %, resistance within 1.7 %. A single 0.1 mm microvia reads 7 % high. In 2 oz copper the busiest via reads 1.2 to
@@ -832,7 +842,10 @@ corner via, which decides whether the array is big enough, reads 1.2 to
 current, or 0.5 % of the array's. What is left there is the hole itself,
 which FYPA does not cut out of the sheet, and the barrel, which it counts
 half a layer too long at each end; both grow with the copper's thickness.
-The second is also why resistance reads 0.4 to 2.5 % high.
+The second is also why resistance reads 0.4 to 2.5 % high. Part of that is
+the mesh at the rim: on the 5 x 5 between planes in 2 oz the model's own
+exact answer is 1.1 % high, a 0.075 mm mesh reads 1.2 %, and the KiCad
+board, whose pads mark the rim, reads 1.0 % at the default mesh.
 
 **Current passing a field of vias.** Two planes joined by a regular grid of 0.3 mm vias, both fed alike, so the
 vias carry nothing and only stand in the way.
@@ -1828,7 +1841,9 @@ whether it gives a wrong number or stops the program.
     - A single via's resistance reads up to 5 to 7 % high in heavy copper
       and in microvias, a layer change in 4 oz up to 3 % high.
 
-    A finer mesh does not help: it is the model, not the mesh. Until
+    A finer mesh does not help: it is the model, not the mesh. The
+    [KiCad_HeavyCopper](../ExampleDesigns/KiCad_HeavyCopper/README.md)
+    example shows it on a board you can open. Until
     22 Dec 2026 a via was also a perfect conductor to current going past
     it, which was much the larger error (up to -34 % and -6.7 % on the
     figures above). It still is one where it is solid, or where its drill

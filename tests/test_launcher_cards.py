@@ -90,8 +90,9 @@ def test_example_link_lists_the_shipped_boards(launcher, monkeypatch):
 def test_examples_are_only_the_listed_ones():
     from fypa.examples import example_designs
     names = {p.name for _label, p, _desc in example_designs()}
-    assert names <= {"Sandbox.PrjPcb", "KiCad_Sandbox.kicad_pcb"}
-    assert "Sandbox.PrjPcb" in names
+    assert names <= {"Sandbox.PrjPcb", "KiCad_Sandbox.kicad_pcb",
+                     "KiCad_HeavyCopper.kicad_pcb"}
+    assert {"Sandbox.PrjPcb", "KiCad_HeavyCopper.kicad_pcb"} <= names
 
 
 def test_file_menu_has_one_open_design_pair(launcher):

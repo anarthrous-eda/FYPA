@@ -49,6 +49,14 @@ ExampleDesigns/KiCad_Sandbox/*
 !ExampleDesigns/KiCad_Sandbox/*.kicad_sch
 !ExampleDesigns/KiCad_Sandbox/*.kicad_pro
 
+# ...and KiCad_HeavyCopper, written by tools/kicad_heavy_copper_board.py
+!ExampleDesigns/KiCad_HeavyCopper/
+ExampleDesigns/KiCad_HeavyCopper/*
+!ExampleDesigns/KiCad_HeavyCopper/*.kicad_pcb
+!ExampleDesigns/KiCad_HeavyCopper/*.kicad_sch
+!ExampleDesigns/KiCad_HeavyCopper/*.kicad_pro
+!ExampleDesigns/KiCad_HeavyCopper/README.md
+
 # Editor metadata
 .vscode/
 .idea/

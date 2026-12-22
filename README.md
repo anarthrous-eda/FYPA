@@ -153,7 +153,8 @@ installation is needed - FYPA reads the S-expression files itself. See the
 [KiCad chapter of the user guide](docs/user-guide/10-kicad-import.md) for what
 is read, the Y-axis difference and the known limits, and
 [`ExampleDesigns/KiCad_Sandbox/`](ExampleDesigns/KiCad_Sandbox) for a minimal
-example.
+example. [`ExampleDesigns/KiCad_HeavyCopper/`](ExampleDesigns/KiCad_HeavyCopper)
+is a board that shows where FYPA is least accurate: close vias in 2 oz copper.
 
 ## Running from source
 

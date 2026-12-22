@@ -76,6 +76,12 @@ If you want a harder one, the drop: 30 squares of strip plus two barrels of
   parallel, and a ladder of eight vias where the end vias carry most of the
   current. Read them in the **Vias** tab; each via is within 0.1 % of its
   reference.
+- **Where FYPA is weakest**, on a board you can open:
+  [ExampleDesigns/KiCad_HeavyCopper](../../ExampleDesigns/KiCad_HeavyCopper/README.md).
+  In 2 oz copper on a thin dielectric, the busiest via of a close group reads
+  up to 3.5 % low and the quiet ones high. The right answers, from a 3D
+  solver, are printed on the board. This is a known limit; in 1 oz copper
+  the busiest via is within 0.4 %.
 - **Run the validation cases on your own machine.** From a command prompt in
   FYPA's folder:
 
