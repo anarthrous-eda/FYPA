@@ -611,6 +611,15 @@ def _sandbox_path() -> Path | None:
     return None
 
 
+def not_run() -> list[str]:
+    """The cases that cannot run on this copy of FYPA, and why: they are
+    listed by ``FYPA.py validate``, never left out without a word."""
+    if _sandbox_path() is not None:
+        return []
+    return ["What-If scaling (4 checks): the Sandbox example design "
+            "(ExampleDesigns/Sandbox) is not in this copy of FYPA"]
+
+
 def _whatif_solve(loaded, scenario):
     """Solve ``scenario`` the way the What-If panel does: its settings over
     the base's, its copper thicknesses swapped into the stackup."""
@@ -659,8 +668,7 @@ def whatif_scaling(mesh_size: float | None = None) -> list[Check]:
 
     path = _sandbox_path()
     if path is None:
-        log.warning("The Sandbox example design is not present: the What-If "
-                    "rows are left out.")
+        log.warning("%s.", not_run()[0])
         return []
     loaded = load_project(path, read_cache=False)
     base = SolveSettings()

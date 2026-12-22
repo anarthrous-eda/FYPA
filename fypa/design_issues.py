@@ -45,6 +45,9 @@ _SEVERITY_ORDER = {ERROR: 0, WARNING: 1, NOTE: 2}
 _ANNOTATION_KINDS: tuple[tuple[re.Pattern, str, str, str], ...] = tuple(
     (re.compile(p, re.IGNORECASE), kind, label, sev)
     for p, kind, label, sev in (
+        # A KiCad pour FYPA solves and KiCad may not plot.
+        (r"^KiCad zone fill with no zone outline",
+         "zone-no-outline", "Zone has no outline", WARNING),
         # Copper that may really be joined, left open at DC: worth a look.
         (r"skipped auto-bridge|cannot auto-bridge|\(auto-bridge skipped\)"
          r"|\(auto-SERIES skipped\)|auto-SERIES limit but not modelled"

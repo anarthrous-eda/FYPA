@@ -9,6 +9,11 @@ in a working copy, and in the application folder of a packaged build. The
 launcher's mode cards open them, so FYPA can be tried without a design of
 one's own. Only the entries listed here are offered, never every folder
 found under ``ExampleDesigns/``.
+
+This list also decides what a release contains: ``packaging/ship_examples.py``
+copies the git-tracked files of each entry's folder beside the packaged
+program. To ship another example, add it here (and let ``.gitignore`` track
+its files).
 """
 from __future__ import annotations
 
@@ -26,6 +31,18 @@ _EXAMPLES = (
      "Where FYPA is weakest: close vias in heavy copper, with the answers of a "
      "3D solver to compare"),
 )
+
+
+def example_folders() -> tuple[str, ...]:
+    """The folder under ``ExampleDesigns/`` of each listed example."""
+    return tuple(dict.fromkeys(rel.split("/", 1)[0] for _label, rel, _desc
+                               in _EXAMPLES))
+
+
+def example_main_files() -> tuple[str, ...]:
+    """The file each listed example is opened by, as a path under
+    ``ExampleDesigns/``."""
+    return tuple(rel for _label, rel, _desc in _EXAMPLES)
 
 
 def _roots() -> list[Path]:

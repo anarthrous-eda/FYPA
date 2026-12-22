@@ -72,6 +72,52 @@ def test_output_file_gets_the_tables(monkeypatch, capsys, tmp_path):
     assert str(dest) in out
 
 
+def test_a_case_that_cannot_run_is_named(monkeypatch, capsys, tmp_path):
+    """The What-If rows need the Sandbox board. Without it the run says so
+    after the count, in the file as well, rather than just counting fewer."""
+    monkeypatch.setattr(coverage, "_sandbox_path", lambda: None)
+    assert coverage.whatif_scaling() == []
+    suite = types.SimpleNamespace(CASES=(coverage.whatif_scaling,),
+                                  not_run=coverage.not_run)
+    monkeypatch.setattr(report, "SUITES", (_suite(GOOD), (suite, None)))
+    assert cli.main(["validate"]) == 0
+    last = capsys.readouterr().out.rstrip().splitlines()[-2:]
+    assert last[0].startswith("2 checks, 0 outside")
+    assert last[1].startswith("NOT RUN: What-If scaling (4 checks)")
+    dest = tmp_path / "v.md"
+    assert cli.main(["validate", "--output", str(dest)]) == 0
+    assert "NOT RUN: What-If" in capsys.readouterr().out
+    assert "NOT RUN: What-If" in dest.read_text(encoding="utf-8")
+
+
+def test_everything_runs_when_the_example_is_present():
+    if coverage._sandbox_path() is None:
+        pytest.skip("the Sandbox example design is not present")
+    assert report.not_run() == []
+
+
+def test_log_falls_back_when_the_program_folder_is_read_only(monkeypatch, tmp_path):
+    """FYPA unpacked under Program Files must still start."""
+    import logging
+    import tempfile
+
+    blocked = tmp_path / "program"
+    blocked.write_text("a file, so no folder can be made here", encoding="utf-8")
+    monkeypatch.setattr(cli, "_LOG_FILE", blocked / "log" / "fypa.log")
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    root = logging.getLogger()
+    before = list(root.handlers)
+    try:
+        cli._setup_logging(False)
+        assert cli._LOG_FILE == tmp_path / "FYPA" / "log" / "fypa.log"
+        assert cli._LOG_FILE.is_file()
+    finally:
+        for h in [h for h in root.handlers if h not in before]:
+            root.removeHandler(h)
+            h.close()
+        logging.captureWarnings(False)
+
+
 def test_console_that_cannot_print_symbols_does_not_stop_the_run():
     """A cp1252 or ASCII console with no ``reconfigure``: unprintable
     characters come out as ``?``."""

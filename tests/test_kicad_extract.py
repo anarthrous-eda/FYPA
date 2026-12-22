@@ -172,6 +172,49 @@ def test_unfilled_zone_is_skipped_with_warning(caplog):
     assert any("GND" in n and "Fill All Zones" in n for n in proj.load_notes)
 
 
+def _outline_board(polygon: str) -> str:
+    return (
+        '(kicad_pcb (version 20241229) (net 0 "") (net 2 "GND")' + _STACKUP +
+        ' (zone (net 2) (net_name "GND") (layer "B.Cu")' + polygon +
+        '  (filled_polygon (layer "B.Cu")'
+        '   (pts (xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10)))))')
+
+
+def test_fill_without_a_zone_outline_is_reported():
+    """KiCad 10 does not plot such a fill, so the copper FYPA solves is not
+    KiCad's: the user is told, by net and layer, in Design issues."""
+    from fypa.design_issues import WARNING, classify_annotation_warning
+
+    proj = _extract_from_string(_outline_board(""))
+    assert len(proj.shape_based_regions) == 1
+    (note,) = proj.load_notes
+    assert "no zone outline (GND on B.Cu)" in note
+    assert "KiCad 10 leaves it out" in note
+    assert classify_annotation_warning(note)[::2] == ("zone-no-outline", WARNING)
+
+
+def test_fill_with_a_zone_outline_is_not_reported():
+    proj = _extract_from_string(_outline_board(
+        ' (polygon (pts (xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10)))'))
+    assert len(proj.shape_based_regions) == 1
+    assert proj.load_notes == ()
+
+
+@pytest.mark.skipif(not EXAMPLE_PCB.exists(), reason="example board missing")
+def test_example_zones_are_ones_kicad_can_refill():
+    """Every zone of the example has an outline, a fill, and a net the board
+    lists, and the import has nothing to say about it."""
+    pcb = sexpr.parse_file(EXAMPLE_PCB)
+    names = {n.atom(0): n.atom(1) for n in pcb.nodes("net")}
+    zones = list(pcb.nodes("zone"))
+    assert zones
+    for zone in zones:
+        assert len(list(zone.node("polygon").node("pts").nodes("xy"))) >= 3
+        assert list(zone.nodes("filled_polygon"))
+        assert names[zone.s("net")] == zone.s("net_name") != ""
+    assert extract_kicad_project(EXAMPLE_PCB).load_notes == ()
+
+
 def _write_board(text: str) -> Path:
     """Write *text* to a temp .kicad_pcb and return its path."""
     import tempfile
@@ -659,8 +702,8 @@ def test_load_project_leaves_dnp_parts_out(tmp_path):
     it, as it does an Altium variant's Not Fitted part, and says so."""
     from fypa.altium.loader import load_project
     sandbox = EXAMPLE_PCB.read_text(encoding="utf-8")
-    board = sandbox.replace('(property "Reference" "U2")',
-                            '(property "Reference" "U2") (attr smd dnp)')
+    board = sandbox.replace('(property "Reference" "U2"',
+                            '(attr smd dnp) (property "Reference" "U2"')
     path = tmp_path / "dnp.kicad_pcb"
     path.write_text(board, encoding="utf-8")
     loaded = load_project(path)
@@ -907,10 +950,10 @@ def _variant_board() -> str:
         ' (variant (name "Bare")))\n  (net 0 "")', 1)
     # U2 (the 1 A sink): Lite draws 0.25 A instead; Bare leaves it off.
     return sandbox.replace(
-        '(property "Reference" "U2")',
-        '(property "Reference" "U2")'
-        ' (variant (name "Lite") (field (name "PDN_I") (value "0.25")))'
-        ' (variant (name "Bare") (dnp yes))', 1)
+        '(property "Reference" "U2"',
+        '(variant (name "Lite") (field (name "PDN_I") (value "0.25")))'
+        ' (variant (name "Bare") (dnp yes))'
+        ' (property "Reference" "U2"', 1)
 
 
 @pytest.mark.skipif(not EXAMPLE_PCB.exists(), reason="example board missing")

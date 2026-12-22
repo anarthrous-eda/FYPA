@@ -144,7 +144,8 @@ echo.
 echo   To distribute: send dist\FYPA.zip.
 echo   The recipient extracts the zip and
 echo   runs FYPA.exe inside the extracted
-echo   FYPA folder. README.md is included.
+echo   FYPA folder. README.md and the example
+echo   designs are included.
 echo =========================================
 echo.
 pause

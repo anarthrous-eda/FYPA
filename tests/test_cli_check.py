@@ -1,6 +1,7 @@
 """Numerical reports can omit viewer work without changing electrical results."""
 from __future__ import annotations
 
+import ctypes
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +23,25 @@ def _self_check_every_solve(monkeypatch):
     (tests/test_selfcheck_mode.py), so run it on both."""
     monkeypatch.delenv("FYPA_SELFCHECK", raising=False)
     monkeypatch.setenv("FYPA_SELFCHECK_MODE", "always")
+
+
+@pytest.fixture(autouse=True)
+def _one_solver_thread():
+    """These tests ask for the same figures to the last digit from two
+    solves. With several threads PARDISO adds up in an order that varies, and
+    the 14th digit with it (seen on this board, not on every mesh), so solve
+    on one."""
+    if solver._pypardiso is None:
+        yield
+        return
+    solver._configure_mkl_threads()     # else the first solve sets its own
+    mkl = solver._pypardiso.ps.libmkl
+    before = mkl.MKL_Get_Max_Threads()
+    mkl.MKL_Set_Num_Threads(ctypes.c_int(1))
+    try:
+        yield
+    finally:
+        mkl.MKL_Set_Num_Threads(ctypes.c_int(before))
 
 
 def _without_time(text):

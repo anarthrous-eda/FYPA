@@ -27,6 +27,7 @@ import logging
 import os
 import re
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -456,8 +457,19 @@ def _setup_logging(debug: bool) -> None:
         level=logging.DEBUG if debug else logging.INFO,
         format="%(levelname)s %(name)s: %(message)s",
     )
-    _LOG_FILE.parent.mkdir(exist_ok=True)
-    fh = logging.FileHandler(_LOG_FILE, mode="w", encoding="utf-8")
+    global _LOG_FILE
+    try:
+        _LOG_FILE.parent.mkdir(exist_ok=True)
+        fh = logging.FileHandler(_LOG_FILE, mode="w", encoding="utf-8")
+    except OSError as exc:
+        # FYPA unpacked somewhere the user can't write (Program Files, a
+        # shared drive): log to the temp folder instead of not starting.
+        beside = _LOG_FILE
+        _LOG_FILE = Path(tempfile.gettempdir()) / "FYPA" / "log" / "fypa.log"
+        _LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        fh = logging.FileHandler(_LOG_FILE, mode="w", encoding="utf-8")
+        logging.getLogger(__name__).warning(
+            "Couldn't write the log at %s (%s).", beside, exc)
     fh.setLevel(logging.DEBUG)
     fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     logging.getLogger().addHandler(fh)
@@ -2670,6 +2682,7 @@ def do_validate(args: argparse.Namespace) -> int:
     # was imported.
     groups = validation_report.collect(validation_report.SUITES)
     failures = validation_report.failures(groups)
+    not_run = validation_report.not_run(validation_report.SUITES)
     rows = [row for group_rows in groups.values()
             for _label, coarse, fine, _mesh in group_rows
             for row in (coarse, fine) if row is not None]
@@ -2677,6 +2690,8 @@ def do_validate(args: argparse.Namespace) -> int:
     summary = (f"{checked} checks, {len(failures)} outside their pass mark "
                f"({len(rows) - checked} figures shown without a pass mark; "
                f"{time.monotonic() - t0:.0f} s).")
+    # Last, so a short count is never read as a full one.
+    summary += "".join(f"\nNOT RUN: {line}." for line in not_run)
     text = (f"# FYPA {display_version()} against known answers\n\n"
             "Each case is solved at FYPA's default mesh and at a fine one. "
             "See docs/validation.md for what each reference is.\n"

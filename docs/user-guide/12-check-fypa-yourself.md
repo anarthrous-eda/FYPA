@@ -74,8 +74,9 @@ If you want a harder one, the drop: 30 squares of strip plus two barrels of
   three via structures that run from Top to Bottom: six equal vias on a
   ring (a sixth of the current each), a 0.2 mm and a 0.5 mm via in
   parallel, and a ladder of eight vias where the end vias carry most of the
-  current. Read them in the **Vias** tab; each via is within 0.1 % of its
-  reference.
+  current. Read them in the **Vias** tab; each via is within 0.23 % of its
+  reference, or within 0.05 mA for the four ladder vias that carry under 1 %
+  of the load.
 - **Where FYPA is weakest**, on a board you can open:
   [ExampleDesigns/KiCad_HeavyCopper](../../ExampleDesigns/KiCad_HeavyCopper/README.md).
   In 2 oz copper on a thin dielectric, the busiest via of a close group reads
@@ -96,7 +97,9 @@ If you want a harder one, the drop: 30 squares of strip plus two barrels of
   default mesh (regulators, series parts and diodes, remote sense, the
   electro-thermal model, What-If, worst case and copper sensitivity). It
   writes the tables and ends with a line such as
-  `156 checks, 0 outside their pass mark`.
+  `161 checks, 0 outside their pass mark`. The What-If checks solve the
+  Sandbox board, so keep the `ExampleDesigns` folder beside `FYPA.exe`:
+  without it the last line reads `NOT RUN: What-If scaling (4 checks)`.
 - **On your own board.** Every design report carries a *Solve self-check*
   in its appendix: current and power must balance on any board, and FYPA
   checks that they do after every solve that meshes (a re-solve that only

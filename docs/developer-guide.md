@@ -103,6 +103,7 @@ it from a terminal). It will:
 2. Auto-install PyInstaller if it is not already present
 3. Wipe any previous `build/` and `dist/` folders
 4. Run `pyinstaller packaging\FYPA.spec`
+   (its last step copies the example designs beside `FYPA.exe`)
 5. Copy `README.md` into the staged output so it travels with the bundle
 6. Delete the intermediate `build/` folder
 7. Zip the staged `dist\FYPA\` folder into a single distributable archive
@@ -122,10 +123,19 @@ Inside the zip:
 FYPA\
   FYPA.exe
   README.md
+  ExampleDesigns\
+    Sandbox\  KiCad_Sandbox\  KiCad_HeavyCopper\
   _internal\
     [DLLs, .pyd files, Python runtime, ...]
     assets\
 ```
+
+The example designs come from one list, `_EXAMPLES` in `fypa/examples.py`.
+`packaging/ship_examples.py`, run by the spec, copies the git-tracked files
+of each listed folder and nothing else, so other boards in your
+`ExampleDesigns` folder are never shipped. The build stops with an error if a
+listed example or one of its files is missing, or if git is not available. To
+see what would ship, run `uv run python packaging/ship_examples.py`.
 
 ### Distributing
 

@@ -698,8 +698,10 @@ What-If scaling on the Sandbox, and worst case and copper sensitivity
 against solving every case outright.</li>
 </ul>
 <p>Each row has its pass mark. The last line counts them, for example
-<code>156 checks, 0 outside their pass mark</code>; a row outside its mark
-is listed above it and the command exits with code 1. It takes about a
+<code>161 checks, 0 outside their pass mark</code>; a row outside its mark
+is listed above it and the command exits with code 1. A case that could not
+run, because the example boards are not beside FYPA, is listed after it as
+NOT RUN. It takes about a
 minute. What each reference is: <code>docs/validation.md</code>. To check
 FYPA by hand on the Sandbox design, see the user guide's <i>Check FYPA
 yourself in five minutes</i>.</p>

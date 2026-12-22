@@ -12,12 +12,20 @@
 # current working directory is.
 
 import os
+import sys
 from importlib.machinery import EXTENSION_SUFFIXES
 from importlib.metadata import PackageNotFoundError, files
 
 from PyInstaller.utils.hooks import collect_submodules
 
 _REPO_ROOT = os.path.abspath(os.path.join(SPECPATH, os.pardir))
+
+# The example designs go beside FYPA.exe, copied at the end of this file.
+# Listing them here first stops the build at once, with the reason, if one is
+# missing.
+sys.path.insert(0, SPECPATH)
+import ship_examples
+ship_examples.shipped_files()
 
 # altium_monkey loads ~16 submodules via importlib.import_module at package
 # import time (_mark_declared_public_surfaces) plus more in its lazy __getattr__.
@@ -198,3 +206,9 @@ coll = COLLECT(
     upx=False,
     name='FYPA',
 )
+
+# Only the git-tracked files of the examples listed in fypa/examples.py: the
+# ExampleDesigns folder on a developer's disk holds other boards as well.
+_shipped = ship_examples.copy_examples(ship_examples.Path(coll.name))
+print(f"Copied {len(_shipped)} example design files to "
+      f"{os.path.join(coll.name, ship_examples.EXAMPLES_DIR)}")

@@ -24,7 +24,10 @@ In KiCad:
 1. **Fill all zones**: in the PCB editor, **Edit > Fill All Zones**
    (**B**). FYPA reads a zone's *filled* copper, which KiCad saves only
    after a fill. An unfilled zone is reported in Design issues and its
-   copper is missing from the solve.
+   copper is missing from the solve. A fill with no zone outline (left by a
+   script or another tool, never by KiCad) is solved and reported as **Zone
+   has no outline**: KiCad 10 leaves that copper out of its Gerbers, so draw
+   the zone again.
 2. If you set up sources and sinks in the schematic (see 10.4), run
    **Tools > Update PCB from Schematic** (**F8**) so the fields reach the
    board.

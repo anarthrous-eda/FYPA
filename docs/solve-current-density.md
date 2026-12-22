@@ -49,6 +49,11 @@ audit script still finds the 15 seeds and still runs its control, which
 now meshes exactly as a normal solve does. The figures below describe the
 mesh as it was.
 
+**Board change, 22 December 2026.** The example's GND pour was given a
+zone outline and filled again by KiCad, which rounds its four corners. The
++5 V copper, its mesh and its current density are unchanged. The load
+voltage moved by 0.03 µV and the copper loss from 15.98475 to 15.98478 mW.
+
 ## Why this happens
 
 Five U2 outline samples at x = 120.6 mm fall one representable step

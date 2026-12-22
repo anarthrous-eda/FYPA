@@ -17,7 +17,7 @@ The workflow fires on any pushed tag matching `v*` and runs on
 | Lint | `uv run ruff check .` |
 | Test | `uv run pytest` |
 | Stamp the version | Rewrites `__version__` in `fypa/cli.py` to the tag, **in the runner only** - nothing is committed back |
-| Build | `uv run pyinstaller packaging/FYPA.spec` |
+| Build | `uv run pyinstaller packaging/FYPA.spec`, which also copies the example designs listed in `fypa/examples.py` into `dist/FYPA/ExampleDesigns` and fails if one is missing |
 | Stage the README | Copies `README.md` into `dist/FYPA/` so it travels with the bundle |
 | Zip | `dist/FYPA_<tag>.zip` - the underscore matches every release so far, and the filename the README tells users to look for |
 | Publish | `gh release create <tag> … --generate-notes`, titled `FYPA <tag>` |

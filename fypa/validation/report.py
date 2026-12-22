@@ -85,6 +85,12 @@ def collect(suites: Iterable = SUITES) -> dict[str, list]:
     return groups
 
 
+def not_run(suites: Iterable = SUITES) -> list[str]:
+    """What each suite could not run here, with the reason."""
+    return [line for module, _fine in suites
+            for line in getattr(module, "not_run", list)()]
+
+
 def markdown(groups: dict[str, list]) -> str:
     """The tables. A reference is given beside each mesh's figure because a
     value sampled at a mesh point is compared at that point, which moves

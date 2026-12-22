@@ -352,7 +352,7 @@ at the centre on Bottom. By symmetry each via carries a sixth of the load.
 
 | Reference | FYPA (Vias tab) | Difference |
 |---|---|---|
-| 1 A / 6 = 0.16667 A each | 0.16659 to 0.16675 A | -0.04 % to +0.05 % |
+| 1 A / 6 = 0.16667 A each | 0.16659 to 0.16675 A | -0.05 % to +0.05 % |
 
 The spread is the mesh, which is not quite as symmetric as the copper. At
 0.16667 A a via shows 0.0736 mV between Top and Bottom.
@@ -371,8 +371,8 @@ images, `_unequal_reference` in `fypa/validation/via_current.py`).
 
 | Via | Barrels alone | Reference | FYPA (Vias tab) | Difference |
 |---|---|---|---|---|
-| 0.2 mm, at (62, 145) | 0.269 A | 0.35517 A | 0.35483 A | -0.10 % |
-| 0.5 mm, at (68, 145) | 0.731 A | 0.64483 A | 0.64517 A | +0.05 % |
+| 0.2 mm, at (62, 145) | 0.269 A | 0.35517 A | 0.35480 A | -0.11 % |
+| 0.5 mm, at (68, 145) | 0.731 A | 0.64483 A | 0.64520 A | +0.06 % |
 
 ### `P1V_VIA_LADDER`: a ladder of eight vias
 
@@ -388,10 +388,10 @@ is a resistor network solved apart from FYPA (`_ladder_reference` in
 
 | Vias, from the left | Reference | FYPA (Vias tab) | Difference |
 |---|---|---|---|
-| 1 and 8 | 0.42303 A | 0.42300 A | -0.01 % |
-| 2 and 7 | 0.06513 A | 0.06515 A | +0.04 % |
-| 3 and 6 | 0.01006 A | 0.01006 A | +0.01 % |
-| 4 and 5 | 1.781 mA | 1.782 mA | +0.7 µA |
+| 1 and 8 | 0.42959 A | 0.42940 A | -0.05 % |
+| 2 and 7 | 0.06050 A | 0.06064 A | +0.23 % |
+| 3 and 6 | 8.542 mA | 8.586 mA | +44 µA |
+| 4 and 5 | 1.368 mA | 1.380 mA | +11 µA |
 
 ## Where to go next
 

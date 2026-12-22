@@ -15,6 +15,8 @@ What maps where:
 * copper **pours** ← ``(zone ...)`` filled polygons, one
   :class:`RawShapeBasedRegion` per ``(filled_polygon)`` - mirroring the Gerber
   path. An **unfilled** zone (no ``filled_polygon``) is skipped with a warning;
+  a fill in a zone with no outline is read, with a warning that KiCad may not
+  plot it;
 * **components** ← ``(footprint ...)``; crucially, ``parameters`` = the
   footprint's custom ``(property "KEY" "VAL")`` fields - this is where the
   ``PDN_*`` directives live (KiCad 7+ syncs schematic symbol fields down to
@@ -1540,6 +1542,18 @@ def _resolve_pdn_net_names(pcb_components: list, sch_components: tuple,
     return pcb_out, sch_out
 
 
+def _zone_has_outline(zone: SNode) -> bool:
+    """Whether a zone has the ``(polygon ...)`` it was drawn with. KiCad
+    always writes one, so a zone without it was made by another tool or by
+    hand: its fill belongs to nothing KiCad can refill, and KiCad 10 does not
+    plot it."""
+    for poly in zone.nodes("polygon"):
+        pts = poly.node("pts")
+        if pts is not None and len(_pts_with_arcs(pts)) >= 3:
+            return True
+    return False
+
+
 # ---------------------------------------------------------------------------
 # Top-level entry point
 # ---------------------------------------------------------------------------
@@ -1639,6 +1653,7 @@ def extract_kicad_project(
     # --- zones → shape-based regions (copper pours) ---
     shape_based_regions: list[RawShapeBasedRegion] = []
     unfilled_nets: list[str] = []
+    no_outline: dict[str, None] = {}
     # Each copper zone is one pour: its filled polygons share a
     # ``polygon_index`` (the zone's ordinal), which is how FYPA tells pour
     # copper from fixed copper (What-If via punching, picking a pour).
@@ -1650,6 +1665,7 @@ def extract_kicad_project(
         if not filled:
             unfilled_nets.append(zone.s("net_name") or "(no net)")
             continue
+        has_outline = _zone_has_outline(zone)
         for fpoly in filled:
             lname = fpoly.s("layer") or zone.s("layer") or ""
             lid = kicad_layer_to_fypa_id(lname)
@@ -1670,6 +1686,9 @@ def extract_kicad_project(
             if len(outline) < 3:
                 continue
             used_copper_ids.add(lid)
+            if not has_outline:
+                zname = (nets.nets[znet].name if znet != NO_NET else "") or "no net"
+                no_outline[f"{zname} on {lname}"] = None
             shape_based_regions.append(RawShapeBasedRegion(
                 outline=outline,
                 holes=(),
@@ -1713,6 +1732,14 @@ def extract_kicad_project(
         msg = (f"{len(unfilled_nets)} KiCad zone(s) not filled ({shown}) - their "
                "copper is missing. Run Edit > Fill All Zones in KiCad, save, "
                "and reload")
+        log.warning("%s", msg)
+        load_notes.append(msg)
+    if no_outline:
+        msg = ("KiCad zone fill with no zone outline (" + ", ".join(no_outline)
+               + ") - FYPA solves the saved fill, but KiCad 10 leaves it out of "
+               "its Gerbers, so this copper may not be on the board. Draw the "
+               "zone again in KiCad, run Edit > Fill All Zones, save, and "
+               "reload")
         log.warning("%s", msg)
         load_notes.append(msg)
 

@@ -71,8 +71,8 @@ For AC, switch to **AC + DC** mode, press **Run capacitor check** on the
 Capacitors tab, then open the Impedance tab.
 
 To try it without your own board, open
-[`ExampleDesigns/Sandbox/Sandbox.PrjPcb`](ExampleDesigns/Sandbox) from this
-repository; it is already set up.
+[`ExampleDesigns/Sandbox/Sandbox.PrjPcb`](ExampleDesigns/Sandbox), in
+FYPA's folder and in this repository; it is already set up.
 
 ## Documentation
 

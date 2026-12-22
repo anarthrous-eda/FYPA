@@ -49,7 +49,7 @@ solves the current density, via current and published-shape cases on your
 own machine, each at the default mesh and a fine one, then one check for
 each other feature (regulators, series parts, remote sense, electrothermal,
 What-If, worst case), writes the same tables, and ends with a line such as
-`156 checks, 0 outside their pass mark`. It takes about half a minute and
+`161 checks, 0 outside their pass mark`. It takes about half a minute and
 exits with status 1 if any figure is outside its pass mark. For a hand check on a real board in the app, see
 [Check FYPA yourself in five minutes](user-guide/12-check-fypa-yourself.md)
 and the [Sandbox README](../ExampleDesigns/Sandbox/README.md).
@@ -81,7 +81,7 @@ evidence of that kind exists.
 | **Voltage drop** | 0.49 % at the default mesh on traces, bends, planes and vias. Two exceptions: two pads 1 mm apart, -2.30 % (-0.24 % at 0.15 mm), and the Motz point nearest the singular point, -4.01 % (-1.94 % at 0.15 mm) | Trefethen's polygons: 0.40 % at the default mesh, 0.26 % at 0.15 mm. van der Pauw: 0.00 % | FEMM, at the default mesh: via array -0.06 %, neck-down -1.30 %, thermal relief -1.40 % (-0.10 % and -0.66 % at 0.15 mm), hatched pour -1.07 % (it read 12.6 % low until the mesher learned to refine thin copper; see [Known limits](#known-limits)). Elmer, in 3D: via arrays within 2.5 %, ladders within 1.3 %, layer changes within 0.2 % (+3.0 % in 4 oz), current past a field of vias -1.4 to -6.2 %. Outside the 5 % mark: that last figure in 2 oz, and half to one square of copper missing at a component pad | Novak's measured plane (DesignCon 2000): -1.67 % at the default mesh, +0.41 % at 0.15 mm. No bench result of our own |
 | **Current density** | At the default mesh, per triangle: 1.85 % in traces and far from features, 5.08 % within a few elements of a small pad, hole or corner. At 0.075 mm: 0.27 % and 2.27 %. A sharp inside corner has no finite value (see [Peak current density](#peak-current-density)) | Not yet | FEMM, at the default mesh: 0.00 % and -0.05 % in a neck, +0.06 % in a hatch track, -0.58 % and -2.80 % at two points in the wide part of a neck-down | Not yet |
 | **Via current** | 0.14 % at the default mesh, 0.11 % at 0.15 mm, on four arrangements. On the Altium Sandbox: series vias 1.0000 A of 1 A; a ring of six, an unequal pair and a ladder of eight within 0.23 % (or 0.05 mA) | Not yet | FEMM: nine vias in a plane, each within 0.06 %; the four spokes of a thermal relief within 0.67 %. One via in 3D (FEMM, and a solver written for the study, which agree within 0.42 %): FYPA's model within 0.9 % for half- and one-ounce copper, 2 to 7 % high on heavy copper and microvias. Elmer, arrays and ladders in 3D: the busiest via within 0.4 % in 1 oz and 1.2 to 3.5 % low in 2 oz, middle vias high by up to 0.6 % of the total current | Not yet |
-| **Geometry** | - | - | Altium's own Gerbers for the Sandbox, Top and Bottom: 0.0031 % of area, worst edge 1.8 µm | - |
+| **Geometry** | - | - | Altium's own Gerbers for the Sandbox, Top and Bottom: 0.0031 % of area, worst edge 1.8 µm. KiCad's own for the KiCad Sandbox: 0.0073 %, 0.5 µm | - |
 | **Other features** | Regulators, series parts, diodes, remote sense, What-If, worst case and sensitivity: circuit identities to one part per million. Electrothermal rise +0.43 % | - | Worst case against solving every corner outright: 0.00 % | Not yet |
 | **AC (plane pair)** | Resonances 0.17 %; transfer impedance 3.5 % across 1 MHz to 2 GHz; spreading inductance 2.3 % | Not yet | FastHenry: spreading inductance within 3.8 % | Not yet |
 | **AC (capacitors and network)** | - | Not yet | scikit-rf: network arithmetic within 1e-9. FastHenry: groups of vias within 5 %; capacitor mounting -11 to +12 % on twenty-four layouts, inside its 25 % mark; six of them (-4 to +10 %) chosen after the model's last change (see [Known limits](#known-limits)) | Not yet |
@@ -227,8 +227,8 @@ alone and needs no correction for a small pad.
 | `P1V_NECK`: 10 mm strip necked down to 2 mm | FEMM, 2.4506 mV | 2.4210 mV | -1.21 % |
 | `P1V_VDP`: van der Pauw square, voltage between the far corners | `Rs ln 2 / π` = 0.10428 mV | 0.10416 mV | -0.11 % |
 | `P1V_HOLE`: 2 mm hole in a 20 mm pour, drop from end to end | by hand, 1.3781 mV | 1.3797 mV | +0.12 % |
-| Same, current density 1.2 mm from the hole's edge | `(1 + a²/y²) J0` = 1.708 A/mm² | 1.711 A/mm² | +0.1 % |
-| Same, 0.06 mm from the hole's edge (one triangle) | 2.687 A/mm² | 2.557 A/mm² | -4.8 % |
+| Same, current density 1.29 mm from the hole's edge | `(1 + a²/y²) J0`, with the pour's edges counted = 1.689 A/mm² | 1.717 A/mm² | +1.7 % |
+| Same, 0.06 mm from the hole's edge (one triangle) | 2.687 A/mm² | 2.568 A/mm² | -4.4 % |
 
 Three via structures sit in a second VALIDATION area, a 30 mm strip along
 the board's top edge (the board grew from 240 x 130 mm to 240 x 160 mm to
@@ -1031,6 +1031,27 @@ vias on the Gerber route are not compared yet. The
 test skips with instructions when the example board no longer matches the
 fixture.
 
+### The KiCad Sandbox against KiCad's Gerbers
+
+The same comparison, with the same pass marks, for the KiCad example board
+against the copper Gerbers KiCad 10.0.9 writes for it (KiCad 9.0.6 plots the
+same shapes). It is asserted by
+[test_kicad_copper_vs_gerber.py](../tests/test_kicad_copper_vs_gerber.py),
+and the films are in
+[tests/fixtures/kicad_sandbox_gerbers](../tests/fixtures/kicad_sandbox_gerbers).
+
+| Layer | FYPA area | Gerber area | Difference | Worst edge |
+|---|---|---|---|---|
+| F.Cu | 15.8657 mm² | 15.8657 mm² | 0.0073 % | 0.5 µm |
+| B.Cu | 647.9845 mm² | 647.9845 mm² | 0.0000 % | 0.5 µm |
+
+Until 22 December 2026 this board's GND zone held a fill but no zone
+outline, which KiCad never writes. FYPA solved the fill as a full pour while
+KiCad 10 left it out of its Gerbers. The zone now has an outline and KiCad's
+own fill. The copper is the same but for the four corners, which KiCad
+rounds to 0.12 mm, and the load voltage moved by 0.03 µV. FYPA still solves
+such a fill on another board, and now says so in Design issues.
+
 ## A self-check on every solve
 
 A closed-form case shows the solver is right on a shape with a known answer.
@@ -1068,17 +1089,17 @@ saved by an older version) is "not checked", never a warning.
 
 | | Sandbox | KiCad Sandbox |
 |---|---|---|
-| Triangles | 1,136,169 | 12,443 |
+| Triangles | 1,136,169 | 12,390 |
 | Load current and the limit it sets | 19 A, 19 µA | 1 A, 1 µA |
-| Worst current at a vertex away from pads and vias | 7.0 pA | 24.5 pA |
-| Worst net current of one piece of copper | 0.08 nA | 0.65 nA |
+| Worst current at a vertex away from pads and vias | 7.0 pA | 26.8 pA |
+| Worst net current of one piece of copper | 0.08 nA | 0.28 nA |
 | Loads checked, worst mismatch | 19 of 19, 34.8 nA | 1 of 1, 13.3 nA |
-| Vias and series resistors checked, worst mismatch | 72 of 76, 73 pA | 2 of 2, 4.7 pA |
+| Vias and series resistors checked, worst mismatch | 72 of 76, 73 pA | 2 of 2, under 0.1 pA |
 | Not checked | 4 pad links to a node with no copper, 19 voltage sources | 1 voltage source |
-| Reference-node current | 74.8 nA | 27.3 nA |
+| Reference-node current | 74.8 nA | 27.7 nA |
 | Copper loss | 256.79 mW | 15.985 mW |
 | Loss from the current density map against `V'KV` | equal to 16 figures | equal to 16 figures |
-| Power into the copper against the loss | 8.5e-12 | 4.1e-11 |
+| Power into the copper against the loss | 8.5e-12 | 3.4e-11 |
 | Triangles at the clamp | 0 | 0 |
 | Time taken | 0.34 s | 0.005 s |
 
@@ -1144,12 +1165,15 @@ without reading the design files.
 
 | Board | Triangles | Vias and series parts | Check | First solve without it | Check adds |
 |---|---:|---:|---|---|---:|
-| KiCad Sandbox | 12,443 | 2 | 0.005 s (0.004 to 0.006) | 0.18 s (0.16 to 0.25) | 3 % |
+| KiCad Sandbox | 12,443 ¹ | 2 | 0.005 s (0.004 to 0.006) | 0.18 s (0.16 to 0.25) | 3 % |
 | Sandbox | 1,136,169 | 76 | 0.34 s (0.27 to 0.47) | 4.03 s (3.25 to 4.59) | 8 % |
 | Board 3 | 1,597,938 | 4,455 | 0.72 s (0.70 to 1.12) | 3.73 s (3.67 to 4.84) | 19 % |
 | Board 4 | 3,402,839 | 9,064 | 1.57 s (1.55 to 1.63) | 8.19 s (8.11 to 8.28) | 19 % |
 | Board 5 | 507,592 | 1,170 | 0.55 s (0.29 to 0.59) | 3.05 s (3.00 to 3.39) | 18 % |
 | Board 6 | 33,796 | 93 | 0.15 s (0.15 to 0.36) | 3.30 s (3.21 to 3.46) | 5 % |
+
+¹ Timed before the board's GND pour was filled again by KiCad (22 December
+2026), which rounded its four corners. The mesh now has 12,390 triangles.
 
 With the time to read the design files included it is 2 to 12 % of the
 whole run. For your own board, allow 0.3 to 0.5 s per million triangles, the
@@ -1808,7 +1832,7 @@ whether it gives a wrong number or stops the program.
    a pad across each end, reads 3.2227 mΩ against 3.2245 mΩ in closed form
    (0.06 % low). The Altium Sandbox has no seed that close and its mesh is
    unchanged. The KiCad Sandbox had 15 and had been meshing by luck:
-   without them its mesh has 12,443 triangles where it had 15,508, and the
+   without them its mesh had 12,443 triangles where it had 15,508, and the
    5 V rail's drop (15.04735 mV) and the copper loss (15.9845 mW) are the
    same. The check adds 8 ms (1.6 %) to the Sandbox's meshing time.
    Asserted by
