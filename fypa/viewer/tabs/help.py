@@ -603,6 +603,12 @@ copper sensitivity, performance and GPU, and experimental options. The
 defaults apply to designs you open later; they never change a result
 already on screen. An open design's own inputs are on the Properties
 tab.</p>
+<p><b>Solve self-check</b> (Solver, under Performance and GPU) sets when
+FYPA checks that current and power balance after a solve: <i>Every
+solve</i>, <i>Skip value-only re-solves</i> (the default: a solve that
+keeps the previous mesh because only values changed is not checked) or
+<i>Off</i>. The design report shows the result, or <i>Skipped</i> and
+why.</p>
 """),
     ("What-Ifs", """
 <p>Try a change and see whether it helps or hurts, without losing the

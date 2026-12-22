@@ -123,6 +123,11 @@ class Setting:
         return f"{self.group}.{self.name}"
 
 
+def _show_self_check(v: str) -> str:
+    return {"always": "Every solve", "normal": "Skip value-only re-solves",
+            "off": "Off"}.get(v, v)
+
+
 def _read_theme() -> str:
     # Through the theme module: it keeps the choice in the same
     # QSettings(org, app) store as every other preference here.
@@ -245,6 +250,10 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("performance", "fuse_backend", "Performance: fusion backend",
             prefs.load_fuse_backend, prefs.save_fuse_backend,
             _choice(*prefs._FUSE_BACKENDS_UI), applies=NEXT_SOLVE),
+    Setting("performance", "self_check", "Performance: solve self-check",
+            prefs.load_self_check_mode, prefs.save_self_check_mode,
+            _choice("always", "normal", "off"), _show_self_check,
+            applies=NEXT_SOLVE),
     _flag("solve", "ask_loads", "Solve: choose loads when Run is pressed",
           prefs.load_run_ask_loads, prefs.save_run_ask_loads, NEXT_SOLVE),
     # The batch size and the result folder stay out: they are tuned to one

@@ -3103,6 +3103,12 @@ def _solve_problem_adaptive_impl(
                 _boards.append((board, tickets[0] if tickets else None))
             thermal_config = dataclasses.replace(thermal_config, board=board)
 
+    # Whether the first solve below reused the mesh of an earlier one. The
+    # iterations after it reuse the first one's mesh, so the solution
+    # returned says what the first said: a design's first solve stays a
+    # solve that meshed (see SolverInfo.mesh_reused, fypa.selfcheck).
+    first_reused: list[bool] = []
+
     def _solve_once(msg: str, fields: bool = True):
         if stage_callback is not None:
             stage_callback(msg)
@@ -3111,8 +3117,16 @@ def _solve_problem_adaptive_impl(
             if (report_only or not fields) and problem.sensitivity_targets:
                 # Copper ROI is a viewer operation, independent of the DC fields.
                 model = dataclasses.replace(problem, sensitivity_targets=())
-            return _pdn_solver.solve(model, mesher_config=mesher_config,
-                                     thermal=thermal_config)
+            out = _pdn_solver.solve(model, mesher_config=mesher_config,
+                                    thermal=thermal_config)
+            info = getattr(out, "solver_info", None)
+            reused = bool(getattr(info, "mesh_reused", False))
+            if not first_reused:
+                first_reused.append(reused)
+            elif reused != first_reused[0] and dataclasses.is_dataclass(info):
+                out.solver_info = dataclasses.replace(
+                    info, mesh_reused=first_reused[0])
+            return out
         except _pdn_mesh.MeshingException as exc:
             # Meshing failed after the Problem was already built. Hand the
             # built geometry to the caller's failure path (attributes on the

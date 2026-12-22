@@ -750,6 +750,15 @@ bottom of the window.
   *Run and copper sensitivity*, *Performance and GPU* and *Experimental*.
   The defaults only affect designs opened later; an open design keeps its
   own values on the Properties tab.
+  **Solver → Performance and GPU → Solve self-check** sets when FYPA checks
+  that current and power balance after a solve: *Every solve*, *Skip
+  value-only re-solves* (the default) or *Off*. A value-only re-solve is one
+  that keeps the mesh of the solve before it because only values changed (a
+  load current, a voltage, a resistance, a copper thickness), such as many
+  What-Ifs. A design's first solve, and any solve that meshes again, is
+  checked. A skipped check is not a pass: the design report says *Skipped*
+  and why. What it costs is in
+  [Validation](../validation.md#when-the-self-check-runs-and-what-it-costs).
   On 64-bit Windows, select **Solver → Use NVIDIA CUDA (experimental)**
   for large DC solves. FYPA checks the GPU, downloads the libraries if
   needed (812 MiB) and tests them. Leave 2 GiB free. Untick the box to

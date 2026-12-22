@@ -92,6 +92,10 @@ class SolveJob:
     design_ref: tuple | None = None
     extracted_delta: dict | None = None
     extracted_digest: str | None = None
+    # When the solve self-check runs, as ``(mode, source)`` from the parent's
+    # fypa.selfcheck.mode_and_source(), so the child follows the parent's
+    # choice whatever its own environment says. None: the child decides.
+    self_check_mode: tuple | None = None
 
 
 def load_per_net_geometry(loaded, key: tuple | None, *,
@@ -485,6 +489,9 @@ def _child_entry(job: SolveJob, q: mp.Queue,
             job.settings.apply_to_modules()
         except Exception:  # pragma: no cover - settings without the hook
             pass
+        if job.self_check_mode is not None:
+            from fypa import selfcheck as _selfcheck
+            _selfcheck.set_mode(*job.self_check_mode)
 
         # This process solves once and exits, so keeping mesh workers warm
         # afterwards buys nothing - and it is actively harmful: the parent
@@ -561,7 +568,18 @@ def _child_entry(job: SolveJob, q: mp.Queue,
             regulator_adaptive_gain=adaptive_info,
         )
         q.put(("stage", "Packaging solution: converting result…"))
-        lean = to_lean_solution(padne_solution)
+        # The self-check runs in this conversion. Its verdict (a warning
+        # above all) reaches the parent's log and Messages tab the way the
+        # solver's records do.
+        check_log = logging.getLogger("fypa.selfcheck")
+        check_level = check_log.level
+        check_log.addHandler(handler)
+        check_log.setLevel(logging.INFO)
+        try:
+            lean = to_lean_solution(padne_solution)
+        finally:
+            check_log.removeHandler(handler)
+            check_log.setLevel(check_level)
         # Lean result only - the heavy padne_solution never crosses back.
         _send_result(q, lean, metadata, result_path)
     except BaseException:  # noqa: BLE001 - report everything to the parent

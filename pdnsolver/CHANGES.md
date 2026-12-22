@@ -335,6 +335,14 @@ used: `|grad V|^2` from the same kernel, times that conductance. The loop
 itself was right and is unchanged, as is every solve without the loop. See
 `tests/test_electrothermal.py`.
 
+### `solver.py` - `SolverInfo.mesh_reused`
+
+`SolverInfo` says whether the solve reused the mesh of the solve before it
+(a hit on the mesh + Laplacian assembly cache, with or without the
+Laplacian rebuilt for new sheet conductances) or meshed. FYPA's solve
+self-check uses it to tell a value-only re-solve from a normal one.
+Defaulted to `False`, so older pickles still load.
+
 ### `ui.py` - Python-3.11 compatibility + minor robustness
 
 * Replaced PEP 695 class-level generic syntax

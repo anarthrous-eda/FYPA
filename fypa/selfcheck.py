@@ -36,7 +36,34 @@ pad's do. Either failing gives "not checked", never a warning.
 The lean solution the viewer and the report use has no networks, so the
 check runs when a solve is converted (:func:`solve_time_check`, called from
 :func:`fypa.lean_solution.to_lean_solution`) and its summary travels in
-``solver_info["self_check"]``. ``FYPA_SELFCHECK=0`` turns that off.
+``solver_info["self_check"]``.
+
+When it runs (:func:`mode`) is one of three choices:
+
+* ``always`` - after every solve;
+* ``normal`` (the default) - after every solve except a value-only
+  re-solve, which is skipped;
+* ``off`` - never.
+
+A **value-only re-solve** is a solve whose first call to the solver reused
+the mesh of the solve before it in the same process
+(``SolverInfo.mesh_reused``: a hit on the solver's mesh + Laplacian
+assembly cache, with or without the Laplacian rebuilt for new sheet
+conductances). Its copper, triangles and terminals are those of that solve;
+only values changed (currents, voltages, resistances, copper thickness).
+A What-If scenario or a ``check --load-scale`` level that changes only
+values is one, and so is a Re-run after a value-only edit. A design's first
+solve, any solve that meshed (new copper, new vias, another mesh size) and
+every solve in a separate process (a fresh process has no mesh to reuse)
+are normal solves. The iterations of one solve (adaptive SMPS gain, diode
+curves) reuse their first iteration's mesh, so the loader reports the
+first iteration's answer for the solve as a whole.
+
+Which choice wins: the CLI's ``--self-check`` (:func:`set_mode`), then
+``FYPA_SELFCHECK=0`` in the environment (the original off switch), then
+``FYPA_SELFCHECK_MODE`` (set from Settings > Solver by the viewer), then
+``normal``. A skipped check is stored as ``status: "skipped"`` with the
+reason, never as a result.
 """
 from __future__ import annotations
 
@@ -55,6 +82,79 @@ log = logging.getLogger(__name__)
 OK = "ok"
 WARN = "warn"
 NOT_CHECKED = "not checked"
+SKIPPED = "skipped"
+_STATUSES = (OK, WARN, NOT_CHECKED, SKIPPED)
+
+# --- when it runs -------------------------------------------------------------
+
+ALWAYS = "always"
+NORMAL = "normal"
+OFF = "off"
+MODES = (ALWAYS, NORMAL, OFF)
+DEFAULT_MODE = NORMAL
+
+# The original off switch: any of these turns the check off.
+LEGACY_ENV = "FYPA_SELFCHECK"
+_LEGACY_OFF = ("0", "false", "off", "no")
+# The choice made in Settings > Solver. The viewer puts it here so that
+# every solve in the process, and a solve subprocess, sees it.
+MODE_ENV = "FYPA_SELFCHECK_MODE"
+
+SOURCE_DEFAULT = "the default"
+SOURCE_CLI = "--self-check"
+SOURCE_LEGACY = f"{LEGACY_ENV}=0"
+SOURCE_SETTINGS = "Settings > Solver"
+
+# Why a check was skipped (``SelfCheck.reason`` with status SKIPPED).
+SKIP_VALUE_ONLY = "value-only re-solve"
+
+# Set by the CLI's --self-check, or in a solve subprocess by its parent:
+# (mode, where it came from). Beats the environment.
+_override: tuple[str, str] | None = None
+
+
+def set_mode(mode: str | None, source: str = SOURCE_CLI) -> None:
+    """Choose when the check runs for this process, over the environment.
+    ``None`` drops the choice (back to the environment and the default)."""
+    global _override
+    if mode is None:
+        _override = None
+        return
+    if mode not in MODES:
+        raise ValueError(f"self-check mode must be one of {', '.join(MODES)}")
+    _override = (mode, source)
+
+
+def legacy_off() -> bool:
+    """True when ``FYPA_SELFCHECK`` turns the check off."""
+    return os.environ.get(LEGACY_ENV, "").strip().lower() in _LEGACY_OFF
+
+
+def mode_and_source() -> tuple[str, str]:
+    """``(mode, where it came from)``; see the module docstring for which
+    choice wins."""
+    if _override is not None:
+        return _override
+    if legacy_off():
+        return OFF, SOURCE_LEGACY
+    env = os.environ.get(MODE_ENV, "").strip().lower()
+    if env in MODES:
+        return env, SOURCE_SETTINGS
+    return DEFAULT_MODE, SOURCE_DEFAULT
+
+
+def mode() -> str:
+    return mode_and_source()[0]
+
+
+def is_value_only(solution) -> bool:
+    """True for a value-only re-solve: the solve reused the mesh of the
+    solve before it (``SolverInfo.mesh_reused``)."""
+    info = getattr(solution, "solver_info", None)
+    value = info.get("mesh_reused") if isinstance(info, dict) else getattr(
+        info, "mesh_reused", False)
+    return bool(value)
+
 
 # --- limits -------------------------------------------------------------------
 # Each scales with the problem. docs/validation.md ("A self-check on every
@@ -113,8 +213,8 @@ class SelfCheck:
     reference-node current, which can differ in their last bit from one
     solve to the next) are kept to four significant figures."""
 
-    status: str = NOT_CHECKED      # "ok" | "warn" | "not checked"
-    reason: str = ""               # why it was not checked
+    status: str = NOT_CHECKED      # "ok" | "warn" | "not checked" | "skipped"
+    reason: str = ""               # why it was not checked or was skipped
     issues: list[str] = field(default_factory=list)   # what tripped a warning
     thermal: bool = False          # per-triangle conductance was used
 
@@ -175,13 +275,26 @@ class SelfCheck:
         for f in dataclasses.fields(cls):
             if f.name in data:
                 setattr(out, f.name, data[f.name])
-        if out.status not in (OK, WARN, NOT_CHECKED):
+        if out.status not in _STATUSES:
             out.status = NOT_CHECKED
         return out
 
 
 def not_checked(reason: str) -> SelfCheck:
     return SelfCheck(status=NOT_CHECKED, reason=reason)
+
+
+def skipped(reason: str) -> SelfCheck:
+    """A check that was not run by choice: no figures, only the reason."""
+    return SelfCheck(status=SKIPPED, reason=reason)
+
+
+def turned_off_reason(source: str) -> str:
+    if source == SOURCE_SETTINGS:
+        return f"turned off in {SOURCE_SETTINGS}"
+    if source == SOURCE_CLI:
+        return f"turned off by {SOURCE_CLI} {OFF}"
+    return f"turned off by {source}"
 
 
 class _NotReproducible(Exception):
@@ -214,16 +327,22 @@ def check_solution(solution) -> SelfCheck:
 def solve_time_check(solution) -> dict | None:
     """The check as a plain dict for ``solver_info["self_check"]``, or
     ``None`` when there is nothing to check (a solution without networks or
-    without solved copper) or ``FYPA_SELFCHECK=0``. Logs the verdict, so a
-    warning reaches the Messages log. Never raises."""
+    without solved copper). When :func:`mode` skips it the dict says
+    ``skipped`` and why. Logs the verdict, so a warning reaches the Messages
+    log. Never raises."""
     try:
-        if os.environ.get("FYPA_SELFCHECK", "1").strip().lower() in (
-                "0", "false", "off", "no"):
-            return None
         if not _has_networks(solution):
             return None
         if not any(len(ls.meshes) for ls in solution.layer_solutions):
             return None
+        when, source = mode_and_source()
+        if when == OFF:
+            log.info("Solve self-check skipped: %s.", turned_off_reason(source))
+            return skipped(turned_off_reason(source)).to_dict()
+        if when == NORMAL and is_value_only(solution):
+            log.info("Solve self-check skipped: %s (the mesh of the solve "
+                     "before was reused).", SKIP_VALUE_ONLY)
+            return skipped(SKIP_VALUE_ONLY).to_dict()
         t0 = time.perf_counter()
         check = check_solution(solution)
         if check.status == WARN:
@@ -906,13 +1025,21 @@ def verdict_text(check: SelfCheck) -> str:
         return "OK. Current and power balance on this solve."
     if check.status == WARN:
         return "Warning. " + " ".join(check.issues)
+    if check.status == SKIPPED:
+        reason = check.reason or "skipped"
+        if reason == SKIP_VALUE_ONLY:
+            return (f"Skipped ({reason}). This solve reused the mesh of the "
+                    f"solve before it and changed only values, so the check "
+                    f"was not run. Settings > Solver > Solve self-check, or "
+                    f"--self-check always, runs it on every solve.")
+        return (f"Skipped ({reason}). The check was not run on this solve.")
     return f"Not checked: {check.reason or NOT_AVAILABLE}."
 
 
 def report_rows(check: SelfCheck) -> list[tuple[str, str]]:
     """The check as ``(label, text)`` rows for the report's appendix."""
     rows = [("Verdict", verdict_text(check))]
-    if check.status == NOT_CHECKED:
+    if check.status in (NOT_CHECKED, SKIPPED):
         return rows
     lim = fmt_si(check.current_limit_a, "A")
     scale = (f"{fmt_si(check.load_current_a, 'A')} of load current"
