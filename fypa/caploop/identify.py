@@ -25,6 +25,7 @@ import numpy as np
 import shapely
 import shapely.geometry
 import shapely.geometry.base
+import shapely.ops
 
 from fypa.altium.annotations import _SI_PREFIXES, parse_si_value
 from fypa.altium.extract import (
@@ -92,6 +93,11 @@ class EscapeVia:
     drill_mm: float
     span: tuple[int, ...]     # enabled copper layer ids the barrel bridges
     is_pad_hole: bool = False
+    # A capacitor's run to this via: where it leaves the pad (the via itself
+    # when that is in the pad) and how wide the copper is from there on. None
+    # when not worked out - a device's vias, or no pad outline.
+    entry_xy: tuple[float, float] | None = None
+    width_mm: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,6 +165,11 @@ class CapInstance:
     # Manufacturer part number from the part's parameters, for grouping
     # capacitors by part on Capacitor Models; None when none is named.
     part_number: str | None = None
+    # Where the part's current meets each pad - the middle of the end that
+    # faces the other pad, rail then return - and how wide the pads are across
+    # that line. None when the pads have no outline.
+    body_ends: tuple[tuple[float, float], tuple[float, float]] | None = None
+    body_width_mm: float | None = None
 
 
 # --- part-value parsing ---------------------------------------------------
@@ -287,7 +298,7 @@ DEFAULT_PART_NUMBER_KEYS: tuple[str, ...] = (
     "Manufacturer Part Number", "Manufacturer Part Number 1",
     "Mfr Part Number", "Mfr. Part Number", "MPN", "Manufacturer_PN",
     "Part Number", "PartNumber", "MFR_PN", "Mfr_PN", "PN",
-    # Some Altium libraries (e.g. Signaloid Hermes Mezz) keep the MPN here.
+    # Some Altium libraries keep the MPN here.
     "Part Name",
 )
 
@@ -510,6 +521,154 @@ def associate_escape_vias(
 
 
 # --- reference-cavity selection ----------------------------------------------
+
+# --- the run from a capacitor to its vias -----------------------------------
+
+_RUN_SAMPLES = 9
+
+
+def _extent_across(poly, ux: float, uy: float) -> float:
+    """Width of an outline measured across the direction (ux, uy)."""
+    c = shapely.get_coordinates(poly)
+    t = c[:, 1] * ux - c[:, 0] * uy
+    return float(t.max() - t.min())
+
+
+class _SurfaceCopper:
+    """How wide the copper is along a run on a mounting layer. Outlines are
+    turned into arrays once and kept for the length of one identification."""
+
+    def __init__(self, extracted: ExtractedProject, net_layer_shapes) -> None:
+        self._shapes = net_layer_shapes or {}
+        self._tracks = extracted.tracks
+        self._edges: dict[tuple[int, int], np.ndarray] = {}
+        self._ends: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+
+    def _segments(self, key: tuple[int, int]) -> np.ndarray:
+        """Every edge of a shape's outline, as x0 y0 x1 y1."""
+        if key not in self._edges:
+            shape = self._shapes[key]
+            shapely.prepare(shape)
+            rings = shapely.get_rings(shapely.get_parts(shape))
+            c, ring = shapely.get_coordinates(rings, return_index=True)
+            same = ring[1:] == ring[:-1]
+            self._edges[key] = np.hstack([c[:-1][same], c[1:][same]])
+        return self._edges[key]
+
+    def _chords(self, key, pts: np.ndarray, nx: float, ny: float,
+                reach: float) -> np.ndarray:
+        """Copper across each point along (nx, ny); NaN off the copper.
+        Edges further than ``reach`` are not looked for, and copper that has
+        none within it counts as endless."""
+        out = np.full(len(pts), np.nan)
+        inside = shapely.contains_xy(self._shapes[key], pts)
+        if not inside.any():
+            return out
+        e = self._segments(key)
+        (x0, y0), (x1, y1) = pts.min(axis=0) - reach, pts.max(axis=0) + reach
+        near = np.maximum(e[:, 0], e[:, 2]) >= x0
+        near &= np.minimum(e[:, 0], e[:, 2]) <= x1
+        near &= np.maximum(e[:, 1], e[:, 3]) >= y0
+        near &= np.minimum(e[:, 1], e[:, 3]) <= y1
+        e = e[near]
+        for i in np.flatnonzero(inside):
+            dx0, dy0 = e[:, 0] - pts[i, 0], e[:, 1] - pts[i, 1]
+            dx1, dy1 = e[:, 2] - pts[i, 0], e[:, 3] - pts[i, 1]
+            s0, s1 = nx * dy0 - ny * dx0, nx * dy1 - ny * dx1
+            hit = (s0 > 0.0) != (s1 > 0.0)
+            f = s0[hit] / (s0[hit] - s1[hit])
+            t0, t1 = nx * dx0 + ny * dy0, nx * dx1 + ny * dy1
+            t = t0[hit] + f * (t1[hit] - t0[hit])
+            out[i] = (t[t > 0.0].min(initial=np.inf)
+                      - t[t <= 0.0].max(initial=-np.inf))
+        return out
+
+    def _track_width(self, x: float, y: float, reach: float, layer: int,
+                     nets: set[int]) -> float | None:
+        """The widest track of these nets that ends at a via."""
+        if layer not in self._ends:
+            tr = [t for t in self._tracks if t.layer_id == layer
+                  and not t.is_keepout and t.width_mm > 0.0]
+            self._ends[layer] = (
+                np.array([(t.a.x, t.a.y, t.b.x, t.b.y) for t in tr],
+                         dtype=float).reshape(-1, 4),
+                np.array([t.net_index for t in tr], dtype=np.int64),
+                np.array([t.width_mm for t in tr], dtype=float))
+        ends, net, width = self._ends[layer]
+        near = np.minimum(np.hypot(ends[:, 0] - x, ends[:, 1] - y),
+                          np.hypot(ends[:, 2] - x, ends[:, 3] - y)) <= reach
+        near &= np.isin(net, list(nets))
+        return float(width[near].max()) if near.any() else None
+
+    def width(self, entry: tuple[float, float], via: EscapeVia, reach: float,
+              layer: int, nets: set[int], pad_width: float) -> float:
+        """Width of the run from ``entry`` to a via, never more than the
+        pad's: the mean of the logarithms along it, since that is what the
+        inductance follows. A run that is not a straight line of copper takes
+        the width of the track ending at the via, else the pad's."""
+        vx, vy = via.x_mm - entry[0], via.y_mm - entry[1]
+        run = math.hypot(vx, vy)
+        if run <= 1e-6:
+            return pad_width
+        t = (np.arange(_RUN_SAMPLES) + 0.5) / _RUN_SAMPLES
+        pts = np.column_stack([entry[0] + t * vx, entry[1] + t * vy])
+        best = np.full(_RUN_SAMPLES, np.nan)
+        for ni in nets:
+            if (layer, ni) in self._shapes:
+                best = np.fmax(best, self._chords(
+                    (layer, ni), pts, -vy / run, vx / run, pad_width))
+        found = best[best > 0.0]
+        if 2 * found.size > _RUN_SAMPLES:
+            return float(np.exp(np.mean(np.log(
+                np.minimum(found, pad_width)))))
+        track = self._track_width(via.x_mm, via.y_mm, reach, layer, nets)
+        return pad_width if track is None else min(track, pad_width)
+
+
+def _pad_outlines(pads: list[RawPad]) -> list:
+    """Outlines of the pads that have one."""
+    out = []
+    for pad in pads:
+        try:
+            poly = _pad_polygon(pad, pad.layer_id)
+        except Exception:  # pragma: no cover - defensive
+            continue
+        if poly is not None and not poly.is_empty and poly.area > 0.0:
+            out.append(poly)
+    return out
+
+
+def _body_end(outlines: list, other_xy: tuple[float, float]):
+    """The pad of one side nearest the other side, and the point of it that
+    is: the middle of the end the part's current comes from."""
+    target = shapely.geometry.Point(other_xy)
+    pad = min(outlines, key=lambda p: p.distance(target))
+    p = shapely.ops.nearest_points(pad, target)[0]
+    return pad, (float(p.x), float(p.y))
+
+
+def _with_runs(vias: tuple[EscapeVia, ...], outlines: list,
+               extracted: ExtractedProject, copper: _SurfaceCopper,
+               layer: int, nets: set[int]) -> tuple[EscapeVia, ...]:
+    """The vias with where and how wide their run from the pad is."""
+    out = []
+    for v in vias:
+        at = shapely.geometry.Point(v.x_mm, v.y_mm)
+        pad = min(outlines, key=lambda p: p.distance(at))
+        p = shapely.ops.nearest_points(pad, at)[0]
+        entry = (float(p.x), float(p.y))
+        run = math.hypot(v.x_mm - entry[0], v.y_mm - entry[1])
+        # In the pad the current needs no more than the pad's own width.
+        width = None
+        if run > 1e-6:
+            across = _extent_across(pad, (v.x_mm - entry[0]) / run,
+                                    (v.y_mm - entry[1]) / run)
+            reach = 0.5 * (extracted.vias[v.via_index].diameter_mm
+                           if v.via_index >= 0 else v.drill_mm)
+            width = copper.width(entry, v, reach, layer, nets, across)
+        out.append(dataclasses.replace(v, entry_xy=entry, width_mm=width))
+    return tuple(out)
+
 
 def expand_reachable_layers(
     direct: tuple[EscapeVia, ...],
@@ -964,6 +1123,7 @@ def identify_capacitors(
 
     caps: list[CapInstance] = []
     via_arrays = _via_arrays(extracted)      # once for every capacitor
+    copper = _SurfaceCopper(extracted, net_layer_shapes)
     for ci, comp in enumerate(extracted.pcb_components):
         name_for_match = comp.source_designator or comp.designator
         if not name_for_match or not _CAP_DESIGNATOR_RE.match(name_for_match):
@@ -1033,6 +1193,30 @@ def identify_capacitors(
             _cluster_xy(vias_rail), _cluster_xy(vias_return),
             mount_layer_id, extracted, enabled_layers, z_centers,
             rail_idx_set, return_idx_set, net_layer_shapes, settings)
+
+        body_ends = body_width_mm = None
+        out_rail = _pad_outlines([extracted.pads[pi] for pi in pads_rail])
+        out_return = _pad_outlines([extracted.pads[pi] for pi in pads_return])
+        if out_rail and out_return:
+            mid_rail, mid_return = (
+                shapely.geometry.MultiPoint(
+                    [p.centroid for p in side]).centroid
+                for side in (out_rail, out_return))
+            pad_a, end_a = _body_end(out_rail, (mid_return.x, mid_return.y))
+            pad_b, end_b = _body_end(out_return, (mid_rail.x, mid_rail.y))
+            along = math.hypot(mid_return.x - mid_rail.x,
+                               mid_return.y - mid_rail.y)
+            if along > 0.0:
+                body_ends = (end_a, end_b)
+                ux = (mid_return.x - mid_rail.x) / along
+                uy = (mid_return.y - mid_rail.y) / along
+                body_width_mm = 0.5 * (_extent_across(pad_a, ux, uy)
+                                       + _extent_across(pad_b, ux, uy))
+                vias_rail = _with_runs(vias_rail, out_rail, extracted, copper,
+                                       mount_layer_id, rail_idx_set)
+                vias_return = _with_runs(vias_return, out_return, extracted,
+                                         copper, mount_layer_id,
+                                         return_idx_set)
 
         capacitance_f, voltage_rating_v = parse_cap_params(
             comp,
@@ -1126,6 +1310,8 @@ def identify_capacitors(
             auto_detected=on_rails,
             dielectric=dielectric,
             part_number=part_number,
+            body_ends=body_ends,
+            body_width_mm=body_width_mm,
         ))
 
     caps.sort(key=lambda c: (c.rail_group, c.designator))

@@ -11,7 +11,8 @@ script only reports the figures.
 The current density, via current and published-shape cases live in the
 fypa.validation package, so the application can run them too. The
 comparison with FEMM (studies/femm_cases.py) is printed from FEMM's stored
-answers, so FEMM is not needed.
+answers, so FEMM is not needed. So are those with FastHenry
+(studies/fasthenry_cases.py) and scikit-rf (studies/lumped_network.py).
 
     uv run python tools/validation_numbers.py
 """
@@ -43,7 +44,7 @@ from fypa.validation import report as validation_report  # noqa: E402
 from pdnsolver import mesh as M  # noqa: E402
 from pdnsolver import problem as P  # noqa: E402
 from pdnsolver import solver as S  # noqa: E402
-from studies import femm_cases  # noqa: E402
+from studies import fasthenry_cases, femm_cases, lumped_network  # noqa: E402
 
 SIGMA_S_PER_MM = 5.95e4
 T_1OZ_MM = 0.035
@@ -328,6 +329,11 @@ def main():
     _table("Low-frequency limit", static)
     _table("Spreading inductance between via-sized ports, 10 mm apart",
            spreading())
+    print("\n## AC: lumped network against scikit-rf\n\n```")
+    lumped_network.main([])
+    print("```\n\n## AC: inductance against FastHenry\n\n```")
+    fasthenry_cases.main([])
+    print("```")
 
 
 if __name__ == "__main__":

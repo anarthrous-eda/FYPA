@@ -32,9 +32,9 @@ geometry, which is available before any board is built.
 
 | Tier | What it adds | Needs a solve? |
 |---|---|---|
-| 1 | Closed-form mounted inductance: pad escape + via pair + a radial spreading stand-in | No - populates on load |
+| 1 | Closed-form mounted inductance: pad escape + vias + a radial spreading stand-in | No - populates on load |
 | 2 | Plane-pair spreading inductance, solved on the real plane geometry by FEM | Yes (per cavity) |
-| 3 | The full cap → plane → IC loop, adding the device's own via pair | Yes (uses Tier 2) |
+| 3 | The full cap → plane → IC loop, adding the device's own vias | Yes (uses Tier 2) |
 
 Tier 1 is always shown. Tiers 2 and 3 fill in when the user presses
 **Compute Tier 2/3**.
@@ -122,29 +122,64 @@ than the pair directly under the part.
 
 Implemented in [fypa/caploop/tier1.py](../fypa/caploop/tier1.py).
 
-**Via pair** (the cap's escape barrels, anti-parallel currents):
+The escape runs and the vias are worked out together, in
+[fypa/caploop/partial.py](../fypa/caploop/partial.py), from Neumann's
+integral for the field of straight currents. Nothing in it is fitted. It uses:
+
+* the self and mutual inductance of straight tubes and filaments (Rosa 1908;
+  Grover, *Inductance Calculations*, 1946);
+* the image of each current in the reference plane;
+* Hammerstad and Jensen's microstrip formula (IEEE MTT-S 1980), in air, for
+  the inductance of a flat run over the plane. A dielectric does not change
+  inductance.
+
+**One pair of barrels between two planes** is the familiar
 
 ```
 L = (μ0 / π) · h · acosh(s / 2r)
 ```
 
-`h` = mounting surface to the middle of the cavity, `s` = spacing between the
-rail and return escape-cluster centroids, `r` = mean drill radius. For `N`
-parallel pairs, `L_N = L · k / N` with `k` the mutual-coupling factor
-(default 0.8; `k = 1` would mean fully independent pairs, which adjacent
-barrels are not).
-
-**Escape** (each pad's run to its vias, as a trace over the nearest reference
-plane):
+**Several barrels** share the current so that the stored energy is least,
+which is what parallel conductors do. Per unit length between two planes:
 
 ```
-L ≈ μ0 · h_d · len / w
+L = (μ0 / 2π) · min over I of  Σij ± Ii · Ij · ln(1 / dij)
 ```
 
-`len` is measured from the **pad edge**, not its centre - a via-in-pad
-escapes in 0 mm, which is exactly TI's recommendation. `w` is that side's own
-pad width. Measuring from the centre would charge a 1206 land ~0.8 mm of
-escape run it never makes.
+with `dij` the distance between barrels `i` and `j` (the radius when `i = j`),
+plus for two of one net and minus for two of opposite nets, and each net's
+currents adding up to 1. Vias of one net side by side raise each other's
+inductance, so two pairs have more than half of one pair; vias of the two nets
+in turn have less. The device's vias and the vias joining two plane pairs
+use this form.
+
+**The capacitor's own vias** have no plane above them, only the one below.
+There the long-line formula counts field that is not present, so the barrels
+are given their real length `d` (and `2d` with their image), and the run along
+the surface its own length and image. Together they close one finite loop over
+the plane. The half gap that the average barrel runs inside the plane pair,
+`h_cav / 2`, is added in the between-planes form.
+
+**The run** of each via starts at the end of the pad that faces the other pad,
+crosses the pad at the pad's width, and goes on straight to the via at the
+width of the copper found there: the trace, or in a pour no more than the
+pad's width. Every via has its own run, so a pad with vias on two sides gets
+the benefit of both.
+
+**The part between the pads is left out.** Its ESL is counted separately.
+The loop is worked out with a flat strip in the part's place, and that
+strip's own microstrip inductance is taken off again.
+
+The tooltip on **L1** splits the result. *Escape* is the runs; *vias* is the
+barrels with whatever the ends of the loop add or take away. A via in the pad
+still has a little escape: the current crosses part of the pad to reach it.
+The *Escape* column, in mm, is measured from the **pad edge**, so it reads 0
+there.
+
+There used to be a mutual-coupling factor `k`, 0.8 by default, applied as
+`L · k / N`, and an escape term `μ0 · h · len / w`. Both were wrong: see
+[validation.md](validation.md#inductance-against-fasthenry). A project saved
+with `k` opens as before, the value is not used, and the log says so.
 
 **Spreading** (radial stand-in for the cavity, replaced by Tier 2):
 
@@ -269,9 +304,11 @@ L_total = L_escape(both pads) + L_via(cap → cavity)
         + L_spread(FEM)      + L_via(cavity → IC)
 ```
 
-All four are series elements of one current loop, so they add. The IC's via
-pair is found with the same clustering (and the same mounting-layer rule) as
-the capacitor's, using the target directive's power and return pins.
+All four are series elements of one current loop, so they add. The IC's vias
+are found with the same clustering (and the same mounting-layer rule) as
+the capacitor's, using the target directive's power and return pins. They run
+between the plane pair and the package's own planes, so they are taken as
+barrels between two planes (above), each coupled to every other.
 
 Plating thickness - which dominates the DC barrel resistance model in
 `_barrel_segment_resistance_ohm`
@@ -291,15 +328,25 @@ what the IC actually sees below the caps' series resonance.
 * **The capacitor's own ESL.** TI specifies the loop budget *excluding* ESL,
   and FYPA reports the same quantity. Add the part's ESL from its datasheet
   to compare against a total.
-* **ESR / frequency dependence.** This is a magnetostatic (low-frequency
-  asymptote) model. It is valid below the first plane resonance - roughly
-  700 MHz for a 100 mm plane in FR-4, lower for smaller pours.
-* **Skin effect and proximity effect** in the barrels and planes.
+* **ESR / frequency dependence.** Every tier takes the current as flowing on
+  the surface of the copper, which makes this the **high-frequency
+  asymptote** of the inductance, not the low-frequency one. At lower
+  frequencies the current fills the copper and the field inside it adds
+  inductance: for 35 µm planes on a 0.1 mm dielectric Tier 2 reads 18 % low
+  below about 1 MHz and 7 % low at 100 MHz (see
+  [validation.md](validation.md#known-limits)). The quasi-static and plane
+  levels of the Impedance tab add that part for the planes. The upper limit
+  is the first plane resonance - roughly 700 MHz for a 100 mm plane in FR-4,
+  lower for smaller pours.
+* **Holes in the plane under the part.** The image that stands for the plane
+  is that of an unbroken one. Anti-pads and slots there raise the
+  inductance.
 * **Multiple cavities in parallel.** Each capacitor is assigned one reference
   cavity, the nearest it can reach.
 * **Trace-following.** Escape vias are associated by distance, not by walking
   copper connectivity: at sub-3 mm length scales the accuracy gain does not
-  pay for the geometry work.
+  pay for the geometry work. The run from pad to via is taken as straight,
+  so a trace that winds has more than is counted.
 * **Dielectric constant.** Inductance is Dk-independent. `Dk`/`Df` *are*
   extracted into `RawStackupLayer` (thickness-weighted across plies of a
   multi-ply gap) because the PDN-impedance analysis needs them for the

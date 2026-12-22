@@ -233,8 +233,8 @@ choices, so setting one never disturbs another.
 * **Cap↔cap mutual inductance** (lumped level). The quasi-static and plane
   levels include it through the shared plane pair.
 * **Coupling between plane pairs** is modelled by the distributed levels as
-  series via inductance at via clusters (closed-form via-pair loops), not by
-  a full 3-D field solve; via barrel resistance between pairs is left out.
+  series via inductance at via clusters (each via at its own position,
+  coupled to the others in its cluster), not by a full 3-D field solve; via barrel resistance between pairs is left out.
 * **Skin effect** in capacitor ESR. Dielectric loss (DF/ωC) is modelled, and
   MLCC DC-bias loss is estimated from capacitance per volume (see the user
   guide, *Model depth*); temperature and ageing losses are 0 unless entered

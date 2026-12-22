@@ -222,6 +222,12 @@ class _CapacitorsTabMixin(_AcStateMixin):
             if getattr(self, "_project", None) is not None:
                 stored = self._project.viewer_settings.get("caploop") or {}
             obj = CapLoopSettings.from_dict(stored)
+            if "mutual_coupling_factor" in stored:
+                logging.getLogger(__name__).info(
+                    "This project saved a via mutual-coupling factor k = %s. "
+                    "It is no longer used: the coupling between vias is now "
+                    "worked out from their positions.",
+                    stored["mutual_coupling_factor"])
             self._caploop_settings_obj = obj
         return obj
 
@@ -970,12 +976,12 @@ class _CapacitorsTabMixin(_AcStateMixin):
             "so its current leaves the pad over surface copper. The named "
             "net is the pad with no via.",
         "single-via":
-            "Only one escape via on the named pad. Halving the via count "
-            "roughly doubles that side's loop inductance - usually the "
-            "cheapest thing to fix.",
+            "Only one escape via on the named pad. A second one, best on "
+            "the pad's other side or next to a via of the other net, is "
+            "usually the cheapest thing to fix.",
         "long-escape":
             "The run from the named pad's edge to its nearest via exceeds "
-            "the warning distance. Via-in-pad escapes in 0 mm.",
+            "the warning distance. A via in the pad has no such run.",
         "far-plane":
             "The reference plane pair sits deeper below the mounting "
             "surface than the warning depth, so the loop reaches further "
@@ -1084,7 +1090,8 @@ class _CapacitorsTabMixin(_AcStateMixin):
                 "Tier-1 breakdown:\n"
                 f"  escape (rail): {t1.escape_rail_h * 1e9:.3g} nH\n"
                 f"  escape (return): {t1.escape_return_h * 1e9:.3g} nH\n"
-                f"  via pair ×{t1.n_pairs}: {t1.via_loop_h * 1e9:.3g} nH\n"
+                f"  vias ({t1.n_pairs} pair{'s' * (t1.n_pairs != 1)}): "
+                f"{t1.via_loop_h * 1e9:.3g} nH\n"
                 f"  spreading (closed form): {t1.spread_cf_h * 1e9:.3g} nH"
                 if not t1.is_fallback else
                 "Geometry too degenerate for the closed forms (no escape "
@@ -1162,7 +1169,7 @@ class _CapacitorsTabMixin(_AcStateMixin):
                         item.setToolTip(
                             "Full cap→plane→IC loop:\n"
                             f"  escape (both pads): {t3.escape_h * 1e9:.3g} nH\n"
-                            f"  cap via pair: {t3.via_loop_cap_h * 1e9:.3g} nH\n"
+                            f"  cap vias: {t3.via_loop_cap_h * 1e9:.3g} nH\n"
                             f"  cavity spreading (FEM): {t3.spread_h * 1e9:.3g} nH\n"
                             f"  IC via pair ×{t3.ic_pairs}: "
                             f"{t3.via_loop_ic_h * 1e9:.3g} nH"

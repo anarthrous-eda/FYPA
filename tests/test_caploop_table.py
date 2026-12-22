@@ -258,7 +258,7 @@ def test_flags_tooltip_when_a_capacitor_is_clean(viewer):
 
 def test_tier1_tooltip_breaks_the_inductance_down(viewer):
     tip = _cell(viewer, "L1 (nH)").toolTip()
-    for term in ("escape (rail)", "escape (return)", "via pair",
+    for term in ("escape (rail)", "escape (return)", "vias (",
                  "spreading (closed form)"):
         assert term in tip
 

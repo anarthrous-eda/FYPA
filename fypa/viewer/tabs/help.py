@@ -515,7 +515,10 @@ hover: Good, Marginal or Poorly connected against the loop-inductance limit
 (Impedance &rarr; Capacitors), Not on a plane, or No model.</p>
 
 <h3>Tiers</h3>
-<p><b>L1</b> is a closed-form estimate, filled in straight away.
+<p><b>L1</b> is a closed-form estimate, filled in straight away. It takes
+every escape via at its own position, with the coupling between them, and the
+run from the pad at the width of its copper. (There is no coupling factor k
+to set any more; a value saved in an older project is not used.)
 <b>Compute Tier 2/3</b> runs a 2-D FEM of the plane-pair spreading
 inductance (L2) and assembles the full capacitor &rarr; plane &rarr; IC loop
 (L3). It is slower, but accurate on split and perforated planes where L1
