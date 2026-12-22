@@ -22,6 +22,7 @@ from fypa.caploop.tier2_fem import (
     _make_port,
     _port_groups,
     build_cavity_sheet,
+    fill_port_holes,
     sheet_coefficient,
     solve_cavity_matrix,
 )
@@ -234,16 +235,80 @@ def test_build_cavity_sheet_rejects_non_overlapping_planes():
         build_cavity_sheet(1, 2, {0}, {1}, shapes, H_CAV, "c")
 
 
-def test_port_seeds_on_copper_when_via_sits_in_an_antipad():
-    """The cap's vias sit in anti-pad holes; the port must still land on
-    copper or the solver would drop the network as an off-copper terminal."""
-    box = shapely.geometry.box(-10.0, -10.0, 10.0, 10.0)
-    antipad = shapely.geometry.Point(0.0, 0.0).buffer(0.5)
-    sheet = _cavity(box.difference(antipad))
-    port = _make_port("C1", [(0.0, 0.0)], 0.2, sheet.shape)
-    assert len(port.points) == 1
-    assert sheet.shape.covers(port.points[0])
-    assert port.geom_index == 0
+def _holed(holes, size=20.0):
+    sheet = shapely.geometry.box(-size, -size, size, size)
+    return _cavity(sheet.difference(shapely.union_all(holes)))
+
+
+def _disc(x, y, r):
+    return shapely.geometry.Point(x, y).buffer(r)
+
+
+@pytest.mark.parametrize("hole", [0.2, 0.35, 0.39, 0.395, 0.4, 0.405, 0.42,
+                                  0.5, 0.8])
+def test_spreading_does_not_follow_the_size_of_the_ports_own_hole(hole):
+    """The port has a set radius and the via term carries on inwards from it.
+    A hole as big as the port was once met at a few points only, and read two
+    or three times too high; one just bigger doubled the port, and read a
+    fifth too low."""
+    ends = [(-SEP / 2, 0.0), (SEP / 2, 0.0)]
+
+    def solve(sheet):
+        port, ic = (_make_port(n, [xy], 0.4, sheet.shape)
+                    for n, xy in zip(("C1", "U1"), ends))
+        return solve_cavity_matrix(sheet, [port], ic, MESHER)[0, 0]
+    solid = solve(_holed([]))
+    assert solve(_holed([_disc(*xy, hole) for xy in ends])) \
+        == pytest.approx(solid, rel=0.01)
+
+
+def test_a_hole_that_is_not_the_ports_stays():
+    """Only the port's own hole is filled. A slot across the way still
+    raises the answer, and by as much with a hole at the port as without."""
+    slot = shapely.geometry.box(-0.5, -15.0, 0.5, 15.0)
+
+    def solve(sheet):
+        port = _make_port("C1", [(-SEP / 2, 0.0)], 0.4, sheet.shape)
+        ic = _make_port("U1", [(SEP / 2, 0.0)], 0.4, sheet.shape)
+        return solve_cavity_matrix(sheet, [port], ic, MESHER)[0, 0]
+    slotted = solve(_holed([slot]))
+    assert slotted > 1.4 * solve(_holed([]))
+    assert solve(_holed([slot, _disc(-SEP / 2, 0.0, 0.42)])) \
+        == pytest.approx(slotted, rel=0.01)
+
+
+def test_port_in_a_row_of_merged_holes():
+    """Anti-pads that run together make a slot. The port joins its sides and
+    the rest of the slot stays open."""
+    row = shapely.union_all([_disc(-SEP / 2, y, 0.45)
+                             for y in np.arange(-3.0, 3.1, 0.5)])
+    (poly,) = fill_port_holes(list(_holed([row]).shape.geoms),
+                              [(-SEP / 2, 0.0)], [3.2])
+    assert poly.covers(_disc(-SEP / 2, 0.0, 0.4))
+    assert not poly.covers(shapely.geometry.Point(-SEP / 2, 2.0))
+    assert not poly.covers(shapely.geometry.Point(-SEP / 2, -2.0))
+
+
+def test_filling_a_hole_never_bridges_a_split():
+    """A via whose hole runs into the gap between two planes joins the nearer
+    one. The planes stay apart."""
+    left = shapely.geometry.box(-10.0, -10.0, 0.0, 10.0)
+    right = shapely.geometry.box(0.2, -10.0, 10.0, 10.0)
+    hole = _disc(-0.2, 0.0, 0.5)
+    polys = [right.difference(hole), left.difference(hole)]
+    out = fill_port_holes(polys, [(-0.2, 0.0)], [3.2])
+    assert out[0].equals(polys[0])
+    assert out[1].covers(shapely.geometry.Point(-0.2, 0.0))
+    assert out[1].distance(out[0]) > 0.005
+    port = _make_port("C1", [(-0.2, 0.0)], 0.4,
+                      shapely.geometry.MultiPolygon(polys))
+    assert port.geom_index == 1
+
+
+def test_port_far_from_any_copper_is_refused():
+    sheet = _solid_cavity(size=4.0)
+    with pytest.raises(Tier2Error):
+        _make_port("C1", [(20.0, 0.0)], 0.4, sheet.shape)
 
 
 def test_multi_via_port_is_a_disc_union_not_a_hull():

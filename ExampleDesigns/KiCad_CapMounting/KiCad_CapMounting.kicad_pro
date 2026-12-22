@@ -1,0 +1,50 @@
+{
+  "board": {
+    "design_settings": {
+      "defaults": {},
+      "rule_severities": {
+        "lib_footprint_issues": "ignore",
+        "lib_footprint_mismatch": "ignore"
+      },
+      "rules": {
+        "min_clearance": 0.2,
+        "min_hole_clearance": 0.2,
+        "min_track_width": 0.2,
+        "min_via_diameter": 0.5,
+        "min_through_hole_diameter": 0.3,
+        "min_via_annular_width": 0.1,
+        "min_copper_edge_clearance": 0.5
+      }
+    }
+  },
+  "erc": {
+    "rule_severities": {
+      "lib_symbol_issues": "ignore",
+      "footprint_link_issues": "ignore"
+    }
+  },
+  "meta": {
+    "filename": "KiCad_CapMounting.kicad_pro",
+    "version": 3
+  },
+  "net_settings": {
+    "classes": [
+      {
+        "name": "Default",
+        "clearance": 0.2,
+        "track_width": 0.3,
+        "via_diameter": 0.5,
+        "via_drill": 0.3
+      }
+    ],
+    "meta": {
+      "version": 4
+    }
+  },
+  "sheets": [
+    [
+      "107e32ea-1b19-593f-a2d3-9b1e13588e6f",
+      "Root"
+    ]
+  ]
+}

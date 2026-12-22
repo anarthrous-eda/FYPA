@@ -118,13 +118,33 @@ by dielectric gap, then planes over pours. Ranking by gap first once selected
 a pair on the far side of the board because its dielectric was 15 µm thinner
 than the pair directly under the part.
 
+The **depth** of the pair is the dielectric between the outer copper and the
+nearer plane, plus whatever layers lie between them. It is measured from face
+to face, because the escape's current runs on the underside of the pads and its
+image on the plane's near side. Until December 2026 it was the top of the outer
+copper to the middle of the plane, 0.05 mm more in 1 oz copper.
+
 ## Tier 1 - closed forms
 
 Implemented in [fypa/caploop/tier1.py](../fypa/caploop/tier1.py).
 
-The escape runs and the vias are worked out together, in
-[fypa/caploop/partial.py](../fypa/caploop/partial.py), from Neumann's
-integral for the field of straight currents. Nothing in it is fitted. It uses:
+The escape and the vias are worked out together, in
+[fypa/caploop/sheet.py](../fypa/caploop/sheet.py). The pads, the runs and the
+part between them are one flat sheet cut into triangles, up to 500, and each
+barrel is a ring of twelve upright strips. The current is the one of least
+magnetic energy that gets from the rail's vias to the return's, with the
+nearest plane replaced by an image. So it spreads over the pads, closes in on
+the vias and shares itself between them as it will. Nothing in it is fitted.
+The copper's thickness is allowed for by putting its edges out by Hammerstad
+and Jensen's correction to a strip's width. A new shape takes about 0.1 to
+0.2 s; capacitors with the same mounting share one answer, whichever way they
+are turned.
+
+Before December 2026 each via had one straight strip from the pad's inner edge
+([fypa/caploop/partial.py](../fypa/caploop/partial.py)). That still serves
+where the sheet cannot: vias whose holes overlap, more than sixteen of them, or
+a part without pad outlines. Then the tooltip and the log say so. It and
+the device's vias use:
 
 * the self and mutual inductance of straight tubes and filaments (Rosa 1908;
   Grover, *Inductance Calculations*, 1946);
@@ -184,19 +204,23 @@ to the device or further from it. With vias 1 mm apart and the device 8 mm
 away that is about 5 pH either way on a 0.1 mm plane pair, and proportionally
 more on a thicker one.
 
-**The run** of each via starts at the end of the pad that faces the other pad,
-crosses the pad at the pad's width, and goes on straight to the via at the
-width of the copper found there: the trace, or in a pour no more than the
-pad's width. Every via has its own run, so a pad with vias on two sides gets
-the benefit of both.
+In the thickness of the nearer plane the crossing barrel's field stops at the
+edge of its hole, taken as the same disc: `(μ0 / 2π) · t · ln(r_disc / r)` more
+for each.
+
+**The run** of each via leaves the pad at the point nearest to it and goes
+straight to the via at the width of the copper found there: the trace, or in a
+pour no more than the pad's width. The rest of a pour is left out, so a part
+in one may read high. The copper round the via counts as a disc of the
+via's own diameter.
 
 **The part between the pads is left out.** Its ESL is counted separately.
 The loop is worked out with a flat strip in the part's place, and that
 strip's own microstrip inductance is taken off again.
 
-The tooltip on **L1** splits the result. *Escape* is the runs; *vias* is the
-barrels with whatever the ends of the loop add or take away. A via in the pad
-still has a little escape: the current crosses part of the pad to reach it.
+The tooltip on **L1** splits the result. *Escape* is the pads and runs, less
+the part's strip; *vias* is the barrels. A via in the pad still has a little
+escape: the current crosses part of the pad and closes in on it.
 The *Escape* column, in mm, is measured from the **pad edge**, so it reads 0
 there.
 
@@ -261,12 +285,20 @@ is needed.
 ### Ports
 
 A capacitor's port is a **single** port in the 2-D cavity field - the place
-its vias carry current between the two planes - not one port per side. The
-sheet has anti-pad holes exactly there, so the port region covers the hole
-and ties the mesh vertices ringing it into one equipotential node: a
-finite-size port. The port's seed point is forced onto copper, since a seed
-inside a hole would read as an off-copper terminal and get the network
-dropped.
+its vias carry current between the two planes - not one port per side. It is
+one equipotential node: a disc round each via, of the drill's radius plus
+0.25 mm.
+
+The sheet has an anti-pad hole exactly there, of whatever size the design rules
+gave it. The answer must not depend on that size, because the via term of Tier 1
+carries on from the port's radius down to the barrel. The hole round a port's
+own via is therefore filled in before meshing (`fill_port_holes`), by a disc
+half as wide again as the distance to the nearest copper. That fills a round
+hole whole, joins the sides of a slot of merged anti-pads and leaves the rest
+of the slot open, and never crosses to another piece of plane. All other holes
+stay. Until December 2026 the port took hold of the hole's edge instead: a hole
+as big as the port touched it at a few points and read 2 to 3.5 times too high,
+and a larger one doubled the port and read 22 % low.
 
 Three details that are easy to get wrong, and each of which produced a
 plausible-looking wrong answer before it was fixed:
@@ -281,11 +313,10 @@ plausible-looking wrong answer before it was fixed:
 * **Port discs are shrunk so they never touch** (to 45 % of the distance to
   the nearest foreign via). Overlapping discs share vertices, the loser
   samples its neighbour's node, and the matrix loses its reciprocity.
-* **The port's potential is sampled at its seed point and nowhere else.** The
-  seed is the vertex the mesher plants and the solver elects as the node's
-  representative. Averaging across a port's other discs - which after the
-  disjointness clamp are often smaller than a mesh cell and contain no vertex
-  at all - drags the reading toward the far field and halves it.
+* **The port is one degree of freedom.** All vertices under its discs are
+  merged into it, and its potential is that node's. Averaging over discs that
+  are often smaller than a mesh cell once dragged the reading toward the far
+  field and halved it.
 
 Two ports whose vias sit within an anti-pad clearance of each other are
 **one port**, and no cavity can resolve a spreading inductance between them.
@@ -367,7 +398,8 @@ what the IC actually sees below the caps' series resonance.
   lower for smaller pours.
 * **Holes in the plane under the part.** The image that stands for the plane
   is that of an unbroken one. Anti-pads and slots there raise the
-  inductance.
+  inductance: with vias in the pads of an 0402, by 4 % when the clearance goes
+  from 0.2 to 0.3 mm and 11 % at 0.4 mm (FastHenry).
 * **Multiple cavities in parallel.** Each capacitor is assigned one reference
   cavity, the nearest it can reach.
 * **Trace-following.** Escape vias are associated by distance, not by walking

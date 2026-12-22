@@ -1,8 +1,9 @@
 """A capacitor's pads, runs and vias over one plane, by surface currents.
 
-A second reference for the mounting model in ``fypa/caploop/partial.py``,
-and a check on how the FastHenry models in ``fasthenry_cases.py`` join a
-barrel to a sheet. It shares no code with either.
+A second reference for the mounting models in ``fypa/caploop``, and a check
+on how the FastHenry models in ``fasthenry_cases.py`` join a barrel to a sheet. It shares no code with either. ``fypa/caploop/sheet.py``
+is of the same kind, triangles of constant current, but with flat strips for a
+barrel and the copper FYPA sees; FastHenry is the reference of another kind.
 
 The copper is a perfect conductor, so all current is on its surface. The
 surface is cut into flat triangles, each with a constant current, and the
@@ -22,10 +23,14 @@ A barrel here is a smooth closed tube that meets the pad all round its rim.
 Nothing is tied together, so the current cannot step across a barrel for
 free, which is what a disc of joined grid nodes allows.
 
-    python studies/mount_surface_check.py     # about ten minutes
+The answers are stored in ``studies/mount_surface_reference.json``:
+
+    python studies/mount_surface_check.py        # FYPA against the stored answers
+    python studies/mount_surface_check.py --run  # solve again, about twenty minutes
 """
 from __future__ import annotations
 
+import json
 import math
 import sys
 from collections import defaultdict
@@ -42,6 +47,8 @@ from shapely.geometry import Polygon  # noqa: E402
 from shapely.ops import unary_union  # noqa: E402
 
 from fypa.caploop.constants import MU0_H_PER_MM  # noqa: E402
+
+REFERENCE = Path(__file__).with_name("mount_surface_reference.json")
 
 # Seven-point rule on a triangle, exact to the fifth degree.
 _A, _B = 0.059715871789770, 0.470142064105115
@@ -196,18 +203,31 @@ def reference_ph(case, h: float, ring: int) -> float:
     return loop_h(xyz, tris, case.depth) * 1e12
 
 
-def main() -> int:
+def load_reference() -> dict:
+    return json.loads(REFERENCE.read_text(encoding="utf-8"))
+
+
+def main(argv: list[str]) -> int:
     from studies import fasthenry_cases as fh
+    cases = (*fh.MOUNT, *fh.MOUNT_BLIND, *fh.MOUNT_UNSEEN, *fh.MOUNT_FRESH)
+    if "--run" in argv:
+        ref = {"what": "pH over one infinite plane, capacitor's strip "
+                       "included, on two meshes",
+               "ph": {c.name: [round(reference_ph(c, h, n), 2)
+                               for h, n in ((0.11, 12), (0.075, 16))]
+                      for c in cases}}
+        REFERENCE.write_bytes(
+            (json.dumps(ref, indent=1) + "\n").replace("\n", "\r\n")
+            .encode("utf-8"))
+    ref = load_reference()["ph"]
     print("Loop over one infinite plane, capacitor's strip included (pH)")
-    for case in (*fh.MOUNT, *fh.MOUNT_BLIND, *fh.MOUNT_UNSEEN):
-        coarse, fine = (reference_ph(case, h, n)
-                        for h, n in ((0.11, 12), (0.075, 16)))
+    for case in cases:
+        coarse, fine = ref[case.name]
         got = case.fypa_one_plane_ph()
         print(f"  {case.title:52s} surface currents {coarse:7.1f} "
-              f"{fine:7.1f}  FYPA {got:7.1f} {100 * (got / fine - 1):+5.1f} %",
-              flush=True)
+              f"{fine:7.1f}  FYPA {got:7.1f} {100 * (got / fine - 1):+5.1f} %")
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

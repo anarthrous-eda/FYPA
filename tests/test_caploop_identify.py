@@ -457,6 +457,32 @@ def test_cavity_selects_facing_plane_pair():
     assert "far-plane" not in caps[0].flags
 
 
+@pytest.mark.parametrize("layer, top_mm, bottom_mm, want", [
+    ("TOP", 0.2, 0.15, 0.2), ("BOTTOM", 0.2, 0.15, 0.15)])
+def test_cavity_depth_is_the_dielectric(layer, top_mm, bottom_mm, want):
+    """The escape's current runs on the face of the outer copper towards the
+    plane, and its image on the plane's face towards it: the depth is the
+    dielectric between them, whatever the copper thickness, on either side of
+    the board. It was once the top of the outer copper to the middle of the
+    plane, 0.05 mm too much in 1 oz, and mountings read 10 to 14 % high."""
+    import dataclasses
+    top, gnd, pwr, bottom = _stackup()
+    stack = (dataclasses.replace(top, dielectric_thickness_mm=top_mm,
+                                 copper_thickness_mm=0.05),
+             gnd,
+             dataclasses.replace(pwr, dielectric_thickness_mm=bottom_mm,
+                                 copper_thickness_mm=0.07),
+             dataclasses.replace(bottom, copper_thickness_mm=0.018))
+    pads = (_pad(-0.5, 0.0, PWR), _pad(0.5, 0.0, GND))
+    if layer == "BOTTOM":
+        pads = tuple(dataclasses.replace(p, layer_id=32) for p in pads)
+    cap = _identify(_standard_cap_project(
+        stackup=stack, pads=pads,
+        pcb_components=(_comp("C1", layer=layer),)))[0]
+    assert cap.cavity is not None
+    assert cap.cavity.depth_mm == pytest.approx(want)
+
+
 def test_no_cavity_without_shapes():
     caps = _identify(_standard_cap_project(), net_layer_shapes=None)
     assert caps[0].cavity is None

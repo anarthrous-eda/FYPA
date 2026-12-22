@@ -155,6 +155,8 @@ is read, the Y-axis difference and the known limits, and
 [`ExampleDesigns/KiCad_Sandbox/`](ExampleDesigns/KiCad_Sandbox) for a minimal
 example. [`ExampleDesigns/KiCad_HeavyCopper/`](ExampleDesigns/KiCad_HeavyCopper)
 is a board that shows where FYPA is least accurate: close vias in 2 oz copper.
+[`ExampleDesigns/KiCad_CapMounting/`](ExampleDesigns/KiCad_CapMounting) is for
+the AC side: one capacitor mounted five ways, with a field solver's answers.
 
 ## Running from source
 

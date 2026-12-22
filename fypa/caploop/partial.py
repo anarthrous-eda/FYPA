@@ -22,7 +22,9 @@ Two settings for a barrel:
   field, so the inductance is that of a long line, times the length.
 * **From a surface with no plane above it** (:func:`mount_loop_h`): the
   barrels and the run along the surface close one finite loop over the plane.
-  The long-line value would count field that is not there.
+  The long-line value would count field that is not there. It gives each via
+  one straight run; :mod:`fypa.caploop.sheet` lets the current spread, and
+  this serves where that cannot.
 
 All lengths in mm, all results in henries.
 """

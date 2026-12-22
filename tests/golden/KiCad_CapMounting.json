@@ -1,0 +1,13 @@
+{
+  "ground_node_current": 2.617109962667451e-09,
+  "n_components": 35,
+  "n_layer_solutions": 7,
+  "potential_abs_l2": 167.0911537793398,
+  "potential_max": 1.0,
+  "potential_mean": 0.5053899050399366,
+  "potential_min": 6.585760914033541e-17,
+  "potential_std": 0.4996087234168423,
+  "residual_norm": 1.534652495409209e-10,
+  "total_triangles": 107447,
+  "total_vertices": 55283
+}

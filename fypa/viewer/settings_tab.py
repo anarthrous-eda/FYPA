@@ -248,8 +248,8 @@ class _SettingsTabMixin:
         ("far_plane_warn_mm",
          "Far-plane warning depth",
          "mm",
-         "Mounting-surface → nearest-reference-plane depth beyond which "
-         "the far-plane flag is raised."),
+         "Depth of dielectric between the outer copper and the nearest "
+         "reference plane beyond which the far-plane flag is raised."),
         ("cap_l_warn_nh",
          "Loop inductance warning level",
          "nH",
@@ -258,8 +258,9 @@ class _SettingsTabMixin:
         ("plane_antipad_clearance_mm",
          "Cavity anti-pad clearance",
          "mm",
-         "Extra clearance punched around via bores in the Tier-2 cavity "
-         "sheet when the extraction didn't already perforate the plane."),
+         "Size of a part's port on the plane pair: the drill's radius plus "
+         "this, at every via. The holes in the planes come from the design "
+         "and are not changed by it."),
     )
 
     # How the Properties tab groups _SETTINGS_FIELDS. Board: what the real
