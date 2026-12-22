@@ -15,6 +15,7 @@ from fypa.caploop.partial import (
     Branch,
     microstrip_h_per_mm,
     mount_loop_h,
+    port_mean_radius_mm,
     via_group_local_return_h,
     via_group_loop_h,
 )
@@ -190,6 +191,57 @@ def test_vias_on_both_sides_share_the_run():
         return mount_loop_h(rail, ret, ends, 0.5, 0.2, 0.1)
     one, two = loop((0.65,)), loop((-0.65, 0.65))
     assert 0.4 * one.total_h < two.total_h < 0.75 * one.total_h
+
+
+def test_radius_of_a_port_of_several_discs():
+    assert port_mean_radius_mm([(3.0, 1.0)], 0.4) == pytest.approx(0.4)
+    assert port_mean_radius_mm([(0, 0), (0, 0)], 0.4) == pytest.approx(0.4)
+    # Two lines far apart act as one of radius sqrt(r d).
+    assert port_mean_radius_mm([(0, 0), (8, 0)], 0.1) == pytest.approx(
+        math.sqrt(0.8), rel=1e-3)
+    # Overlapping discs: more than one of them, less than one round both.
+    assert 0.4 < port_mean_radius_mm([(0, 0), (0.5, 0)], 0.4) < 0.65
+    many = [(0.5 * i, 0.5 * j) for i in range(30) for j in range(30)]
+    assert 7.5 < port_mean_radius_mm(many, 0.2) < 10.7
+
+
+def test_only_one_net_runs_through_the_plane_gap():
+    """The gap adds the field between that net's barrel and the edge of the
+    port. The other net's drill makes no difference to it."""
+    ends = ((-0.25, 0.0), (0.25, 0.0))
+    h, port = 0.3, 0.4
+
+    def loop(h_cav, crosses, r_rail=0.15, r_ret=0.1):
+        rail, ret = [Branch(ends[0], (-0.5, 0.0, r_rail), 0.5)], \
+            [Branch(ends[1], (0.5, 0.0, r_ret), 0.5)]
+        return mount_loop_h(rail, ret, ends, 0.5, 0.2, h_cav, port,
+                            crosses).total_h
+    mean = port_mean_radius_mm([(-0.5, 0), (0.5, 0)], port)
+    for crosses, r in ((True, 0.15), (False, 0.1)):
+        assert loop(h, crosses) - loop(0.0, crosses) == pytest.approx(
+            0.5 * MU0_H_PER_MM / math.pi * h * math.log(mean / r))
+
+
+def test_the_net_on_the_further_plane_runs_through_the_gap():
+    """Seen from the other side of the board the planes swap places."""
+    import dataclasses
+
+    from fypa.caploop.identify import BOTTOM_LAYER_ID
+    cap = _identify(_standard_cap_project())[0]
+    thin = dataclasses.replace(cap, vias_rail=tuple(
+        dataclasses.replace(v, drill_mm=0.1) for v in cap.vias_rail))
+    cav = thin.cavity
+    swapped = dataclasses.replace(cav, z_rail_mm=cav.z_return_mm,
+                                  z_return_mm=cav.z_rail_mm)
+
+    def via(cavity, layer):
+        return mounted_inductance(dataclasses.replace(
+            thin, cavity=cavity, mount_layer_id=layer)).via_loop_h
+    top = thin.mount_layer_id
+    assert cav.z_rail_mm > cav.z_return_mm      # so the thin rail vias cross
+    assert via(cav, top) > via(swapped, top)
+    assert via(cav, top) == pytest.approx(via(swapped, BOTTOM_LAYER_ID))
+    assert via(swapped, top) == pytest.approx(via(cav, BOTTOM_LAYER_ID))
 
 
 def test_a_saved_coupling_factor_is_not_used():

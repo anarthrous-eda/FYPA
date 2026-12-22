@@ -236,16 +236,49 @@ def _runs_matrix(a: np.ndarray, b: np.ndarray, w: np.ndarray, depth: float
     return out
 
 
+def port_mean_radius_mm(at: Sequence[XY], radius_mm: float) -> float:
+    """Radius of the single round port that a plane pair cannot tell from
+    discs of ``radius`` at the points ``at`` tied into one: the edge of their
+    union held at one voltage, with the logarithmic field of a line."""
+    xy = np.unique(np.asarray(at, dtype=float).reshape(-1, 2), axis=0)
+    # Many vias need few points each: they see each other as lines.
+    n = max(8, min(32, MAX_GROUP // len(xy)))
+    turn = 2.0 * math.pi * np.arange(n) / n
+    edge = (xy[:, None, :] + radius_mm * np.stack(
+        [np.cos(turn), np.sin(turn)], axis=1)).reshape(-1, 2)
+    if len(xy) > 1:
+        d = np.hypot(edge[:, None, 0] - xy[None, :, 0],
+                     edge[:, None, 1] - xy[None, :, 1])
+        edge = edge[d.min(axis=1) >= radius_mm * (1.0 - 1e-9)]
+    d = np.hypot(edge[:, None, 0] - edge[None, :, 0],
+                 edge[:, None, 1] - edge[None, :, 1])
+    # A ring of n lines of radius R / n acts as a tube of radius R.
+    d = np.maximum(d, radius_mm / n)
+    x = _solve(np.block([[-np.log(d), np.ones((len(d), 1))],
+                         [np.ones((1, len(d))), np.zeros((1, 1))]]),
+               np.r_[np.zeros(len(d)), 1.0])
+    # With 1 A in all, every line is at minus the last unknown.
+    return math.exp(x[-1]) if math.isfinite(x[-1]) else radius_mm
+
+
 def mount_loop_h(rail: Sequence[Branch], ret: Sequence[Branch],
                  body: tuple[XY, XY], body_width_mm: float,
-                 depth_mm: float, h_cav_mm: float = 0.0) -> MountLoop:
+                 depth_mm: float, h_cav_mm: float = 0.0,
+                 port_radius_mm: float = 0.0,
+                 rail_crosses: bool = False) -> MountLoop:
     """Loop of a two-pad part over a plane pair, less the part itself.
 
     ``body`` is where the part's current meets each pad, rail then return.
     The loop is worked out with a flat strip standing for the part between
     them, and that strip's own microstrip inductance is taken off again: the
-    part's ESL is counted elsewhere. ``h_cav`` adds the half gap the average
-    barrel runs inside the plane pair, where it is between planes."""
+    part's ESL is counted elsewhere.
+
+    Inside the plane pair, ``h_cav`` high, there is one net's barrels only:
+    the other net's stop on the plane they reach first. ``rail_crosses`` says
+    which. The field round them out to the far device is the plane solve's,
+    which starts at the edge of its port: discs of ``port_radius`` at every
+    via of the part. What is added here is what that leaves out, the field
+    between the barrels and a port of that size."""
     branches = [*rail, *ret]
     n, n_rail = len(branches), len(rail)
     depth = max(depth_mm, 0.0)
@@ -253,7 +286,14 @@ def mount_loop_h(rail: Sequence[Branch], ret: Sequence[Branch],
             or depth + h_cav_mm <= 0.0:
         return MountLoop(0.0, 0.0, 0.0, 0.0)
     d, sign = _distances([b.via for b in rail], [b.via for b in ret])
-    barrels = -sign * np.log(d) * _K * 0.5 * max(h_cav_mm, 0.0)
+    barrels = np.zeros((n, n))
+    if h_cav_mm > 0.0:
+        port = port_mean_radius_mm(
+            [b.via[:2] for b in branches],
+            max(port_radius_mm, *(b.via[2] for b in branches)))
+        cross = (np.arange(n) < n_rail) == rail_crosses
+        barrels = np.where(np.outer(cross, cross),
+                           _K * h_cav_mm * np.log(port / d), 0.0)
     runs = np.zeros((n, n))
     coupling = np.zeros(n)
     strip = 0.0

@@ -19,6 +19,9 @@ What is compared:
 * **Capacitor mounting**: pads, traces, vias and a plane pair, shorted
   between the planes a few millimetres away, against FYPA's Tier 1 terms
   plus its Tier 2 plane solve.
+* **One plane**: the same pads, traces and vias over an infinite plane, which
+  ``studies/mount_surface_check.py`` also solves by another method. It
+  settles how a barrel has to be joined to a sheet.
 
 How the current is made comparable. FYPA's models are for current on the
 surface of the copper. The references therefore use copper 1 um thick at
@@ -34,7 +37,7 @@ program's version and the size of each model, in
     python studies/fasthenry_cases.py --run-fasthenry  # solve again and store
     python studies/fasthenry_cases.py --run-fasthenry blind  # only the groups named
 
-The ``blind`` groups are layouts FYPA's via and escape model was not
+The ``blind`` and ``unseen`` groups are layouts FYPA's via and escape model was not
 developed on. The model was fixed, and its answers for them written down,
 before FastHenry was run on them.
 
@@ -83,9 +86,14 @@ from fypa.caploop.identify import (  # noqa: E402
 )
 from fypa.caploop.partial import (  # noqa: E402
     microstrip_h_per_mm,
+    mount_loop_h,
     via_group_loop_h,
 )
-from fypa.caploop.tier1 import Tier1Result, mounted_inductance  # noqa: E402
+from fypa.caploop.tier1 import (  # noqa: E402
+    Tier1Result,
+    _branches,
+    mounted_inductance,
+)
 from fypa.caploop.tier2_fem import (  # noqa: E402
     _make_port,
     _via_radius,
@@ -132,6 +140,7 @@ def fasthenry_exe() -> Path | None:
 # finest grid is the reference, and the last change says how settled it is.
 SPREAD_GRIDS = (0.7, 0.5, 0.35)
 MOUNT_GRIDS = (1.0, 0.7, 0.5)
+ONE_PLANE_GRIDS = (0.7, 0.5, 0.35)
 # Iterative, with the preconditioner that suits these grids. A direct solve
 # (LU) agrees within 0.01 % and is kept for two grids as a check on it.
 ITER = ("-p", "posdef")
@@ -176,6 +185,13 @@ def in_disc(xs: np.ndarray, ys: np.ndarray, cx: float, cy: float,
             r: float) -> np.ndarray:
     """Which grid nodes lie within ``r`` of a point."""
     return np.add.outer((xs - cx) ** 2, (ys - cy) ** 2) <= (r + 2e-6) ** 2
+
+
+def ring_on(ids: dict[tuple[int, int], int], gx: np.ndarray, gy: np.ndarray,
+            cx: float, cy: float, r: float) -> list[int]:
+    """A sheet's own nodes at the eight points of a barrel."""
+    return [ids[int(np.argmin(abs(gx - cx - r * p))),
+                int(np.argmin(abs(gy - cy - r * q)))] for p, q in RING]
 
 
 class Model:
@@ -660,6 +676,60 @@ class MountCase:
                                       self.via_x + w, max(0.0, vy)))
         return shapes
 
+    def top_sheets(self, m: Model, s: float, z: float, tied: bool = False
+                   ) -> list[tuple[int, list[list[int]]]]:
+        """Both halves of the top copper at height ``z``, left then right:
+        a node of the port's face, and the ring of nodes at each via. With
+        ``tied`` the grid nodes within a barrel are joined into one."""
+        r = self.r
+        rects = self.top_copper()
+        edges_x = sorted({v for b in rects for v in (b.bounds[0], b.bounds[2])})
+        edges_y = sorted({v for b in rects for v in (b.bounds[1], b.bounds[3])})
+        off = [r * c for c in (-1, -_COS45, 0, _COS45, 1)]
+        h0, growth = 1.4 * s, 2.0 ** s
+        tx = graded([*edges_x, *(self.via_x + o for o in off)], 0.0,
+                    edges_x[-1], h0 * r, 0.25 * s, growth)
+        ty = graded([*edges_y, *(vy + o for vy in self.via_y for o in off)],
+                    edges_y[0], edges_y[-1], h0 * r, 0.25 * s, growth)
+
+        def copper(x: float, y: float) -> bool:
+            return any(b.bounds[0] < x < b.bounds[2]
+                       and b.bounds[1] < y < b.bounds[3] for b in rects)
+        out = []
+        for sign in (-1, +1):
+            # Mirrored copies of one half, joined only through the port.
+            gx = np.sort(sign * tx)
+            ids = m.sheet(gx, ty, z, lambda x, y, s=sign: copper(s * x, y),
+                          discs=[(sign * self.via_x, vy, r)
+                                 for vy in self.via_y] if tied else [],
+                          end_x=0.0)
+            face = int(np.argmin(abs(gx)))
+            out.append((next(n for (i, _), n in ids.items() if i == face),
+                        [ring_on(ids, gx, ty, sign * self.via_x, vy, r)
+                         for vy in self.via_y]))
+        return out
+
+    def one_plane_model(self, s: float, tied: bool) -> Model:
+        """The top copper and its barrels over one infinite plane: with the
+        mirror image in the plane's place, whose inductance is twice that."""
+        m = Model()
+        top = self.top_sheets(m, s, 0.0, tied)
+        image = self.top_sheets(m, s, -2.0 * self.depth, tied)
+        for (_, above), (_, below) in zip(top, image):
+            for a, b in zip(above, below):
+                m.barrel(a, b, self.r)
+        m.tie([face for face, _ in image])
+        m.port(top[0][0], top[1][0])
+        return m
+
+    def one_plane_reference(self) -> dict:
+        out: dict = {"grids": list(ONE_PLANE_GRIDS)}
+        for name, tied in (("ph_tied", True), ("ph", False)):
+            models = [self.one_plane_model(s, tied) for s in ONE_PLANE_GRIDS]
+            out[name] = [0.5e12 * m.inductance(options=ITER) for m in models]
+            out["filaments"] = [m.filaments for m in models]
+        return out
+
     def model(self, s: float) -> Model:
         r = self.r
         h0, h_max, growth = 1.4 * s, 2.5 * s, 2.0 ** s
@@ -682,45 +752,21 @@ class MountCase:
 
         m = Model()
         short = (SHORT_X, 0.0, SHORT_R)
-        upper = m.sheet(xs, ys, z1, with_holes(+1), discs=[
-            short, *((-self.via_x, vy, r) for vy in self.via_y)])
-        lower = m.sheet(xs, ys, z2, with_holes(-1), discs=[
-            short, *((self.via_x, vy, r) for vy in self.via_y)])
-
-        def ring_on(ids, gx, gy, cx, cy, rad) -> list[int]:
-            return [ids[int(np.argmin(abs(gx - cx - rad * p))),
-                        int(np.argmin(abs(gy - cy - rad * q)))]
-                    for p, q in RING]
+        # Only the far short is tied into a disc. A capacitor's via meets each
+        # sheet at the eight points of its ring and the sheet goes on across
+        # it: tied, the current would cross the barrel's width for nothing.
+        upper = m.sheet(xs, ys, z1, with_holes(+1), discs=[short])
+        lower = m.sheet(xs, ys, z2, with_holes(-1), discs=[short])
         m.barrel(ring_on(upper, xs, ys, SHORT_X, 0.0, SHORT_R),
                  ring_on(lower, xs, ys, SHORT_X, 0.0, SHORT_R), SHORT_R)
 
-        rects = self.top_copper()
-        edges_x = sorted({v for b in rects for v in (b.bounds[0], b.bounds[2])})
-        edges_y = sorted({v for b in rects for v in (b.bounds[1], b.bounds[3])})
-        tx = graded([*edges_x, *(self.via_x + o for o in off)], 0.0,
-                    edges_x[-1], h0 * r, 0.25 * s, growth)
-        ty = graded([*edges_y, *(vy + o for vy in self.via_y for o in off)],
-                    edges_y[0], edges_y[-1], h0 * r, 0.25 * s, growth)
-
-        def copper(x: float, y: float) -> bool:
-            return any(b.bounds[0] < x < b.bounds[2]
-                       and b.bounds[1] < y < b.bounds[3] for b in rects)
-        faces = []
-        for sign, ids_below in ((-1, upper), (+1, lower)):
-            # Mirrored copies of one half, joined only through the port.
-            gx = sign * tx
-            order = np.argsort(gx)
-            ids = m.sheet(gx[order], ty, 0.0,
-                          lambda x, y, s=sign: copper(s * x, y),
-                          discs=[(sign * self.via_x, vy, r)
-                                 for vy in self.via_y], end_x=0.0)
-            face = int(np.argmin(abs(gx[order])))
-            faces.append(next(n for (i, _), n in ids.items() if i == face))
-            for vy in self.via_y:
-                m.barrel(
-                    ring_on(ids, gx[order], ty, sign * self.via_x, vy, r),
-                    ring_on(ids_below, xs, ys, sign * self.via_x, vy, r), r)
-        m.port(*faces)
+        halves = self.top_sheets(m, s, 0.0)
+        for sign, ids_below, (_, rings) in zip((-1, +1), (upper, lower),
+                                               halves):
+            for vy, ring in zip(self.via_y, rings):
+                m.barrel(ring, ring_on(ids_below, xs, ys, sign * self.via_x,
+                                       vy, r), r)
+        m.port(halves[0][0], halves[1][0])
         return m
 
     def reference(self) -> dict:
@@ -786,6 +832,20 @@ class MountCase:
         return {"escape_ph": escape * 1e12, "vias_ph": t1.via_loop_h * 1e12,
                 "spread_ph": spread * 1e12,
                 "total_ph": (escape + t1.via_loop_h + spread) * 1e12}
+
+
+    def fypa_one_plane_ph(self) -> float:
+        """FYPA's escape and via terms with no plane pair, and the
+        capacitor's strip put back."""
+        cap = self.instance()
+        assert cap.body_ends is not None
+        loop = mount_loop_h(
+            _branches(cap.vias_rail, cap.body_ends[0], cap.pad_width_rail_mm),
+            _branches(cap.vias_return, cap.body_ends[1],
+                      cap.pad_width_return_mm),
+            cap.body_ends, self.pad[1], self.depth)
+        return 1e12 * (loop.total_h + self.gap * microstrip_h_per_mm(
+            self.pad[1], self.depth))
 
 
 def strip_ph_per_mm(width: float, depth: float) -> float:
@@ -866,6 +926,33 @@ MOUNT_BLIND = (
               pad=(0.5, 0.5), gap=0.5, via_x=0.5, via_y=(0.0,), trace=0.0,
               depth=0.12, h=0.6),
 )
+# Chosen, and FYPA's answers written down, after the last change to the model
+# (one net's barrels in the plane gap, December 2026) and before FastHenry was
+# run on them.
+MOUNT_UNSEEN = (
+    MountCase("0402_in_pad_mid", "0402, vias in the pads, 0.25 mm dielectric",
+              pad=(0.5, 0.5), gap=0.5, via_x=0.5, via_y=(0.0,), trace=0.0,
+              depth=0.15, h=0.25),
+    MountCase("0805_two_in_pad", "0805, two vias in each pad",
+              pad=(1.0, 1.4), gap=1.0, via_x=1.0, via_y=(-0.4, 0.4), trace=0.0,
+              depth=0.5, h=0.3),
+    MountCase("0603_end_deep", "0603, 0.8 mm trace off the pad ends, deep",
+              pad=(0.8, 0.95), gap=0.7, via_x=1.6, via_y=(0.0,), trace=0.8,
+              depth=1.2),
+    MountCase("0201_beside", "0201, one 0.2 mm trace beside each pad",
+              pad=(0.3, 0.3), gap=0.3, via_x=0.4, via_y=(0.5,), trace=0.2,
+              depth=0.25, h=0.2),
+    MountCase("1206_beside", "1206, one 0.5 mm trace beside each pad",
+              pad=(1.2, 1.8), gap=2.0, via_x=1.6, via_y=(1.4,), trace=0.5,
+              depth=0.15, h=0.4),
+    MountCase("0402_end_thick", "0402, 0.3 mm trace, 0.9 mm dielectric",
+              pad=(0.5, 0.5), gap=0.5, via_x=1.2, via_y=(0.0,), trace=0.3,
+              depth=0.1, h=0.9),
+)
+
+
+ONE_PLANE = tuple(c for c in MOUNT if c.name in (
+    "in_pad_0.2", "in_pad_1.0", "end_0.2", "end_1.0"))
 
 
 # --------------------------------------------------------------- the record
@@ -885,11 +972,12 @@ def lu_check() -> dict:
 
 
 def run_blind(workers: int = 5) -> dict:
-    out: dict = {"parallel_blind": {}, "mount_blind": {}}
+    out: dict = {"parallel_blind": {}, "mount_blind": {}, "mount_unseen": {}}
     with ThreadPoolExecutor(workers) as pool:
         futures = {(g, c.name): pool.submit(c.reference)
                    for g, cases in (("parallel_blind", PARALLEL_BLIND),
-                                    ("mount_blind", MOUNT_BLIND))
+                                    ("mount_blind", MOUNT_BLIND),
+                                    ("mount_unseen", MOUNT_UNSEEN))
                    for c in cases}
         for (group, name), fut in futures.items():
             out[group][name] = fut.result()
@@ -905,6 +993,8 @@ def run_all(workers: int = 8) -> dict:
                          ("mount", MOUNT)):
         for case in cases:
             jobs[group, case.name] = case.reference
+    for case in ONE_PLANE:
+        jobs["one_plane", case.name] = case.one_plane_reference
     jobs["penetration", "all"] = penetration_reference
     jobs["lu_check", "all"] = lu_check
     out: dict = {
@@ -973,7 +1063,9 @@ def main(argv: list[str]) -> int:
     for title, group, cases in (
             ("Mounting", "mount", MOUNT),
             ("Mounting the model was not developed on", "mount_blind",
-             MOUNT_BLIND)):
+             MOUNT_BLIND),
+            ("Mounting chosen after the last change to the model",
+             "mount_unseen", MOUNT_UNSEEN)):
         print(f"{title}: FYPA, FastHenry less the capacitor's strip (pH)")
         for c in cases:
             r, f = ref[group][c.name], c.fypa()
@@ -983,6 +1075,11 @@ def main(argv: list[str]) -> int:
                 "esc {:.0f} via {:.0f} spr {:.0f}".format(
                     r["ph"][-1], 100 * (r["ph"][-1] / r["ph"][-2] - 1),
                     f["escape_ph"], f["vias_ph"], f["spread_ph"]))
+    print("Over one infinite plane, strip included: FYPA, FastHenry (pH)")
+    for c in ONE_PLANE:
+        r = ref["one_plane"][c.name]
+        row(c.title, c.fypa_one_plane_ph(), r["ph"][-1],
+            f"with the barrel's ends tied {r['ph_tied'][-1]:.1f}")
     print("Escape run per mm: FYPA, FastHenry (pH)")
     for depth, ph in ref["strip_ph_per_mm"].items():
         row(f"0.5 mm wide, {depth} mm over the plane",

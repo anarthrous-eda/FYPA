@@ -83,7 +83,7 @@ evidence of that kind exists.
 | **Geometry** | - | - | Altium's own Gerbers for the Sandbox, Top and Bottom: 0.0031 % of area, worst edge 1.8 µm | - |
 | **Other features** | Regulators, series parts, diodes, remote sense, What-If, worst case and sensitivity: circuit identities to one part per million. Electrothermal rise +0.43 % | - | Worst case against solving every corner outright: 0.00 % | Not yet |
 | **AC (plane pair)** | Resonances 0.17 %; transfer impedance 3.5 % across 1 MHz to 2 GHz; spreading inductance 2.3 % | Not yet | FastHenry: spreading inductance within 3.8 % | Not yet |
-| **AC (capacitors and network)** | - | Not yet | scikit-rf: network arithmetic within 1e-9. FastHenry: groups of vias within 5 %; capacitor mounting within 25 % on eighteen layouts, nine of them (-4 to +18 %) not used to develop the model (see [Known limits](#known-limits)) | Not yet |
+| **AC (capacitors and network)** | - | Not yet | scikit-rf: network arithmetic within 1e-9. FastHenry: groups of vias within 5 %; capacitor mounting -11 to +12 % on twenty-four layouts, inside its 25 % mark; six of them (-4 to +10 %) chosen after the model's last change (see [Known limits](#known-limits)) | Not yet |
 
 ## What accuracy to expect at the default mesh
 
@@ -1385,7 +1385,7 @@ mounting, for which FYPA's documents claim no figure.
 **Can the set-up be trusted?** On shapes with a formula FastHenry is within
 0.05 %: a straight bar, two parallel bars, a rectangular loop, and a long
 pair of barrels (749.54 against 749.53 pH/mm). Plane and mounting cases were
-solved on three grids; the last refinement moved them by 0.5 % and 1.0 % at
+solved on three grids; the last refinement moved them by 0.5 % and 0.9 % at
 most. Its iterative and direct solvers agree within 0.01 %. FYPA's models
 are for current on the surface of the copper, so the references use 1 µm
 copper at 10 GHz, where resistance and depth of current play no part.
@@ -1419,7 +1419,7 @@ The via and mounting figures below are for the model described in
 replaced two formulas that this comparison found wrong: an escape term
 `μ0 h len / w`, which holds only for a strip much wider than its height above
 the plane, and a factor `k / N` on `N` via pairs, with `k` 0.8. "Before"
-is what those gave. The new model comes from published formulas and was not
+in the next two tables is what those gave. The new model comes from published formulas and was not
 fitted to these cases. Rows under **not used to develop it** are layouts for
 which FYPA's answer was written down before FastHenry was run on them; they
 are the honest test.
@@ -1450,50 +1450,94 @@ neighbours are close, which the model allows for between opposite nets only.
 | 0.5 mm | 417 pH/mm | 422 pH/mm | +1.1 % | +201 % |
 | 1.0 mm | 551 pH/mm | 556 pH/mm | +0.9 % | +356 % |
 
-**Capacitor mounting: inside its mark, and mostly high.** A capacitor over a
+**Capacitor mounting: inside its mark.** A capacitor over a
 plane pair, 0.3 mm drills, with the planes shorted 8 mm away. The 0402 rows
-have 0.5 mm square pads 0.5 mm apart and a 0.1 mm plane pair. FYPA's figure is
+have 0.5 mm square pads 0.5 mm apart and a 0.1 mm plane pair unless they say
+otherwise. FYPA's figure is
 the sum of its escape, via and Tier 2 terms, which leaves out the capacitor
 itself. In the reference a flat strip stands for the capacitor; "less the
-strip" takes off that strip's own inductance over the plane.
+strip" takes off that strip's own inductance over the plane. "Before" is the
+model as it was until late December 2026, against the same reference.
 
 | Layout | Planes below | Whole loop | Less the strip | FYPA | Error | Before |
 |---|---|---|---|---|---|---|
-| 0402, vias in the pads | 0.2 mm | 397 pH | 268 pH | 303 pH | +13 % | +3 % |
-| 0402, vias in the pads | 1.0 mm | 992 pH | 716 pH | 824 pH | +15 % | +6 % |
-| 0402, vias off the pad ends | 0.2 mm | 765 pH | 637 pH | 706 pH | +11 % | +33 % |
-| 0402, vias off the pad ends | 0.5 mm | 1247 pH | 1039 pH | 1164 pH | +12 % | +80 % |
-| 0402, vias off the pad ends | 1.0 mm | 1875 pH | 1599 pH | 1772 pH | +11 % | +124 % |
-| 0402, 1 mm of 0.2 mm trace to each via | 0.2 mm | 1225 pH | 1097 pH | 1212 pH | +11 % | +25 % |
-| 0402, vias beside the pads | 0.2 mm | 538 pH | 410 pH | 498 pH | +21 % | +66 % |
-| 0402, vias on both sides of each pad | 0.2 mm | 383 pH | 254 pH | 305 pH | +20 % | +134 % |
-| 0402, vias on both sides of each pad | 1.0 mm | 751 pH | 475 pH | 593 pH | +25 % | +414 % |
+| 0402, vias in the pads | 0.2 mm | 422 pH | 293 pH | 295 pH | +1 % | +3 % |
+| 0402, vias in the pads | 1.0 mm | 1074 pH | 798 pH | 816 pH | +2 % | +3 % |
+| 0402, vias off the pad ends | 0.2 mm | 795 pH | 666 pH | 688 pH | +3 % | +6 % |
+| 0402, vias off the pad ends | 0.5 mm | 1318 pH | 1110 pH | 1146 pH | +3 % | +5 % |
+| 0402, vias off the pad ends | 1.0 mm | 1991 pH | 1715 pH | 1754 pH | +2 % | +3 % |
+| 0402, 1 mm of 0.2 mm trace to each via | 0.2 mm | 1263 pH | 1134 pH | 1190 pH | +5 % | +7 % |
+| 0402, vias beside the pads | 0.2 mm | 566 pH | 438 pH | 490 pH | +12 % | +14 % |
+| 0402, vias on both sides of each pad | 0.2 mm | 399 pH | 270 pH | 302 pH | +12 % | +13 % |
+| 0402, vias on both sides of each pad | 1.0 mm | 803 pH | 527 pH | 590 pH | +12 % | +13 % |
 | **Not used to develop it** | | | | | | |
-| 0201, vias in the pads, 1.3 mm dielectric | 0.1 mm | 2078 pH | 2009 pH | 2102 pH | +5 % | 0 % |
-| 0402, vias in the pads, 0.6 mm dielectric | 0.12 mm | 1090 pH | 998 pH | 1075 pH | +8 % | +2 % |
-| 0201, 0.15 mm trace off the pad ends | 0.1 mm | 552 pH | 483 pH | 551 pH | +14 % | +29 % |
-| 0201, vias on both sides of each pad | 0.3 mm | 444 pH | 319 pH | 378 pH | +18 % | +271 % |
-| 0603, two vias off each pad's end | 0.3 mm | 842 pH | 686 pH | 661 pH | -4 % | +3 % |
-| 0603, vias in the pads, 0.5 mm dielectric | 0.4 mm | 1249 pH | 1063 pH | 1156 pH | +9 % | +3 % |
-| 0603, vias on both sides of each pad | 0.8 mm | 907 pH | 637 pH | 701 pH | +10 % | +145 % |
-| 0805, 0.3 mm trace beside each pad | 0.35 mm | 1093 pH | 903 pH | 957 pH | +6 % | +8 % |
-| 1206, three vias off each pad's end | 0.7 mm | 1621 pH | 1115 pH | 1138 pH | +2 % | -3 % |
+| 0201, vias in the pads, 1.3 mm dielectric | 0.1 mm | 2102 pH | 2033 pH | 2109 pH | +4 % | +3 % |
+| 0402, vias in the pads, 0.6 mm dielectric | 0.12 mm | 1111 pH | 1019 pH | 1031 pH | +1 % | +5 % |
+| 0201, 0.15 mm trace off the pad ends | 0.1 mm | 571 pH | 502 pH | 539 pH | +7 % | +10 % |
+| 0201, vias on both sides of each pad | 0.3 mm | 467 pH | 342 pH | 377 pH | +10 % | +10 % |
+| 0603, two vias off each pad's end | 0.3 mm | 877 pH | 722 pH | 644 pH | -11 % | -8 % |
+| 0603, vias in the pads, 0.5 mm dielectric | 0.4 mm | 1277 pH | 1091 pH | 1095 pH | 0 % | +6 % |
+| 0603, vias on both sides of each pad | 0.8 mm | 955 pH | 686 pH | 691 pH | +1 % | +2 % |
+| 0805, 0.3 mm trace beside each pad | 0.35 mm | 1152 pH | 962 pH | 933 pH | -3 % | -1 % |
+| 1206, three vias off each pad's end | 0.7 mm | 1690 pH | 1183 pH | 1099 pH | -7 % | -4 % |
+| **Chosen after the last change** | | | | | | |
+| 0402, vias in the pads, 0.25 mm dielectric | 0.15 mm | 610 pH | 503 pH | 499 pH | -1 % | +3 % |
+| 0805, two vias in each pad, 0.3 mm dielectric | 0.5 mm | 953 pH | 713 pH | 688 pH | -4 % | +1 % |
+| 0603, 0.8 mm trace off the pad ends | 1.2 mm | 2365 pH | 2041 pH | 2030 pH | -1 % | 0 % |
+| 0201, 0.2 mm trace beside each pad, 0.2 mm dielectric | 0.25 mm | 796 pH | 681 pH | 750 pH | +10 % | +11 % |
+| 1206, 0.5 mm trace beside each pad, 0.4 mm dielectric | 0.15 mm | 1154 pH | 991 pH | 980 pH | -1 % | +7 % |
+| 0402, 0.3 mm trace off the pad ends, 0.9 mm dielectric | 0.1 mm | 1735 pH | 1654 pH | 1730 pH | +5 % | +14 % |
 
-The deep 0402 with vias on both sides is at +24.8 %, only just inside.
+FYPA's answers for the last six were written down before FastHenry was run on
+them, and nothing in the model was changed afterwards.
 
-**With vias in the pads the old figure was closer**, by 4 to 10 points in
-these cases, and it was also close on three other new layouts. Its faults
-happened to cancel there: the factor of 0.8 offset length counted twice. On
-other layouts they did not, and the same formulas were wrong by up to five
-times, so they could rank two mountings the wrong way round. A part of what
-is left on a thick dielectric is the half gap that each barrel is charged
-inside the plane pair, some of which Tier 2's port already covers.
+**What was wrong: mostly the reference.** These mountings used to read 10 to
+25 % high. Most of that was in how the FastHenry models joined a barrel to
+a pad. Every grid node within the barrel's circle was tied to its rim, so the
+current could step across the barrel's 0.3 mm for nothing, and the loop
+came out short. That took 1 to 10 % off the reference, most where the planes
+are deep. The barrel now meets the sheet at the eight points of its rim, and
+the sheet carries on across it.
+
+A second method was needed to say which is right.
+[studies/mount_surface_check.py](../studies/mount_surface_check.py) solves
+the same pads and vias over one infinite plane from the currents on the
+surface of closed barrels, with nothing tied. It shares no code with either
+program, and is within 0.7 % of the formula for a long pair of barrels. The
+capacitor's strip is included in these figures:
+
+| Over one plane | Surface currents | FastHenry, rim | FastHenry, tied (old) | FYPA |
+|---|---|---|---|---|
+| 0402, vias in the pads, 0.2 mm | 258 pH | 251 pH (-3 %) | 222 pH (-14 %) | 268 pH (+4 %) |
+| 0402, vias in the pads, 1.0 mm | 923 pH | 914 pH (-1 %) | 824 pH (-11 %) | 937 pH (+1 %) |
+| 0402, vias off the pad ends, 0.2 mm | 660 pH | 638 pH (-3 %) | 606 pH (-8 %) | 663 pH (+1 %) |
+| 0402, vias off the pad ends, 1.0 mm | 1875 pH | 1849 pH (-1 %) | 1713 pH (-9 %) | 1877 pH (0 %) |
+
+So the FastHenry figures in the mounting table may still be 1 to 3 % low.
+
+**What was wrong in FYPA: the plane gap.** Each barrel was charged half of the
+gap between the planes, in the form for a pair of barrels. In fact one net's
+barrels stop on the nearer plane, only the other net's cross the gap, and the
+field round those is already in Tier 2 from the edge of its port outwards.
+Only what lies between the barrel and that edge is now added (see
+[cap_loop_inductance.md](cap_loop_inductance.md#tier-1---closed-forms)). It
+took 3 to 22 pH off the mountings with a 0.1 mm gap and up to 158 pH with a
+thicker one, and added 7 pH to the 0201 on 1.3 mm. A Tier 2 solve with its
+port at the crossing barrel alone, averaged over the barrel being on either
+side of the part, gives the same total within 1.5 %.
+
+**What is left.** Vias beside a pad, or on both sides of it, read about 10 %
+high on small parts. Two or three vias off a pad's end read 7 to 11 % low; the
+overcount in the gap used to hide part of that. The surface currents show both
+in the loop above the planes, so the cause is not the gap. The likely one, not
+yet tested, is how the current spreads over the pad on its way to the vias:
+each via's run is taken as a straight strip from the pad's inner edge.
 
 ### What these AC checks do not cover
 
 They test the plane-pair field solve on an ideal rectangle, the network
-arithmetic, and the inductance of vias and of four capacitor sizes on
-eighteen layouts. They do not test the values that come from data: capacitor ESL
+arithmetic, and the inductance of vias and of five capacitor sizes on
+twenty-four layouts. They do not test the values that come from data: capacitor ESL
 and ESR, whether a regulator behaves as R and L, or DC-bias derating. Nor
 do they test coupling between plane pairs, planes with splits, or two
 capacitors close together. Those are described,
@@ -1841,13 +1885,17 @@ whether it gives a wrong number or stops the program.
     It matters for a short, narrow connection at a high current: 10 A into
     such a pad in 1 oz is 2 to 4 mV more than FYPA shows. Solder and leads are not
     modelled at all.
-14. **Capacitor mounting inductance reads high, by 10 to 15 % on most
-    layouts.** Wrong number, no warning, on the pessimistic side. Against
-    FastHenry eighteen layouts read between 4 % low and 25 % high; the worst
-    are vias beside a pad or on both sides of it. A run that does not go
-    straight from pad to via is counted as if it did, and holes in the plane
-    under the part are left out; both would make FYPA read low, and neither
-    has been measured. See
+14. **Capacitor mounting inductance is within 5 % on most layouts and 12 %
+    at worst.** Wrong number, no warning. Against FastHenry twenty-four
+    layouts read between 11 % low and 12 % high. Vias beside a pad or on both
+    sides of it are the high ones, up to 12 %. Two or three vias off a pad's
+    end are the low ones, 7 to 11 %, which is the optimistic side. A run that
+    does not go straight from pad to via is counted as if it did, and holes in
+    the plane under the part are left out; both make FYPA read low, and
+    neither has been measured. Nor has a clearance hole more than 0.25 mm
+    wider than the drill all round, or a port made smaller because another is
+    close: the part of the plane gap that the via term adds is worked out for
+    a port of drill plus 0.25 mm. See
     [Inductance against FastHenry](#inductance-against-fasthenry). (Until
     December 2026 a run over deep planes read up to five times too high.)
 15. **Vias that join two plane pairs with a plane in common are a rough

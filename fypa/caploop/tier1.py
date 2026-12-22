@@ -33,9 +33,12 @@ import math
 from dataclasses import dataclass
 
 from fypa.caploop.constants import MU0_H_PER_MM, CapLoopSettings
-from fypa.caploop.identify import CapInstance, EscapeVia
+from fypa.caploop.identify import BOTTOM_LAYER_ID, CapInstance, EscapeVia
 from fypa.caploop.partial import Branch, mount_loop_h
 
+# Minimum port radius. A port smaller than this is numerically a point
+# source (the log singularity swamps the mesh), and no real via cluster is.
+_MIN_PORT_RADIUS_MM = 0.15
 # acosh(s/2r) needs s > 2r; overlapping barrels are a geometry error, so the
 # argument is clamped just above 1 (log-slow region - the exact clamp barely
 # moves the result) rather than allowed to NaN.
@@ -66,6 +69,13 @@ def via_pair_loop_h(h_mm: float, s_mm: float, r_mm: float) -> float:
         return 0.0
     arg = max(s_mm / (2.0 * r_mm), _MIN_ACOSH_ARG)
     return (MU0_H_PER_MM / math.pi) * h_mm * math.acosh(arg)
+
+
+def _via_radius(vias: tuple[EscapeVia, ...], settings: CapLoopSettings) -> float:
+    """Radius of the disc each via gets in the part's port on the planes."""
+    drills = [v.drill_mm for v in vias if v.drill_mm > 0.0]
+    r = 0.5 * (max(drills) if drills else 2.0 * _MIN_PORT_RADIUS_MM)
+    return r + settings.plane_antipad_clearance_mm
 
 
 def spreading_closed_form_h(h_cav_mm: float, r_port_mm: float,
@@ -113,9 +123,9 @@ def mounted_inductance(
     """Tier-1 mounted inductance of one capacitor.
 
     Every via is taken at its own position with its own drill. Barrels run
-    from the mounting surface to the middle of the reference cavity (both
-    barrels together traverse the full depth to their respective planes, so
-    the pair-average run is depth + h_cav/2). Each via's run starts at the
+    from the mounting surface to the nearer plane of the reference cavity,
+    and those of the net on the further plane go on through the gap. Each
+    via's run starts at the
     end of the pad that faces the other pad, crosses the pad and goes on to
     the via over the copper's own width. The part between the two pads is
     left out: its ESL is counted elsewhere. ``s_mm``, ``r_eff_mm`` and
@@ -160,7 +170,9 @@ def mounted_inductance(
         ends,
         cap.body_width_mm
         or 0.5 * (cap.pad_width_rail_mm + cap.pad_width_return_mm),
-        cav.depth_mm, cav.h_cav_mm)
+        cav.depth_mm, cav.h_cav_mm, _via_radius(all_escapes, settings),
+        rail_crosses=(cav.z_rail_mm > cav.z_return_mm)
+        != (cap.mount_layer_id == BOTTOM_LAYER_ID))
 
     if cap.target_pins:
         tx = sum(p["x_mm"] for p in cap.target_pins) / len(cap.target_pins)

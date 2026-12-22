@@ -53,15 +53,12 @@ from pdnsolver import mesh as _mesh
 from fypa.caploop.constants import MU0_H_PER_MM, CapLoopSettings
 from fypa.caploop.identify import (
     CapInstance,
-    EscapeVia,
     associate_escape_vias,
 )
+from fypa.caploop.tier1 import _MIN_PORT_RADIUS_MM, _via_radius
 
 log = logging.getLogger(__name__)
 
-# Minimum port radius. A port smaller than this is numerically a point
-# source (the log singularity swamps the mesh), and no real via cluster is.
-_MIN_PORT_RADIUS_MM = 0.15
 # Successive multipliers tried when a port region catches no cavity copper.
 _PORT_GROW_FACTORS = (1.0, 2.0, 4.0, 8.0)
 
@@ -215,12 +212,6 @@ def _make_port(label: str, xys: list[tuple[float, float]], radius_mm: float,
     return _Port(label=label, points=tuple(points),
                  region=shapely.union_all(discs), discs=tuple(discs),
                  geom_index=geom_index)
-
-
-def _via_radius(vias: tuple[EscapeVia, ...], settings: CapLoopSettings) -> float:
-    drills = [v.drill_mm for v in vias if v.drill_mm > 0.0]
-    r = 0.5 * (max(drills) if drills else 2.0 * _MIN_PORT_RADIUS_MM)
-    return r + settings.plane_antipad_clearance_mm
 
 
 def _min_separation(a: list[tuple[float, float]],

@@ -157,8 +157,32 @@ use this form.
 There the long-line formula counts field that is not present, so the barrels
 are given their real length `d` (and `2d` with their image), and the run along
 the surface its own length and image. Together they close one finite loop over
-the plane. The half gap that the average barrel runs inside the plane pair,
-`h_cav / 2`, is added in the between-planes form.
+the plane.
+
+**Inside the plane pair** there is one net's barrels only. The other net's
+stop on the plane they reach first. The field round the ones that cross
+spreads out to the device, and that is the spreading term: Tier 2 solves it
+from the edge of the capacitor's port outwards. Its port is a disc of the
+drill's radius plus 0.25 mm at every via of the part, all tied together. What it
+leaves out is the field between the barrels and a port of that size, and that
+is what the via term adds. For one via on each pad:
+
+```
+L = (μ0 / 2π) · h_cav · ln(r_port / r)
+```
+
+`r_port` is the radius of the one round port that acts on the planes as those
+discs do, from the logarithmic field of their joint outline (about
+`sqrt(disc radius × spacing)` for two discs well apart). Several barrels that
+cross share the current as above. Until December 2026 both nets' barrels were
+charged half the gap each, in the between-planes form, which counted part of
+the spreading twice.
+
+The port stands for both sides of the part, so the answer is the mean of the
+two ways round. The barrel that crosses is really half the via spacing nearer
+to the device or further from it. With vias 1 mm apart and the device 8 mm
+away that is about 5 pH either way on a 0.1 mm plane pair, and proportionally
+more on a thicker one.
 
 **The run** of each via starts at the end of the pad that faces the other pad,
 crosses the pad at the pad's width, and goes on straight to the via at the
@@ -308,7 +332,10 @@ All four are series elements of one current loop, so they add. The IC's vias
 are found with the same clustering (and the same mounting-layer rule) as
 the capacitor's, using the target directive's power and return pins. They run
 between the plane pair and the package's own planes, so they are taken as
-barrels between two planes (above), each coupled to every other.
+barrels between two planes (above), each coupled to every other. They run to
+the middle of the plane pair. The correction for the gap that the capacitor's
+own vias have is not made here, so on a thick dielectric this term still
+counts some of the spreading twice. It has not been checked against FastHenry.
 
 Plating thickness - which dominates the DC barrel resistance model in
 `_barrel_segment_resistance_ohm`
