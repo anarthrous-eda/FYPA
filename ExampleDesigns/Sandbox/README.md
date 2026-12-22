@@ -286,8 +286,8 @@ the board) in Voltage mode and take the difference.
 
 ### `P1V_HOLE`: a round hole in a pour
 
-A pour 60 mm long and 20 mm wide, (50, 7) to (110, 27), with a round 2 mm
-hole at its centre, (80, 17). Source J29 and sink J30 are 1 x 20 mm pads
+A pour 60 mm long and 20 mm wide, (44, 7) to (104, 27), with a round 2 mm
+hole at its centre, (74, 17). Source J29 and sink J30 are 1 x 20 mm pads
 at the two ends. Far from the hole the current density is `J0 = I / (W t)`
 = 1.4061 A/mm². The current that the hole turns aside crowds past its
 sides: on the line across the flow through the hole's centre the density
@@ -299,10 +299,10 @@ Hover in Current Density mode, straight above or below the hole:
 
 | Distance from the hole's edge | Formula | FYPA (one triangle) | Difference |
 |---|---|---|---|
-| 0.06 mm | 1.911 x J0 = 2.687 A/mm² | 2.557 A/mm² | -4.8 % |
-| 0.42 mm | 1.506 x J0 = 2.117 A/mm² | 2.205 A/mm² | +4.1 % |
-| 1.20 mm | 1.215 x J0 = 1.708 A/mm² | 1.711 A/mm² | +0.1 % |
-| 2.06 mm | 1.116 x J0 = 1.569 A/mm² | 1.569 A/mm² | 0.0 % |
+| 0.06 mm | 1.911 x J0 = 2.687 A/mm² | 2.568 A/mm² | -4.4 % |
+| 0.54 mm | 1.434 x J0 = 2.016 A/mm² | 1.906 A/mm² | -5.5 % |
+| 1.00 mm | 1.260 x J0 = 1.771 A/mm² | 1.711 A/mm² | -3.4 % |
+| 1.99 mm | 1.122 x J0 = 1.577 A/mm² | 1.560 A/mm² | -1.1 % |
 
 FYPA gives one value per triangle, so within a triangle or two of the
 hole a reading is the average over a triangle across which the true value

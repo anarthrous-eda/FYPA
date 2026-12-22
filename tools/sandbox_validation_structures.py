@@ -63,7 +63,8 @@ BOTTOM = PcbLayer.BOTTOM
 TRACK, PITCH, NX, NY = 0.2, 0.6, 13, 8
 END = 2.0                      # solid copper at each end of the hatch
 HATCH_AT = (50.0, 44.0)        # lower-left corner of the whole structure
-HOLE_AT, HOLE_SIZE, HOLE_R = (50.0, 7.0), (60.0, 20.0), 1.0
+# Clear of the board's GND via at (105.65, 13.55).
+HOLE_AT, HOLE_SIZE, HOLE_R = (44.0, 7.0), (60.0, 20.0), 1.0
 NECK_AT = (50.0, 30.0)
 VDP_AT, VDP_SIDE, VDP_PAD = (88.0, 32.0), 20.0, 0.6
 
