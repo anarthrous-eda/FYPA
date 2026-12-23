@@ -128,3 +128,27 @@ jobs:
           }
           ./vpk/vpk upload github --repoUrl $env:REPO_URL --channel commit --outputDir releases --tag latest-commit --targetCommitish $env:GITHUB_SHA --releaseName "Latest commit ($env:VERSION)" --pre --publish
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Write the release page
+        # Not in notes.md, because the update prompt shows that to people who
+        # already have FYPA.
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = (Get-ChildItem releases -Filter *Setup.exe | Select-Object -First 1).Name
+          if (-not $setup) { throw 'There is no installer in releases.' }
+          @(
+            "> **This is an automatic build of unfinished code.** Most people want the [latest finished release]($env:REPO_URL/releases/latest)."
+            ""
+            "## Download"
+            ""
+            "| Windows (64-bit) | Download | Choose this if |"
+            "|---|---|---|"
+            "| **Installer** | [**EXE**]($env:REPO_URL/releases/download/latest-commit/$setup) | You want to try the newest code. It updates to each new build from inside FYPA. |"
+            ""
+            "If Windows SmartScreen shows a blue warning, click **More info**, then **Run anyway**: FYPA is not signed."
+            ""
+            "You don't need the other files under *Assets*. FYPA's updater uses them."
+            ""
+          ) + (Get-Content notes.md -Encoding utf8) | Set-Content page.md -Encoding utf8
+          gh release edit latest-commit --notes-file page.md
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

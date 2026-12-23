@@ -169,6 +169,32 @@ jobs:
           ./vpk/vpk pack --packId Anarthrous.FYPA --packVersion $env:VERSION --packDir app/FYPA --mainExe FYPA.exe --packTitle FYPA --packAuthors Anarthrous --icon app/FYPA/_internal/assets/icon.ico --releaseNotes notes.md --channel win --noPortable --outputDir releases
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
+      - name: Write the release page
+        # The download table, then the notes. Not in notes.md, because the
+        # update prompt shows that to people who already have FYPA.
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:GITHUB_REF_NAME
+          $files = "$env:REPO_URL/releases/download/$tag"
+          $page = @()
+          if ($env:PRERELEASE -eq 'true') {
+            $page += "> **This is a test version.** Most people want the [latest finished release]($env:REPO_URL/releases/latest).", ""
+          }
+          $page += @(
+            "## Download"
+            ""
+            "| Windows (64-bit) | Download | Choose this if |"
+            "|---|---|---|"
+            "| **Installer** (recommended) | [**EXE**]($files/Anarthrous.FYPA-win-Setup.exe) | You want shortcuts and updates from inside FYPA. No administrator rights needed. |"
+            "| **Portable** | [**ZIP**]($files/FYPA_$tag.zip) | You don't want to install anything. Extract it all and run ``FYPA.exe``. It doesn't update itself. |"
+            ""
+            "If Windows SmartScreen shows a blue warning, click **More info**, then **Run anyway**: FYPA is not signed."
+            ""
+            "You don't need the other files under *Assets*. FYPA's updater uses them."
+            ""
+          )
+          $page + (Get-Content notes.md -Encoding utf8) | Set-Content page.md -Encoding utf8
+
       - name: Publish GitHub release
         # A draft until every file is in place, so nobody is offered half a
         # release. Leave out the last command to review it before it goes public.
@@ -180,5 +206,5 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           gh release upload $tag "FYPA_$tag.zip"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          gh release edit $tag --notes-file notes.md "--prerelease=$env:PRERELEASE" --draft=false
+          gh release edit $tag --notes-file page.md "--prerelease=$env:PRERELEASE" --draft=false
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

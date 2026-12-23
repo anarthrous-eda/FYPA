@@ -113,6 +113,18 @@ def test_workflows_and_app_agree():
         assert set(re.findall(r"--channel (\w+)", text)) == {CHANNELS[c].feed for c in channels}
 
 
+def test_the_download_table_is_only_on_the_release_page():
+    """It links the files that are uploaded, and the update prompt, which shows
+    the notes in the package, leaves it out."""
+    text = _workflow("release.yml")
+    assert "$files/FYPA_$tag.zip" in text and 'upload $tag "FYPA_$tag.zip"' in text
+    assert "$files/Anarthrous.FYPA-win-Setup.exe" in text
+    for name in ("release.yml", "latest-commit.yml"):
+        text = _workflow(name)
+        assert "--releaseNotes notes.md " in text
+        assert "--notes-file page.md" in text
+
+
 @pytest.mark.parametrize("name", ["release.yml", "latest-commit.yml"])
 def test_scripts_take_no_interpolated_input(name):
     """``${{ }}`` inside a run script is a way in for whoever names a tag."""

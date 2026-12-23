@@ -169,6 +169,8 @@ On the [Releases page](https://github.com/anarthrous-eda/FYPA/releases/latest):
   | `releases.win.json`, `assets.win.json`, `RELEASES` | FYPA's updater: what is in the release |
 
   Don't delete or rename the updater's files: installed copies read them.
+- The page starts with a download table whose two links work. `release.yml`
+  writes it (*Write the release page*); FYPA's update prompt leaves it out.
 - Notes list the PRs merged since the previous tag.
 
 Then run the installer and check **Help > About** shows `v1.8.0`. That is the
