@@ -20,7 +20,7 @@ import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 #: Where updates come from. Fixed on purpose: no setting, argument or
 #: environment variable changes it, so nothing outside the program can point
@@ -158,9 +158,94 @@ def check(channel_key: str) -> Update | None:
     return found[1] if found else None
 
 
+class Progress(NamedTuple):
+    """How far a download is, in bytes. Once all of it has arrived, Velopack
+    still has to check it and rebuild the package from the deltas."""
+
+    done: int
+    total: int
+
+
+#: Velopack's percentage once every delta has arrived.
+_DELTAS_ARRIVED = 70
+
+
+class _Meter:
+    """Works out the :class:`Progress` of a download.
+
+    Velopack itself says little: a percentage in steps of 5 for a whole
+    package, and for deltas nothing until each one is complete. So this looks
+    at the size of the file Velopack is writing. What Velopack says is still
+    used, to know which file that is and in case it can't be seen.
+
+    Made before the download starts, in the process that runs it, and handed
+    to the one that shows it.
+    """
+
+    def __init__(self, folder: Path, deltas: Sequence[tuple[str, int]],
+                 full: tuple[str, int]) -> None:
+        self._folder = folder
+        self._deltas = bool(deltas)
+        self._parts = list(deltas) or [full]
+        self._full = full
+        self._arrived = 0               # complete parts
+        self._done = 0
+        # What a cancelled download left behind, until Velopack overwrites it.
+        self._stale = {name: self._size(name) for name, _ in (*deltas, full)}
+
+    def _size(self, name: str) -> int:
+        """The size of the unfinished file Velopack keeps for *name*."""
+        try:
+            return (self._folder / Path(name).with_suffix(".partial").name).stat().st_size
+        except OSError:                 # not there yet, or already renamed
+            return 0
+
+    def _total(self) -> int:
+        return sum(size for _, size in self._parts)
+
+    def report(self, percent: int) -> None:
+        """Take in a percentage from Velopack."""
+        if not self._deltas:
+            self._done = max(self._done, self._total() * min(percent, 100) // 100)
+            return
+        count = len(self._parts)
+        if self._arrived < count:
+            # Sent as each delta completes, counting from 0.
+            if percent == int(self._arrived / count * _DELTAS_ARRIVED):
+                self._arrived += 1
+                return
+        elif percent >= _DELTAS_ARRIVED:
+            return
+        # Out of step: a delta failed, and Velopack has started again with the
+        # whole package.
+        self._deltas, self._parts = False, [self._full]
+        self._arrived = self._done = 0
+        self.report(percent)
+
+    def progress(self) -> Progress:
+        done = sum(size for _, size in self._parts[:self._arrived])
+        if self._arrived < len(self._parts):
+            name, size = self._parts[self._arrived]
+            written = self._size(name)
+            if written != self._stale.get(name):
+                self._stale.pop(name, None)
+                done += min(written, size)
+        self._done = max(self._done, done)
+        return Progress(self._done, self._total())
+
+
+def _meter(info: Any) -> _Meter:
+    root = install_root()
+    assert root is not None             # _manager() has checked
+    deltas = [] if info.IsDowngrade else info.DeltasToTarget
+    target = info.TargetFullRelease
+    return _Meter(root / "packages", [(d.FileName, d.Size) for d in deltas],
+                  (target.FileName, target.Size))
+
+
 def _download_child(connection: Any, channel_key: str, version: str) -> None:
-    """Download *version* and report ``("progress", n)``, then ``("done",
-    None)`` or ``("error", text)``.
+    """Download *version*. Sends ``("meter", meter)`` and Velopack's
+    ``("percent", n)``, then ``("done", None)`` or ``("error", text)``.
 
     A process of its own because Velopack cannot stop a download; the user's
     Cancel ends this process instead.
@@ -171,8 +256,9 @@ def _download_child(connection: Any, channel_key: str, version: str) -> None:
         if found is None or found[1].version != version:
             raise RuntimeError(
                 "The available version changed. Check for updates again.")
+        connection.send(("meter", _meter(found[0])))
         manager.download_updates(
-            found[0], lambda percent: connection.send(("progress", int(percent))))
+            found[0], lambda percent: connection.send(("percent", int(percent))))
         connection.send(("done", None))
     except Exception as exc:  # noqa: BLE001 - reported to the user interface
         connection.send(("error", str(exc) or type(exc).__name__))
@@ -186,6 +272,7 @@ class Download:
     def __init__(self, channel_key: str, update: Update) -> None:
         import multiprocessing
         context = multiprocessing.get_context("spawn")
+        self._meter: _Meter | None = None
         self._receive, send = context.Pipe(duplex=False)
         self._process = context.Process(
             target=_download_child, args=(send, channel_key, update.version),
@@ -194,15 +281,25 @@ class Download:
         send.close()
 
     def poll(self) -> list[tuple[str, Any]]:
-        """The messages since the last call (see :func:`_download_child`)."""
-        messages: list[tuple[str, Any]] = []
+        """The news since the last call: ``("progress", Progress)`` while it
+        is known, then ``("done", None)`` or ``("error", text)``."""
+        ending: list[tuple[str, Any]] = []
         try:
             while self._receive.poll():
-                messages.append(self._receive.recv())
+                kind, value = self._receive.recv()
+                if kind == "meter":
+                    self._meter = value
+                elif kind == "percent":
+                    if self._meter is not None:
+                        self._meter.report(value)
+                else:
+                    ending.append((kind, value))
         except (EOFError, OSError):
-            if not messages or messages[-1][0] == "progress":
-                messages.append(("error", "The download stopped unexpectedly."))
-        return messages
+            if not ending:
+                ending.append(("error", "The download stopped unexpectedly."))
+        if self._meter is None:
+            return ending
+        return [("progress", self._meter.progress()), *ending]
 
     def _helpers(self) -> list[int]:
         """The Update.exe the download process runs to rebuild a package from

@@ -11,6 +11,7 @@ import queue
 import sys
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -41,6 +42,10 @@ _RETRY_PROMPT_MS = 5_000
 _CHECK_INTERVAL_S = 24 * 3600
 _POLL_MS = 100
 _NOTES_LIMIT = 20_000
+#: The download speed is the average over this long, and the text under the bar
+#: changes this often: fast enough to follow, slow enough to read.
+_SPEED_WINDOW_S = 5.0
+_SPEED_TEXT_S = 0.5
 _CHECK_THREAD = "FYPA update check"
 
 UPDATE, LATER, SKIP = "update", "later", "skip"
@@ -50,6 +55,50 @@ def _size_text(size: int) -> str:
     if size < 1_000_000:
         return f"{max(1, round(size / 1000))} KB"
     return f"{round(size / 1_000_000)} MB"
+
+
+def _time_text(seconds: float) -> str:
+    if seconds < 60:
+        n, unit = max(1, round(seconds)), "second"
+    elif seconds < 3600:
+        n, unit = round(seconds / 60), "minute"
+    else:
+        n, unit = round(seconds / 3600), "hour"
+    return f"{n} {unit}{'' if n == 1 else 's'}"
+
+
+class _Speed:
+    """The recent speed of a download, in bytes per second."""
+
+    def __init__(self) -> None:
+        self._samples: deque[tuple[float, int]] = deque()
+
+    def add(self, now: float, done: int) -> float | None:
+        """Take in how much has arrived by *now*. ``None`` until there is
+        enough to go by."""
+        samples = self._samples
+        if samples and done < samples[-1][1]:       # it has started again
+            samples.clear()
+        samples.append((now, done))
+        while len(samples) > 2 and now - samples[1][0] >= _SPEED_WINDOW_S:
+            samples.popleft()
+        elapsed = now - samples[0][0]
+        return (done - samples[0][1]) / elapsed if elapsed >= 1 else None
+
+
+def _download_text(progress: updates.Progress, speed: float | None) -> str:
+    """Such as "84.2 MB of 345 MB, 12.3 MB/s, about 21 seconds left"."""
+    done, total = progress
+    arrived = (f"{done / 1000:.0f} KB" if total < 1_000_000
+               else f"{done / 1_000_000:.1f} MB")
+    text = f"{arrived} of {_size_text(total)}"
+    if speed is None:
+        return text
+    text += (f", {speed / 1000:.0f} KB/s" if speed < 1_000_000
+             else f", {speed / 1_000_000:.1f} MB/s")
+    # No guess while nothing arrives.
+    return (f"{text}, about {_time_text((total - done) / speed)} left"
+            if speed >= 1 else text)
 
 
 def _alive(widget: QWidget | None) -> QWidget | None:
@@ -77,12 +126,12 @@ class UpdatePrompt(QDialog):
         layout.setSpacing(10)
         if update.is_downgrade:
             text = (f"The newest version on the {channel.label} channel is "
-                    f"{update.version}. It is older than the version you have, "
-                    f"{update.installed}.\n\nProjects saved with "
-                    f"{update.installed} may not open fully in {update.version}.")
+                    f"v{update.version}. It is older than the version you have, "
+                    f"v{update.installed}.\n\nProjects saved with "
+                    f"v{update.installed} may not open fully in v{update.version}.")
         else:
-            text = (f"FYPA {update.version} is available. You have "
-                    f"{update.installed}.")
+            text = (f"FYPA v{update.version} is available. You have "
+                    f"v{update.installed}.")
         # Plain text everywhere: the version and the notes come from the
         # network, so no markup, link or image in them may do anything.
         self.summary = QLabel(text)
@@ -104,8 +153,8 @@ class UpdatePrompt(QDialog):
         row = QHBoxLayout()
         row.addStretch(1)
         if update.is_downgrade:
-            choices = ((f"Keep {update.installed}", LATER),
-                       (f"Go back to {update.version}", UPDATE))
+            choices = ((f"Keep v{update.installed}", LATER),
+                       (f"Go back to v{update.version}", UPDATE))
         else:
             choices = (("Skip this version", SKIP), ("Later", LATER),
                        ("Update and restart", UPDATE))
@@ -429,6 +478,13 @@ class UpdateSession(QObject):
         progress.setAutoReset(False)
         progress.setMinimumDuration(0)
         progress.setValue(0)
+        label = QLabel()
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        # The version comes from the network: see UpdatePrompt.
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        label.setText(f"Downloading FYPA v{update.version}…\n")
+        progress.setLabel(label)
+        progress.setMinimumWidth(400)       # room for the longest text
         try:
             download = updates.Download(channel, update)
         except OSError as exc:
@@ -437,12 +493,31 @@ class UpdateSession(QObject):
                           detail=str(exc), link=True, warning=True)
             return False
         result: dict[str, str | None] = {}
+        speed = _Speed()
+        next_text = 0.0
+
+        def show(value: updates.Progress) -> None:
+            nonlocal next_text
+            now = time.monotonic()
+            rate = speed.add(now, value.done)
+            if value.done >= value.total:
+                # Velopack doesn't say how far it is with this part.
+                progress.setRange(0, 0)
+                label.setText(f"Preparing FYPA v{update.version}…\n"
+                              f"{_size_text(value.total)} downloaded")
+                next_text = 0.0
+                return
+            progress.setRange(0, 100)
+            if now >= next_text:
+                next_text = now + _SPEED_TEXT_S
+                label.setText(f"Downloading FYPA v{update.version}…\n"
+                              + _download_text(value, rate))
+            progress.setValue(value.done * 100 // value.total)
 
         def step() -> None:
             for kind, value in download.poll():
                 if kind == "progress":
-                    # Velopack counts up again while it applies a delta.
-                    progress.setValue(max(progress.value(), min(int(value), 100)))
+                    show(value)
                 elif not result:
                     result[kind] = value
                     progress.accept()

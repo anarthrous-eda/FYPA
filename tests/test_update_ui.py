@@ -82,7 +82,7 @@ def _automatic(session, qapp):
 def test_prompt_shows_what_and_how_big(ui):
     channel = updates.CHANNELS["stable"]
     prompt = ui.UpdatePrompt(None, NEW, channel)
-    assert "2.0.0" in prompt.summary.text() and "1.0.0" in prompt.summary.text()
+    assert "v2.0.0" in prompt.summary.text() and "v1.0.0" in prompt.summary.text()
     assert "345 MB" in prompt.size_label.text() and "Stable" in prompt.size_label.text()
     assert {b.text() for b in prompt.buttons.values()} == {
         "Update and restart", "Later", "Skip this version"}
@@ -103,8 +103,8 @@ def test_release_notes_are_text_only(ui):
 
 def test_going_back_names_both_versions_and_defaults_to_keeping(ui):
     prompt = ui.UpdatePrompt(None, OLD, updates.CHANNELS["stable"])
-    assert prompt.buttons[ui.UPDATE].text() == "Go back to 0.9.0"
-    assert prompt.buttons[ui.LATER].text() == "Keep 1.0.0"
+    assert prompt.buttons[ui.UPDATE].text() == "Go back to v0.9.0"
+    assert prompt.buttons[ui.LATER].text() == "Keep v1.0.0"
     assert prompt.buttons[ui.LATER].isDefault() and ui.SKIP not in prompt.buttons
 
 
@@ -263,6 +263,60 @@ def test_a_cancelled_save_stops_the_update(ui, session, downloads, monkeypatch):
                         lambda w, **k: asked.append(k["title"]) or False)
     assert not session._install(None, NEW, "stable")
     assert asked == ["Save before updating?"] and ui.events == []
+
+
+@pytest.mark.parametrize("done, total, speed, text", [
+    (0, 345_000_000, None, "0.0 MB of 345 MB"),
+    (84_200_000, 345_000_000, 12_300_000,
+     "84.2 MB of 345 MB, 12.3 MB/s, about 21 seconds left"),
+    (84_200_000, 345_000_000, 850_000,
+     "84.2 MB of 345 MB, 850 KB/s, about 5 minutes left"),
+    (344_900_000, 345_000_000, 12_300_000,
+     "344.9 MB of 345 MB, 12.3 MB/s, about 1 second left"),
+    (84_200_000, 345_000_000, 0, "84.2 MB of 345 MB, 0 KB/s"),
+    (200_000, 700_000, 100_000, "200 KB of 700 KB, 100 KB/s, about 5 seconds left")])
+def test_download_text(ui, done, total, speed, text):
+    assert ui._download_text(updates.Progress(done, total), speed) == text
+
+
+def test_speed_is_the_recent_average(ui):
+    speed = ui._Speed()
+    assert speed.add(0.0, 0) is None and speed.add(0.5, 50) is None
+    assert speed.add(1.0, 100) == 100
+    for second in range(2, 11):
+        rate = speed.add(second, 100 + 1000 * (second - 1))
+    assert rate == 1000                 # the slow start is forgotten
+    for second in range(11, 17):
+        rate = speed.add(second, 9100)
+    assert rate == 0                    # stalled
+    assert speed.add(17, 5) is None     # started again
+
+
+def test_download_window_shows_amount_then_preparing(ui, session, monkeypatch):
+    from PySide6.QtWidgets import QApplication, QProgressDialog
+
+    seen = []
+    steps = [("progress", updates.Progress(100_000_000, 200_000_000)),
+             ("progress", updates.Progress(200_000_000, 200_000_000)),
+             ("done", None)]
+
+    class Fake:
+        def poll(self):
+            window = next(w for w in QApplication.allWidgets()
+                          if isinstance(w, QProgressDialog) and w.isVisible())
+            seen.append((window.labelText(), window.maximum(), window.value()))
+            return [steps.pop(0)] if steps else []
+
+        def close(self):
+            seen.append("closed")
+
+    monkeypatch.setattr(updates, "Download", lambda channel, update: Fake())
+    monkeypatch.setattr(ui, "_POLL_MS", 5)
+    session._timer.setInterval(5)
+    assert session._download(None, NEW, "stable") is True
+    assert seen[1] == ("Downloading FYPA v2.0.0…\n100.0 MB of 200 MB", 100, 50)
+    assert seen[2][:2] == ("Preparing FYPA v2.0.0…\n200 MB downloaded", 0)
+    assert seen[-1] == "closed" and ui.events == []
 
 
 def test_blockers_explain_themselves(ui, monkeypatch):

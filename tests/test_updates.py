@@ -28,8 +28,9 @@ class FakeVelopack:
     def __init__(self):
         self.calls = calls = []
         self.info = SimpleNamespace(TargetFullRelease=_asset(), IsDowngrade=False,
-                                    DeltasToTarget=[SimpleNamespace(Size=7),
-                                                    SimpleNamespace(Size=8)])
+                                    DeltasToTarget=[
+                                        SimpleNamespace(FileName="a.nupkg", Size=7),
+                                        SimpleNamespace(FileName="b.nupkg", Size=8)])
         fake = self
 
         class App:
@@ -160,10 +161,69 @@ class _Pipe(list):
         self.append("closed")
 
 
-def test_download_reports_progress(installed):
+def test_download_reports_progress(installed, tmp_path):
     pipe = _Pipe()
     updates._download_child(pipe, "stable", "2.0.0")
-    assert pipe == [("progress", 40), ("progress", 100), ("done", None), "closed"]
+    assert pipe[1:] == [("percent", 40), ("percent", 100), ("done", None), "closed"]
+    kind, meter = pipe[0]
+    assert kind == "meter"
+    (tmp_path / "packages").mkdir()
+    (tmp_path / "packages" / "a.partial").write_bytes(b"12345")
+    assert pickle.loads(pickle.dumps(meter)).progress() == (5, 15)
+
+
+def test_a_whole_package_is_measured_by_its_file(tmp_path):
+    meter = updates._Meter(tmp_path, [], ("app-2.0.0-full.nupkg", 1000))
+    assert meter.progress() == (0, 1000)
+    part = tmp_path / "app-2.0.0-full.partial"
+    part.write_bytes(bytes(333))
+    assert meter.progress() == (333, 1000)
+    meter.report(30)                    # coarser than the file: no step back
+    assert meter.progress() == (333, 1000)
+    part.unlink()                       # can't be seen: go by Velopack
+    meter.report(50)
+    assert meter.progress() == (500, 1000)
+    meter.report(100)
+    assert meter.progress() == (1000, 1000)
+
+
+def test_deltas_are_measured_one_after_the_other(tmp_path):
+    meter = updates._Meter(tmp_path, [("a.nupkg", 100), ("b.nupkg", 300)],
+                           ("full.nupkg", 9000))
+    (tmp_path / "a.partial").write_bytes(bytes(60))
+    assert meter.progress() == (60, 400)
+    (tmp_path / "a.partial").rename(tmp_path / "a.nupkg")
+    assert meter.progress() == (60, 400)
+    meter.report(0)                     # Velopack: the first is complete
+    assert meter.progress() == (100, 400)
+    (tmp_path / "b.partial").write_bytes(bytes(150))
+    assert meter.progress() == (250, 400)
+    meter.report(35)
+    meter.report(70)
+    meter.report(100)
+    assert meter.progress() == (400, 400)
+
+
+@pytest.mark.parametrize("before", [[], [0], [0, 35, 70]])
+def test_a_failed_delta_starts_again_with_the_whole_package(tmp_path, before):
+    meter = updates._Meter(tmp_path, [("a.nupkg", 100), ("b.nupkg", 300)],
+                           ("full.nupkg", 9000))
+    for percent in (*before, 5):
+        meter.report(percent)
+    assert meter.progress() == (450, 9000)
+    (tmp_path / "full.partial").write_bytes(bytes(1234))
+    assert meter.progress() == (1234, 9000)
+    meter.report(70)
+    assert meter.progress() == (6300, 9000)
+
+
+def test_what_a_cancelled_download_left_does_not_count(tmp_path):
+    part = tmp_path / "full.partial"
+    part.write_bytes(bytes(800))
+    meter = updates._Meter(tmp_path, [], ("full.nupkg", 1000))
+    assert meter.progress() == (0, 1000)
+    part.write_bytes(bytes(10))         # Velopack starts the file again
+    assert meter.progress() == (10, 1000)
 
 
 def test_download_refuses_another_version_than_was_offered(installed):
