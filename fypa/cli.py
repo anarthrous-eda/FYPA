@@ -38,6 +38,7 @@ import pickle
 # Re-exported under its old name for existing callers.
 from fypa.pickle_io import GilYieldingWriter as _GilYieldingWriter  # noqa: E402
 
+from fypa.app_dirs import user_data_dir
 from fypa.altium.annotations import _describe_directive, parse_annotations
 from fypa.altium.extract import extract_project, paused_gc
 from fypa.altium_geometry import _save_quicklook, build_layer_geometries
@@ -53,16 +54,15 @@ from pdnsolver import solver as _pdn_solver
 # This module is ``fypa/cli.py``; the repo-root ``FYPA.py`` is a thin shim
 # that calls :func:`main` here. ``_PKG_DIR`` is the fypa/ package directory;
 # ``_REPO_ROOT`` is its parent, which holds the FYPA.py shim, pdnsolver/, and
-# the log/ and .cache/ folders.
+# (in a source checkout) the log/ and .cache/ folders.
 _PKG_DIR: Path = Path(__file__).resolve().parent
 _REPO_ROOT: Path = _PKG_DIR.parent
 
-# Log file location. When frozen by PyInstaller, anchor it next to FYPA.exe
-# (same rationale as _CACHE_DIR below) so it's visible to users and the
-# Help > Open Log menu item resolves to the same path the logger writes to.
-# In a dev checkout it lives in the source tree's log/ folder.
+# Log file location. When frozen by PyInstaller it goes in the user's own
+# FYPA folder (same rationale as _CACHE_DIR below); Help > Open Log opens this
+# same path. In a dev checkout it lives in the source tree's log/ folder.
 if getattr(sys, "frozen", False):
-    _LOG_FILE: Path = Path(sys.executable).parent / "log" / "fypa.log"
+    _LOG_FILE: Path = user_data_dir() / "log" / "fypa.log"
 else:
     _LOG_FILE: Path = _REPO_ROOT / "log" / "fypa.log"
 
@@ -459,11 +459,11 @@ def _setup_logging(debug: bool) -> None:
     )
     global _LOG_FILE
     try:
-        _LOG_FILE.parent.mkdir(exist_ok=True)
+        _LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
         fh = logging.FileHandler(_LOG_FILE, mode="w", encoding="utf-8")
     except OSError as exc:
-        # FYPA unpacked somewhere the user can't write (Program Files, a
-        # shared drive): log to the temp folder instead of not starting.
+        # The log folder can't be written (a read-only checkout, a locked
+        # profile): log to the temp folder instead of not starting.
         beside = _LOG_FILE
         _LOG_FILE = Path(tempfile.gettempdir()) / "FYPA" / "log" / "fypa.log"
         _LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -747,11 +747,10 @@ _SOLVE_SCHEMA_VERSION: int = 4  # Reported fields use voltage differences.
 # Cache files live here, keyed by SHA-1 of the project's absolute path
 # (so projects with the same .PrjPcb basename in different directories
 # don't collide). Wipe the directory at any time to force a fresh solve.
-# When frozen by PyInstaller, anchor the cache next to FYPA.exe instead
-# of inside _internal\ so it's visible to users and survives re-extracting
-# a new build over the old folder.
+# When frozen by PyInstaller, keep the cache in the user's own FYPA folder,
+# not beside FYPA.exe: an update replaces the whole program folder.
 if getattr(sys, "frozen", False):
-    _CACHE_DIR: Path = Path(sys.executable).parent / ".cache"
+    _CACHE_DIR: Path = user_data_dir() / "cache"
 else:
     _CACHE_DIR: Path = _REPO_ROOT / ".cache"
 

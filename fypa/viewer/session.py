@@ -362,8 +362,12 @@ def _viewer_has_unsaved_changes(viewer) -> bool:
 
 
 
-def _confirm_replace_project(viewer) -> bool:
-    """Ask before replacing the loaded project in-place.
+def _confirm_replace_project(
+    viewer, *, title: str = "Replace current project?",
+    question: str = "Save before opening another project?",
+) -> bool:
+    """Ask before replacing the loaded project in-place (or, with another
+    *title* and *question*, before closing it).
 
     Returns ``True`` when the caller should proceed (no unsaved state, user
     chose Discard, or Save succeeded). ``False`` on Cancel or a failed save."""
@@ -372,10 +376,9 @@ def _confirm_replace_project(viewer) -> bool:
         return True
     box = QMessageBox(viewer)
     box.setIcon(QMessageBox.Icon.Warning)
-    box.setWindowTitle("Replace current project?")
+    box.setWindowTitle(title)
     box.setText(
-        "The current project has unsaved changes.\n"
-        "Save before opening another project?"
+        f"The current project has unsaved changes.\n{question}"
     )
     save_btn = box.addButton("Save", QMessageBox.ButtonRole.AcceptRole)
     discard_btn = box.addButton("Discard", QMessageBox.ButtonRole.DestructiveRole)

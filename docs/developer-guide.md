@@ -8,7 +8,8 @@ laid out. To run FYPA from source, see
 
 The project can be packaged into a self-contained Windows folder using
 [PyInstaller](https://pyinstaller.org). The recipient needs no Python
-installation - they just extract a zip and double-click the `.exe`.
+installation - they run an installer, or extract a zip and double-click the
+`.exe`.
 
 ### Prerequisites
 
@@ -89,8 +90,8 @@ before packaging. On a machine without MKL this selects SuperLU, which
 can take considerably longer on a large system.
 
 For a release smoke test, run the packaged application in a directory
-outside the developer environment and check its `log/fypa.log` before
-launching it again. A solve of the public Sandbox example should log
+outside the developer environment and check
+`%LOCALAPPDATA%\FYPA\log\fypa.log` before launching it again. A solve of the public Sandbox example should log
 `method=pardiso-sym` when MKL is present. Check the `Linear solve done`
 line even when a result file was written. SuperLU also writes a result.
 
@@ -142,8 +143,9 @@ see what would ship, run `uv run python packaging/ship_examples.py`.
 The standard distribution channel is **GitHub Releases**, and publishing one
 is automated - pushing a version tag runs
 [`.github/workflows/release.yml`](../.github/workflows/release.yml), which lints,
-tests, stamps the tag into `__version__`, builds the PyInstaller bundle, and
-uploads `FYPA_v<version>.zip` with auto-generated release notes:
+tests, stamps the tag into `__version__`, builds the PyInstaller bundle, packs
+it with [Velopack](https://velopack.io), and uploads the installer, the update
+packages and `FYPA_v<version>.zip` with auto-generated release notes:
 
 ```
 git tag -a v1.7.0 -m "FYPA v1.7.0"
@@ -155,7 +157,7 @@ workflow runs the same gate, and a failure there means no release is created
 and the tag has to be deleted locally and on GitHub before the version number
 can be reused. Everything in the release must already be merged to `main`;
 the tag is only a pointer to a commit. The release publishes live immediately
-(add `--draft` to the `gh release create` step if you'd rather review first).
+(remove the last `gh release edit` command if you'd rather review first).
 
 Users follow the
 [Download](../README.md#download)
@@ -168,8 +170,42 @@ run - see [release-process.md](release-process.md).
 To build and share a zip without publishing a release, run
 `packaging\build_dist.bat` and send `dist\FYPA.zip` directly.
 
-Cached solves (`.cache\`) are written next to `FYPA.exe`, so they survive
-re-extracting a new build over the old folder.
+`FYPA.exe` writes nothing beside itself, so its folder can be replaced by a
+new build. Cached solves go in `%LOCALAPPDATA%\FYPA\cache`, the log in
+`%LOCALAPPDATA%\FYPA\log`, and an example opened from the launcher is first
+copied to `%LOCALAPPDATA%\FYPA\ExampleDesigns`. A copy the user has changed is
+never overwritten. A source checkout still uses its own `.cache\` and `log\`
+folders and opens the examples in place.
+
+### Updates
+
+An installed copy updates itself through Velopack:
+
+| File | Role |
+|------|------|
+| `fypa/updates.py` | The channels, the check, the download and the hand-over to Velopack. `REPOSITORY` is the only source; no setting, argument or environment variable changes it |
+| `fypa/update_guard.py` | Finds every other process of this install |
+| `fypa/viewer/update_ui.py` | The automatic check, *Help > Check for updates*, the prompt and *Settings > Updates* |
+| `packaging/release_version.py` | Version numbers for release and latest-commit builds |
+
+`updates.is_installed()` is true only for a packaged build in Velopack's
+`current` folder beside its `Update.exe`. Everything else, such as a source
+checkout or the zip, never contacts anything.
+
+Velopack force-closes **every** process running from the install folder when it
+applies an update. So FYPA hands over only when it is the only process of its
+install, nothing is running in it and its windows are saved and closed. It
+checks before the download, after it, and again right before the hand-over.
+Another window or a command-line solve holds the update back even when it is
+idle: FYPA can't see from outside whether that one has unsaved changes. A
+process it can't identify counts as one too.
+
+Velopack can't stop a download once it has started, so the download runs in a
+process of its own, which Cancel ends.
+
+The Velopack package ID is `Anarthrous.FYPA`. **Never change it to `FYPA`**:
+the package is installed in `%LOCALAPPDATA%\<package ID>` and uninstalling
+deletes that folder, while `%LOCALAPPDATA%\FYPA` holds the user's data.
 
 ### Customising the build
 

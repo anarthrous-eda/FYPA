@@ -545,8 +545,8 @@ re-running the FEM.
 
 > The pickles are referenced, not embedded. If you move a `.fypa` to
 > a different machine, copy the sibling `_solve.pkl` and the cached
-> `design-info.pkl` (under the FYPA `.cache/` folder, named after the
-> project) along with it. The Altium source files only need to be
+> `design-info.pkl` (in `%LOCALAPPDATA%\FYPA\cache`, or `.cache/` when run
+> from source, in a folder named after the project) along with it. The Altium source files only need to be
 > present if you intend to **re-solve** on the new machine; pure
 > viewing works from the pickles alone.
 

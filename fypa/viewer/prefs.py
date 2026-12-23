@@ -106,6 +106,14 @@ _SETUP_CHOOSER_QS_KEY = "ui/show_setup_chooser"
 # Altium project FYPA found beside a board is always shown.
 _BOARD_ONLY_WARNING_QS_KEY = "ui/show_board_only_warning"
 
+# Updates of an installed Windows copy (fypa.updates): the channel, whether to
+# look by itself, when it last did, and the version the user chose to skip.
+# They belong to this computer's copy, so Export Settings leaves them out.
+_UPDATE_CHANNEL_QS_KEY = "updates/channel"
+_UPDATE_AUTO_CHECK_QS_KEY = "updates/check_automatically"
+_UPDATE_LAST_CHECK_QS_KEY = "updates/last_check"
+_UPDATE_SKIPPED_QS_KEY = "updates/skipped_version"
+
 # Parameter names a capacitor's manufacturer part number is read from, in
 # priority order, stored as a JSON list. Unset = the built-in default
 # (fypa.caploop.identify.DEFAULT_PART_NUMBER_KEYS).
@@ -1789,3 +1797,44 @@ def view_option(name: str, default=False):
 
 def save_view_option(name: str, value) -> None:
     _save_pref("viewer/" + name, value)
+
+
+def load_update_channel() -> str:
+    """The update channel's key; Stable unless another valid one was saved."""
+    from fypa.updates import CHANNELS, DEFAULT_CHANNEL
+    value = str(_recent_settings().value(_UPDATE_CHANNEL_QS_KEY, DEFAULT_CHANNEL))
+    return value if value in CHANNELS else DEFAULT_CHANNEL
+
+
+def save_update_channel(key: str) -> None:
+    _recent_settings().setValue(_UPDATE_CHANNEL_QS_KEY, key)
+
+
+def load_update_auto_check() -> bool:
+    """Whether an installed FYPA looks for updates by itself. On by default."""
+    value = _recent_settings().value(_UPDATE_AUTO_CHECK_QS_KEY, True)
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
+def save_update_auto_check(enabled: bool) -> None:
+    _recent_settings().setValue(_UPDATE_AUTO_CHECK_QS_KEY, bool(enabled))
+
+
+def load_update_last_check() -> float:
+    """When FYPA last looked by itself (seconds since 1970); 0 for never."""
+    try:
+        return float(str(_recent_settings().value(_UPDATE_LAST_CHECK_QS_KEY, 0)))
+    except ValueError:
+        return 0.0
+
+
+def save_update_last_check(when: float) -> None:
+    _recent_settings().setValue(_UPDATE_LAST_CHECK_QS_KEY, float(when))
+
+
+def load_skipped_update() -> str:
+    return str(_recent_settings().value(_UPDATE_SKIPPED_QS_KEY, "") or "")
+
+
+def save_skipped_update(version: str) -> None:
+    _recent_settings().setValue(_UPDATE_SKIPPED_QS_KEY, version)

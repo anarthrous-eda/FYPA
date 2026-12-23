@@ -287,6 +287,7 @@ dependencies = [
     { name = "scipy" },
     { name = "shapely" },
     { name = "triangle" },
+    { name = "velopack", marker = "sys_platform == 'win32'" },
 ]
 
 [package.optional-dependencies]
@@ -325,6 +326,7 @@ requires-dist = [
     { name = "scipy", specifier = "==1.17.1" },
     { name = "shapely", specifier = "==2.1.2" },
     { name = "triangle", specifier = "==20250106" },
+    { name = "velopack", marker = "sys_platform == 'win32'", specifier = "==1.2.161" },
 ]
 provides-extras = ["spacemouse"]
 
@@ -3585,6 +3587,17 @@ dependencies = [
 wheels = [
     { url = "https://files.pythonhosted.org/packages/c4/72/2e0182f4e6a727a15d0a8a99a82182a4f5bdec1a4f5767acfd2abdc72070/umf-1.1.0-py2.py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:567152c5ee6b8e16cc56b29a8a9a6b918de1febf89877f71ea2e8247ef39fc32", size = 424455, upload-time = "2026-04-24T14:13:51.436Z" },
     { url = "https://files.pythonhosted.org/packages/2d/43/d89fee46bed22a461714a8786b833a89bff2f0a5e058b02eed3be842752e/umf-1.1.0-py2.py3-none-win_amd64.whl", hash = "sha256:a8c5ff84901fe6348715b6c1c85de4d195a6c69185d99ce4ebf7449b5d04011c", size = 289901, upload-time = "2026-04-24T14:08:31.647Z" },
+]
+
+[[package]]
+name = "velopack"
+version = "1.2.161"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/0f/aa/bf2bcea59cc586c9fdd079640f8534d78f36d59e5bfb6395fb5746d0d786/velopack-1.2.161.tar.gz", hash = "sha256:beb7655e1ad42f1fe3d9dcbf2694fb255b13d0131ea03579bbe55ba3accd9b85", size = 129748, upload-time = "2026-09-29T11:41:11.76Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/24/c8/38b2243592aa69b3aba5fd01caaa7fc67d1f483b79e9d8b7f0e009afc5ea/velopack-1.2.161-cp38-abi3-win32.whl", hash = "sha256:c42ceb4ded31edc94dee92d80e6298e3e8af5100d5c28f49938bdb550d947011", size = 1083500, upload-time = "2026-09-29T11:41:07.211Z" },
+    { url = "https://files.pythonhosted.org/packages/ce/4a/1906caadfbada25e987f8f20ec61667221e73ab0d01c1164bbcb33b10e44/velopack-1.2.161-cp38-abi3-win_amd64.whl", hash = "sha256:3a85b4a39c7644d06dafa44bd197d1e88d429f3f05ead57031552cf17ffcf36e", size = 1363140, upload-time = "2026-09-29T11:41:08.642Z" },
+    { url = "https://files.pythonhosted.org/packages/a3/2c/5b3dff114b232c89770fad264d7db66657654479ca8ecae7a76d7cf36f6f/velopack-1.2.161-cp38-abi3-win_arm64.whl", hash = "sha256:5d410ff340fb1346a38a96a7617633983be1bbefbdba9def0b8c1545dec06856", size = 1296839, upload-time = "2026-09-29T11:41:10.348Z" },
 ]
 
 [[package]]

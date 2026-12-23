@@ -1,10 +1,14 @@
 name: Release
 
-# Build the PyInstaller distribution and publish it as a GitHub release
-# whenever a version tag is pushed:
+# Build FYPA and publish it as a GitHub release whenever a version tag is
+# pushed:
 #
 #   git tag v1.6.0
 #   git push origin v1.6.0
+#
+# A tag with a suffix (v1.6.0-rc.1) is published as a pre-release. Each release
+# holds the zip, the Windows installer and the Velopack packages that installed
+# copies update from (fypa/updates.py).
 #
 # The zip is named after the tag (FYPA_v1.6.0.zip) - the underscore matches
 # every release published so far and the filename the README tells users to
@@ -15,19 +19,29 @@ on:
   push:
     tags: ["v*"]
 
+# The job that runs the repository's code can only read; the one that can
+# publish runs none of it.
 permissions:
-  # Needed to create the release and upload the zip asset.
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  build-and-release:
+  build:
     # Same platform rationale as ci.yml - Windows is FYPA's target platform
     # and the platform the PyInstaller spec is written for.
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@v6
@@ -50,11 +64,11 @@ jobs:
         run: uv run pytest
 
       - name: Stamp version from tag
-        # The built exe reports the release version instead of the source-tree value.
-        # Build-time only - nothing is committed back to the repo.
-        run: |
-          $tag = "${{ github.ref_name }}"
-          (Get-Content fypa/cli.py) -replace '^__version__ = .*', "__version__ = `"$tag`"" | Set-Content fypa/cli.py
+        # The built exe reports the release version instead of the source-tree
+        # value. Build-time only - nothing is committed back to the repo. Stops
+        # on a tag that is not a version such as v2.9.1 or v2.10.0-rc.1.
+        id: version
+        run: uv run python packaging/release_version.py tag
 
       - name: Build (PyInstaller)
         run: uv run pyinstaller packaging/FYPA.spec
@@ -63,12 +77,74 @@ jobs:
         run: Copy-Item README.md dist/FYPA/README.md
 
       - name: Create zip
-        run: Compress-Archive -Path dist/FYPA -DestinationPath "dist/FYPA_${{ github.ref_name }}.zip"
+        run: Compress-Archive -Path dist/FYPA -DestinationPath "dist/FYPA_$env:GITHUB_REF_NAME.zip"
+
+      - name: Hand the build to the publish job
+        uses: actions/upload-artifact@v4
+        with:
+          name: build
+          path: dist/FYPA_*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  publish:
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      # Create the release and upload its files.
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VPK_TOKEN: ${{ github.token }}
+      REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+      VERSION: ${{ needs.build.outputs.version }}
+      PRERELEASE: ${{ needs.build.outputs.prerelease }}
+
+    steps:
+      - name: Get the build
+        uses: actions/download-artifact@v4
+        with:
+          name: build
+
+      - name: Install vpk (Velopack)
+        # Keep the version equal to velopack's in pyproject.toml.
+        run: dotnet tool install vpk --version 1.2.161 --tool-path vpk
+
+      - name: Write the release notes
+        # From the pull requests merged since the last tag. The update prompt
+        # shows them too, so they go into the package.
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh api "repos/$env:GH_REPO/releases/generate-notes" -f "tag_name=$env:GITHUB_REF_NAME" --jq .body > notes.md
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Get the previous packages
+        # Only used to make a small delta package. The first release with an
+        # installer has none, which is fine.
+        continue-on-error: true
+        run: |
+          $pre = @(if ($env:PRERELEASE -eq 'true') { '--pre' })
+          ./vpk/vpk download github --repoUrl $env:REPO_URL --channel win --outputDir releases @pre
+
+      - name: Pack the installer and update packages
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Expand-Archive "FYPA_$env:GITHUB_REF_NAME.zip" -DestinationPath app
+          ./vpk/vpk pack --packId Anarthrous.FYPA --packVersion $env:VERSION --packDir app/FYPA --mainExe FYPA.exe --packTitle FYPA --packAuthors Anarthrous --icon app/FYPA/_internal/assets/icon.ico --releaseNotes notes.md --channel win --noPortable --outputDir releases
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Publish GitHub release
-        # `gh` is preinstalled on GitHub runners. --generate-notes builds the
-        # changelog from merged PRs since the last tag. Add --draft here if
-        # you'd rather review the release before it goes public.
-        run: gh release create "${{ github.ref_name }}" "dist/FYPA_${{ github.ref_name }}.zip" --title "FYPA ${{ github.ref_name }}" --generate-notes
-        env:
-          GH_TOKEN: ${{ github.token }}
+        # A draft until every file is in place, so nobody is offered half a
+        # release. Leave out the last command to review it before it goes public.
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:GITHUB_REF_NAME
+          $pre = @(if ($env:PRERELEASE -eq 'true') { '--pre' })
+          ./vpk/vpk upload github --repoUrl $env:REPO_URL --channel win --outputDir releases --tag $tag --releaseName "FYPA $tag" @pre
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          gh release upload $tag "FYPA_$tag.zip"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          gh release edit $tag --notes-file notes.md "--prerelease=$env:PRERELEASE" --draft=false
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

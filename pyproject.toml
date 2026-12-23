@@ -75,6 +75,9 @@ dependencies = [
     "cryptography==44.0.2",
     # --- Frameless window: the menu bar in the title bar (viewer/title_bar.py, from FYTA) ---
     "pysidesix-frameless-window==0.8.2",
+    # --- Windows installer and in-app updates (trial; see fypa/updates.py) ---
+    # Used only by a frozen Windows build. A source checkout runs without it.
+    "velopack==1.2.161; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
@@ -188,4 +191,5 @@ allowed-unresolved-imports = [
     "lxml.**",
     "lxml.etree",
     "pynavlib.**",
+    "velopack.**",
 ]

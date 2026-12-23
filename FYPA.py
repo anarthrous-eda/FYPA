@@ -2,7 +2,7 @@
 """FYPA launcher shim.
 
 The implementation lives in the :mod:`fypa` package - see ``fypa/cli.py`` and
-its sibling modules. This three-line shim stays at the repository root so that
+its sibling modules. This small shim stays at the repository root so that
 ``python FYPA.py <subcommand> ...``, the PyInstaller spec
 (``packaging/FYPA.spec``) and the Altium launcher (``packaging/Run_FYPA.pas``)
 keep working unchanged while the modules themselves are tidied away under
@@ -19,6 +19,14 @@ if __name__ == "__main__":
     import multiprocessing
 
     multiprocessing.freeze_support()
+
+    # An installed build is also started by its installer, to finish an
+    # install, update or uninstall. Answer that before loading the program.
+    # After freeze_support(), so solver worker processes never get here.
+    if sys.platform == "win32" and getattr(sys, "frozen", False):
+        from fypa.updates import run_startup_hook
+
+        run_startup_hook()
 
     from fypa.cli import main
 

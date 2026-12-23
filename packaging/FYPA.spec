@@ -143,6 +143,8 @@ a = Analysis(
         'fypa.kicad.extract',
         'fypa.kicad.sexpr',
         'fypa.design_source',
+        # Installer / updater, imported inside functions in fypa/updates.py.
+        'velopack', 'velopack.velopack',
     ] + _altium_monkey_submodules,
     hookspath=[],
     hooksconfig={},

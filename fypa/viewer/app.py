@@ -102,6 +102,8 @@ def main(solution, warnings_list=None, metadata=None,
                                                   new_design=True),
         )
     if owns_app:
+        from fypa.viewer.update_ui import update_session
+        update_session().start_automatic()
         code = app.exec()
         # `FYPA gui <PrjPcb>` used to raise SystemExit(1) from _solve_loaded on
         # a failed load/solve. That now happens on a worker thread inside the

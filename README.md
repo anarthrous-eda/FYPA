@@ -43,15 +43,35 @@ Altium project files.
 
 ## Download
 
-Windows, no Python needed. Get `FYPA_v<version>.zip` from the
-[latest release](https://github.com/anarthrous-eda/FYPA/releases/latest),
-extract it somewhere permanent, and double-click `FYPA.exe`.
+Windows, no Python needed. Get `Anarthrous.FYPA-win-Setup.exe` from the
+[latest release](https://github.com/anarthrous-eda/FYPA/releases/latest) and
+run it. It installs FYPA for your user account, without administrator rights,
+and adds shortcuts to the desktop and Start menu.
 
-- On first launch Windows SmartScreen shows a blue warning: click
-  **More info**, then **Run anyway**. The exe is unsigned; this is a one-time
-  prompt per machine.
-- Keep `FYPA.exe` and the `_internal\` folder together. Make a desktop
-  shortcut rather than moving the exe.
+- Windows SmartScreen may show a blue warning, because the installer is
+  unsigned: click **More info**, then **Run anyway**.
+- To uninstall, use *Windows Settings > Apps > Installed apps*. Your settings,
+  cached solves and example copies stay.
+
+**Updates.** An installed FYPA looks for a new version on GitHub at most once
+a day, and asks before it downloads or installs anything. *Help > Check for
+updates* looks straight away. *Settings > Updates* turns the automatic check
+off and picks the channel:
+
+| Channel | You are offered |
+|---------|-----------------|
+| Stable (the default) | Finished releases |
+| Pre-release | Test versions of the next release, and finished releases |
+| Latest commit | A build of the newest code that passed the tests. It can be unfinished, and each update downloads the whole program |
+
+After you move to a channel whose newest version is older than yours, *Check
+for updates* offers to go back to it. FYPA doesn't update while a solve is
+running or another FYPA window is open, and asks about unsaved changes first.
+
+**Without installing.** `FYPA_v<version>.zip` on the same page is the same
+program: extract it somewhere permanent and double-click `FYPA.exe`. Keep
+`FYPA.exe` and the `_internal\` folder together. This copy doesn't update
+itself.
 
 On Linux or macOS, or to work on the code, see
 [Running from source](#running-from-source).
@@ -268,7 +288,9 @@ finds one beside the board). Use the `.PrjPcb` whenever you have it.
 
 ## Solve cache
 
-The GUI saves the solved board in `.cache/<project>_<hash>/solve.pkl`.
+The GUI saves the solved board in `<project>_<hash>/solve.pkl` in its cache
+folder: `%LOCALAPPDATA%\FYPA\cache` for `FYPA.exe`, `.cache/` in the tool
+folder when run from source.
 It checks the project files, setup, variant, solve settings (including
 quality) and solver source fingerprints before reusing the result.
 Loading large saved boards can still take a few seconds.
@@ -284,8 +306,8 @@ To force a fresh solve, pass `--no-cache`:
 python FYPA.py gui YourBoard.PrjPcb --no-cache
 ```
 
-To clear all cached solutions, delete the `.cache/` directory inside
-the tool folder - they'll regenerate on the next run.
+To clear all cached solutions, delete that cache folder - they'll
+regenerate on the next run.
 
 ## Launching directly from Altium
 

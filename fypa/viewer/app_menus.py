@@ -34,9 +34,10 @@ _GITHUB_URL: str = "https://github.com/anarthrous-eda/FYPA"
 def _open_log_file(parent: QWidget) -> None:
     """Help > Open Log - open FYPA's log file with the OS default handler.
 
-    The path comes from :data:`fypa.cli._LOG_FILE`, which is anchored next to
-    FYPA.exe in a PyInstaller build and in the source tree's ``log/`` folder
-    in a dev checkout - so this works identically either way."""
+    The path comes from :data:`fypa.cli._LOG_FILE`, which is in the
+    user's own FYPA folder (``%LOCALAPPDATA%\\FYPA\\log``) in a PyInstaller
+    build and in the source tree's ``log/`` folder in a dev checkout - so this
+    works identically either way."""
     try:
         from fypa.cli import _LOG_FILE
         log_path = Path(_LOG_FILE)
@@ -194,7 +195,7 @@ def _build_design_menu(window) -> None:
 
 
 def _build_help_menu(window) -> None:
-    """Add a Help menu (Open Log / About) to *window*'s menu bar.
+    """Add a Help menu (Open Log / Check for updates / About) to *window*'s menu bar.
 
     Shared by :class:`LauncherWindow` and :class:`PdnViewer` so both show
     the same Help entries immediately after their File menu."""
@@ -206,6 +207,16 @@ def _build_help_menu(window) -> None:
     )
     open_log.triggered.connect(lambda: _open_log_file(window))
     help_menu.addAction(open_log)
+
+    updates = QAction("Check for &updates…", window)
+    updates.setStatusTip("See whether a newer version of FYPA is available.")
+
+    def _check_updates() -> None:
+        from fypa.viewer.update_ui import update_session
+        update_session().check_now(window)
+
+    updates.triggered.connect(_check_updates)
+    help_menu.addAction(updates)
 
     about = QAction("&About", window)
     about.setStatusTip("Version information and a link to the project page.")

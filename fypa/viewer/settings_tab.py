@@ -354,7 +354,8 @@ class _SettingsTabMixin:
         pages = {}
         names = [("appearance", "Appearance"), ("display", "Display"),
                  ("general", "General"), ("solver", "Solver"),
-                 ("part", "Capacitor part number"), ("share", "Share settings")]
+                 ("part", "Capacitor part number"), ("updates", "Updates"),
+                 ("share", "Share settings")]
         if launcher:
             # Before a design is open, the defaults it will start from are
             # the first thing to choose.
@@ -402,6 +403,10 @@ class _SettingsTabMixin:
 
         # ----- Share settings (export / import a settings file) -----
         add("share", self._build_settings_file_box())
+
+        # ----- Updates (channel, automatic check) -----
+        from fypa.viewer.update_ui import build_update_settings_box
+        add("updates", build_update_settings_box(self))
 
         # ----- Appearance group -----
         add("appearance", self._build_appearance_settings_box())
@@ -1001,7 +1006,7 @@ class _SettingsTabMixin:
             "the same settings on another computer or across a team: theme "
             "and mode, view options, notices, capacitor part number names, "
             "table export, Topology view options and the solve choices. Not "
-            "recent projects or the settings tuned to this computer (mesh "
+            "recent projects, the update channel or the settings tuned to this computer (mesh "
             "workers, solver timeout, high-quality zoom). You see what an "
             "import changes before it does.")
         note.setWordWrap(True)

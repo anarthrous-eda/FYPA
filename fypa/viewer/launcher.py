@@ -372,7 +372,7 @@ class LauncherWindow(_SettingsTabMixin, TitledWindow):
         present (:mod:`fypa.examples`) below *button*."""
         from PySide6.QtWidgets import QMenu
 
-        from fypa.examples import example_designs
+        from fypa.examples import example_designs, working_copy
         examples = example_designs()
         if not examples:
             QMessageBox.information(
@@ -389,7 +389,14 @@ class LauncherWindow(_SettingsTabMixin, TitledWindow):
                if button is not None else self.mapToGlobal(self.rect().center()))
         chosen = menu.exec(pos)
         if chosen is not None:
-            _open_altium_project_at(self, Path(str(chosen.data())), None)
+            try:
+                path = working_copy(Path(str(chosen.data())))
+            except OSError as e:
+                QMessageBox.warning(
+                    self, "Examples",
+                    f"Couldn't make a copy of the example to open:\n\n{e}")
+                return
+            _open_altium_project_at(self, path, None)
 
     def _on_solve_cancelled(self) -> None:
         """User clicked Cancel on the solve progress dialog. Forcibly kill
