@@ -201,7 +201,11 @@ idle: FYPA can't see from outside whether that one has unsaved changes. A
 process it can't identify counts as one too.
 
 Velopack can't stop a download once it has started, so the download runs in a
-process of its own, which Cancel ends.
+process of its own, which Cancel ends. Its own progress is coarse (steps of 5 %,
+and for deltas nothing until each one is complete), so `updates._Meter` reads the
+size of the `.partial` file it writes in the install's `packages` folder. That
+gives the amount, speed and time left in the window. The window says *Preparing*
+once everything has arrived and Velopack rebuilds the package from the deltas.
 
 The Velopack package ID is `Anarthrous.FYPA`. **Never change it to `FYPA`**:
 the package is installed in `%LOCALAPPDATA%\<package ID>` and uninstalling
