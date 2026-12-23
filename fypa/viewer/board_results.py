@@ -17,6 +17,7 @@ class BoardResults(QFrame):
         self.rows = []
         self.nodes = {}
         self.source = None
+        self.node_rows = None
         self.warning = ""
         self.choice = QComboBox()
         self.choice.setMinimumContentsLength(12)
@@ -64,6 +65,7 @@ class BoardResults(QFrame):
         if not show:
             self.nodes.clear()
             self.source = None
+            self.node_rows = None
             self.rows.clear()
             return
         cache = self.w._marker_hover_index_cache or {}
@@ -75,12 +77,16 @@ class BoardResults(QFrame):
             if info.get("thermal_converged") is False:
                 self.warning += "Thermal solve did not converge. "
         rows = cache.get("rows", [])
-        if self.source is not rows:
+        # Two inputs: the markers on show, and the node rows, which are rebuilt
+        # when "Reference to source return" is toggled.
+        shown = self.rows if self.source is rows else [
+            r for r in rows if r.get("role") in ("SOURCE", "SINK")]
+        node_rows = self.w._get_or_compute_node_rows() if shown else None
+        if self.source is not rows or self.node_rows is not node_rows:
             self.source = rows
-            self.rows = [r for r in rows if r.get("role") in ("SOURCE", "SINK")]
-            self.nodes = (
-                {_key(r): r for r in self.w._get_or_compute_node_rows()} if self.rows else {}
-            )
+            self.node_rows = node_rows
+            self.rows = shown
+            self.nodes = {_key(r): r for r in node_rows or ()}
             prev = self.choice.currentText()
             with QSignalBlocker(self.choice):
                 self.choice.clear()
@@ -113,6 +119,11 @@ class BoardResults(QFrame):
                     rows = self.w._scenario_base_rows()
                 earlier = next((row for row in rows if _key(row) == _key(r)), {})
                 before, after = earlier.get("voltage"), node.get("voltage")
+                mesh = self.w._scenario_mesh
+                if before is not None and mesh is not None and self.w._source_ref_on():
+                    # The scenario tables hold absolute voltages; ``after``
+                    # is already on the Board's reference.
+                    before -= mesh._source_return_offsets().get(net, 0.0)
                 if before is not None and after is not None:
                     parts.extend((f"{'Reference' if ref else 'Base'} {before:.5g} V", f"Scenario {after:.5g} V",
                                   f"Δ {(after - before) * 1000:+.4g} mV"))
