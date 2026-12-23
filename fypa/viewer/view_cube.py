@@ -246,6 +246,11 @@ class ViewCube(QWidget):
         self.update()
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        if self._pressed is None and event.buttons():
+            # A drag the board took the press of (pan, orbit or zoom).
+            self._set_hover(None)
+            event.ignore()
+            return
         target = self.target_at(event.position())
         self._set_hover(target)
         if target is None:
@@ -263,8 +268,13 @@ class ViewCube(QWidget):
         self._pressed = target
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        if self._pressed is None or event.button() != Qt.MouseButton.LeftButton:
+            # Qt sends the release here, but the board had the press: without
+            # its release the board's drag never ends.
+            event.ignore()
+            return
         pressed, self._pressed = self._pressed, None
-        if pressed is not None and self.target_at(event.position()) == pressed:
+        if self.target_at(event.position()) == pressed:
             self.activate(pressed)
 
     # --- painting -------------------------------------------------------------

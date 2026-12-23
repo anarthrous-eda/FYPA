@@ -92,11 +92,16 @@ class SwipeHandle(QAbstractSlider):
         if self.isSliderDown():
             dx = event.globalPosition().x() - self._origin
             self.setValue(self._start + round(dx * self.maximum() / max(1, self.canvas.width())))
+        elif event.buttons():
+            event.ignore()  # A pan or zoom: the canvas had the press.
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
             self.mouseMoveEvent(event)
             self.setSliderDown(False)
+            event.accept()
+        else:
+            event.ignore()  # Or the canvas's pan or zoom never ends.
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:

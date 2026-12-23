@@ -172,6 +172,70 @@ def test_off_board_press_falls_back_to_the_target_depth(qapp):
     assert _screen_of(g, p) == pytest.approx((250.0, 150.0), abs=PX_TOL)
 
 
+@pytest.fixture(params=["cube", "swipe"])
+def overlay(gl, request):
+    """A control drawn over the board view, and a point on it (viewer px):
+    the view cube in 3D, the comparison divider in 2D."""
+    from types import SimpleNamespace
+
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QAction
+
+    from fypa.viewer.swipe import SwipeHandle
+    from fypa.viewer.view_cube import ViewCube
+
+    gl.show()
+    if request.param == "cube":
+        action = QAction(gl, checkable=True, checked=True)
+        w = ViewCube(SimpleNamespace(_gl_viewer=gl, view_3d_box=action))
+        at = w._centre().toPoint()
+        assert w.target_at(w._centre()) is not None
+    else:
+        gl.set_view_mode("2d")
+        w = SwipeHandle(gl)
+        w.show_split(True)
+        at = QPoint(w._line, w._y)
+    start = w.mapTo(gl, at)
+    assert gl.childAt(start) is w
+    yield w, start
+    gl.close()
+
+
+def _view(gl):
+    return (*gl.view_angles(), *gl._cam_target, gl._cam_distance,
+            gl._view_center_x, gl._view_center_y, gl._mm_per_pixel)
+
+
+@pytest.mark.parametrize("button, shift", [
+    ("RightButton", True), ("RightButton", False), ("MiddleButton", False)],
+    ids=["orbit", "pan", "zoom"])
+def test_a_drag_begun_on_an_overlay_moves_the_view_and_ends(gl, overlay, button, shift):
+    """The view gets the press, so it must get the moves and the release
+    too: without the release it went on turning with no button held."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtTest import QTest
+
+    qt = _qt()
+    _w, start = overlay
+    btn = getattr(qt, button)
+    mods = qt.ShiftModifier if shift else qt.NoModifier
+    # Through the window, as real input is, so Qt picks the receiver.
+    window = gl.windowHandle()
+    QTest.mousePress(window, btn, mods, start)
+    pressed = _view(gl)
+    QTest.mouseMove(window, start + QPoint(-6, -6))      # still over it
+    QTest.mouseMove(window, start + QPoint(-12, -12))
+    near = _view(gl)
+    assert near != pytest.approx(pressed)
+    QTest.mouseMove(window, QPoint(60, 60))
+    QTest.mouseRelease(window, btn, mods, QPoint(60, 60))
+    dragged = _view(gl)
+    assert dragged != pytest.approx(near)
+    QTest.mouseMove(window, QPoint(120, 90))
+    QTest.mouseMove(window, QPoint(200, 140))
+    assert _view(gl) == pytest.approx(dragged)
+
+
 def _qt():
     from PySide6.QtCore import Qt
     return Qt
