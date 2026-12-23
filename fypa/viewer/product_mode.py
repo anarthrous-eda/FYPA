@@ -10,6 +10,8 @@ last used in and says so when it is opened in the other one.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import QMenu, QToolButton
@@ -172,37 +174,64 @@ _MODE_ART = {
 }
 
 
-def svg_pixmap(name: str, width: int):
-    """Render ``assets/<name>`` at ``width`` px (aspect kept, high-DPI
-    sharp). ``None`` when the file or the SVG module is missing. The mode
-    artwork is plain SVG (no clip paths), which QSvgRenderer draws
-    faithfully."""
-    from pathlib import Path
+ASSETS = Path(__file__).resolve().parents[2] / "assets"
+# Each picture's width on the card, in px.
+CARD_ART_WIDTHS = {"mark_dc.svg": 40, "mark_ac.svg": 40,
+                   "hero_dc.svg": 230, "hero_ac.svg": 230}
+# The PNGs are this many times larger, so they stay sharp on a 400 % display.
+CARD_ART_SCALE = 4
+CARD_ART_HASH_KEY = "Source SHA-256"
 
-    from PySide6.QtCore import QRectF, QSize
-    from PySide6.QtGui import QGuiApplication, QPainter, QPixmap
+
+def card_art_hash(svg: Path) -> str:
+    """The hash of *svg* that its PNG carries, whatever its line endings."""
+    import hashlib
+    return hashlib.sha256(svg.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def draw_svg(path: Path, width: int):
+    """*path* drawn ``width`` px wide (aspect kept) as a QImage, or ``None``
+    when the file or the SVG module is missing. The mode artwork is plain SVG
+    (no clip paths), which QSvgRenderer draws faithfully."""
+    from PySide6.QtCore import QRectF
+    from PySide6.QtGui import QImage, QPainter
 
     try:
         from PySide6.QtSvg import QSvgRenderer
     except ImportError:
         return None
-    path = Path(__file__).resolve().parents[2] / "assets" / name
     if not path.is_file():
         return None
     r = QSvgRenderer(str(path))
-    if not r.isValid():
-        return None
     size = r.defaultSize()
-    if size.width() <= 0:
+    if not r.isValid() or size.width() <= 0:
         return None
     h = round(width * size.height() / size.width())
+    image = QImage(width, h, QImage.Format_ARGB32_Premultiplied)
+    image.fill(Qt.transparent)
+    p = QPainter(image)
+    r.render(p, QRectF(0, 0, width, h))
+    p.end()
+    return image
+
+
+def card_pixmap(name: str):
+    """The mode-card picture ``assets/<name>`` at its width on the card,
+    high-DPI sharp. Read from the PNG ``tools/build_card_art.py`` drew, which
+    is far quicker than drawing the SVG; from the SVG if that is missing."""
+    from PySide6.QtGui import QGuiApplication, QImage, QPixmap
+
     app = QGuiApplication.instance()
     dpr = app.devicePixelRatio() if app is not None else 1.0
-    pm = QPixmap(QSize(round(width * dpr), round(h * dpr)))
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    r.render(p, QRectF(0, 0, width * dpr, h * dpr))
-    p.end()
+    width = round(CARD_ART_WIDTHS[name] * dpr)
+    image = QImage(str(ASSETS / name.replace(".svg", ".png")))
+    if image.isNull():
+        image = draw_svg(ASSETS / name, width)
+        if image is None:
+            return None
+    else:
+        image = image.scaledToWidth(width, Qt.SmoothTransformation)
+    pm = QPixmap.fromImage(image)
     pm.setDevicePixelRatio(dpr)
     return pm
 
@@ -237,7 +266,7 @@ def build_mode_cards(parent, on_change=None, buttons=(), more=None):
             lay.setContentsMargins(12, 10, 12, 10)
             head = QHBoxLayout()
             mark_name, hero_name, blurb = _MODE_ART[mode]
-            mark = svg_pixmap(mark_name, 40)
+            mark = card_pixmap(mark_name)
             if mark is not None:
                 ml = QLabel()
                 ml.setPixmap(mark)
@@ -247,7 +276,7 @@ def build_mode_cards(parent, on_change=None, buttons=(), more=None):
                                 f" font-size: 13pt; }}")
             head.addWidget(title, 1)
             lay.addLayout(head)
-            hero = svg_pixmap(hero_name, 230)
+            hero = card_pixmap(hero_name)
             if hero is not None:
                 hl = QLabel()
                 hl.setPixmap(hero)

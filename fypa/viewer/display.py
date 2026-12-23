@@ -9,6 +9,7 @@ import numpy as np
 
 from fypa.altium_geometry import volume_current_density
 from fypa.lean_solution import current_density_power
+from fypa.viewer.display_defaults import _DISPLAY_PERCENTILE_HIGH, _VIA_CURRENT_WARN_A  # noqa: F401 - re-exported
 
 
 # Modes the viewer offers. Each is (label, unit, derive_fn). The derive_fn
@@ -134,14 +135,6 @@ _LOG_SCALE_DECADES: float = 6.0
 
 
 
-# Per-via segment current that earns a warning highlight in the Vias tab.
-# 1 A through a single 0.6 mm plated through-hole on 1 oz copper is roughly
-# where IPC-2152 derating starts to bite (~30°C rise depending on plating
-# thickness). Tune to taste.
-_VIA_CURRENT_WARN_A: float = 1.0
-
-
-
 # Conductive-fill override mode → human-readable phrase for the Physics-
 # constants report (mirrors loader.SolveSettings.conductive_fill_mode).
 _FILL_MODE_REPORT_LABELS: dict[str, str] = {
@@ -149,14 +142,6 @@ _FILL_MODE_REPORT_LABELS: dict[str, str] = {
     "all": "override: all vias forced filled",
     "none": "override: no vias filled",
 }
-
-
-
-# Percentile used to clip outliers in the default display range. P99 means
-# the worst 1% of vertices are above the auto-clamp top. Most FEM spikes
-# affect << 1% of vertices, so this gives a useful default scale on the
-# rest of the board.
-_DISPLAY_PERCENTILE_HIGH: float = 99.0
 
 
 

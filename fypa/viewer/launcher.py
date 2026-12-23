@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fypa import startup
 from fypa.viewer.title_bar import TitledWindow
 from fypa.viewer.app_menus import _build_help_menu, product_title_html
 from fypa.viewer.assets import (
@@ -27,12 +28,7 @@ from fypa.viewer.assets import (
     _set_window_aumid,
     fypa_wordmark_pixmap,
 )
-from fypa.viewer.diagnostics import (
-    _maybe_warn_needs_directives,
-)
-from fypa.viewer.display import _DISPLAY_PERCENTILE_HIGH, _VIA_CURRENT_WARN_A
-from fypa.viewer.gerber_import import run_gerber_import_with_progress
-from fypa.viewer.gerber_import_wizard import run_gerber_import_wizard
+from fypa.viewer.display_defaults import _DISPLAY_PERCENTILE_HIGH, _VIA_CURRENT_WARN_A
 from fypa.viewer.prefs import (
     _record_recent_altium_from_metadata,
     load_auto_solve_on_import,
@@ -59,12 +55,13 @@ from fypa.viewer.settings_tab import _SettingsTabMixin
 from fypa.viewer.solve_worker import _abort_solve_worker, _SolveProgressUpdater
 from fypa.viewer.theme import _file_dialog_options, _T, current_theme_mode
 from fypa.viewer.widgets import _esc
-from fypa.viewer.window import PdnViewer
 
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from fypa.altium.loader import SolveSettings
     from fypa.viewer.solve_worker import _SolveWorker
+    from fypa.viewer.window import PdnViewer
 
 
 class LauncherWindow(_SettingsTabMixin, TitledWindow):
@@ -74,9 +71,14 @@ class LauncherWindow(_SettingsTabMixin, TitledWindow):
     Recent panel down the left edge (:mod:`fypa.viewer.recent_panel`). Picking a project runs the same solve worker the main
     viewer uses; on success, a real :class:`PdnViewer` opens and this
     launcher closes itself.
+
+    This module imports nothing heavy at the top: the window opens before the
+    solver and the viewer are loaded (:mod:`fypa.startup`).
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, defer_settings: bool = False) -> None:
+        """*defer_settings*: leave the Settings tab, which needs the solver's
+        modules, empty until :meth:`fill_settings_tab`."""
         super().__init__()
         self.setWindowTitle("FYPA")
         icon = _load_app_icon()
@@ -92,10 +94,8 @@ class LauncherWindow(_SettingsTabMixin, TitledWindow):
         # design-only sections (Project/PcbDoc labels, stackup, Re-run /
         # Reload actions). The next import starts from Settings > Solver's
         # defaults for new designs, kept in step as they change there.
-        from fypa.altium.loader import SolveSettings as _SolveSettings
-        from fypa.viewer.prefs import new_design_solve_defaults
         self._settings_launcher_mode = True
-        self._solve_settings = _SolveSettings(**new_design_solve_defaults())
+        self._solve_settings: SolveSettings | None = None
         self.metadata = None
         self._loaded_project = None
         self._gl_viewer = None
@@ -108,7 +108,11 @@ class LauncherWindow(_SettingsTabMixin, TitledWindow):
         # sections (see _SettingsTabMixin._build_settings_tab, launcher mode).
         self.tabs = QTabWidget(self)
         self.tabs.addTab(self._build_home_tab(), "Home")
-        self.tabs.addTab(self._build_settings_tab(), "Settings")
+        self._settings_placeholder: QWidget | None = QWidget(self)
+        self.tabs.addTab(self._settings_placeholder, "Settings")
+        if not defer_settings:
+            self.fill_settings_tab()
+        self.tabs.currentChanged.connect(self._on_tab_changed)
         self._style_launcher_tabs()
         self.setCentralWidget(self.tabs)
 
@@ -118,6 +122,28 @@ class LauncherWindow(_SettingsTabMixin, TitledWindow):
         self._solve_worker: _SolveWorker | None = None
         self._solve_progress_dlg: QProgressDialog | None = None
         self._solve_progress_updater: _SolveProgressUpdater | None = None
+
+    def fill_settings_tab(self) -> None:
+        """Build the Settings tab, once."""
+        placeholder = self._settings_placeholder
+        if placeholder is None:
+            return
+        self._settings_placeholder = None
+        from fypa.altium.loader import SolveSettings
+        from fypa.viewer.prefs import new_design_solve_defaults
+        self._solve_settings = SolveSettings(**new_design_solve_defaults())
+        page = self._build_settings_tab()
+        index = self.tabs.indexOf(placeholder)
+        current = self.tabs.currentIndex()
+        self.tabs.removeTab(index)
+        placeholder.deleteLater()
+        self.tabs.insertTab(index, page, "Settings")
+        self.tabs.setCurrentIndex(current)
+
+    def _on_tab_changed(self, index: int) -> None:
+        if (self._settings_placeholder is not None
+                and self.tabs.widget(index) is self._settings_placeholder):
+            startup.finish_loading()
 
     def _style_launcher_tabs(self) -> None:
         """Open-tab bar in the neutral APP-group colour, as Settings / Help
@@ -320,6 +346,8 @@ class LauncherWindow(_SettingsTabMixin, TitledWindow):
         render + geometry build on a background worker with its progress
         on the Review step; on success the viewer opens and the launcher
         closes."""
+        startup.finish_loading()
+        from fypa.viewer.gerber_import_wizard import run_gerber_import_wizard
         if _any_gerber_import_running():
             QMessageBox.information(
                 self, "Import already running",
@@ -336,6 +364,8 @@ class LauncherWindow(_SettingsTabMixin, TitledWindow):
     def _start_gerber_import(self, result, pseudo) -> None:
         """Run the off-thread half of a Gerber import for already-chosen
         inputs (replayed from a Recent entry) behind a progress dialog."""
+        startup.finish_loading()
+        from fypa.viewer.gerber_import import run_gerber_import_with_progress
         if _any_gerber_import_running():
             QMessageBox.information(
                 self, "Import already running",
@@ -469,6 +499,7 @@ class LauncherWindow(_SettingsTabMixin, TitledWindow):
         # wizard the user picks doesn't open underneath the notices above.
         # A setup restored from beside the design (or one that couldn't be)
         # replaces the chooser.
+        from fypa.viewer.diagnostics import _maybe_warn_needs_directives
         from fypa.viewer.setup_restore import adopt_restored_setup
         if not (new_win is not None
                 and adopt_restored_setup(new_win, metadata, new_solution)):
@@ -489,6 +520,7 @@ class LauncherWindow(_SettingsTabMixin, TitledWindow):
                                loaded_project=None,
                                project=None,
                                project_path=None) -> PdnViewer | None:
+        from fypa.viewer.window import PdnViewer
         try:
             kwargs = {"metadata": metadata}
             if initial_settings is not None:

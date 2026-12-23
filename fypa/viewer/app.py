@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import logging
 import sys
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
+from fypa import startup
+from fypa.surface_format import _install_default_surface_format
 from fypa.viewer.assets import (
     _force_native_window_icon,
     _load_app_icon,
@@ -14,10 +16,55 @@ from fypa.viewer.assets import (
 from fypa.viewer.cuda_settings import cuda_session
 from fypa.viewer.launcher import LauncherWindow
 from fypa.viewer.prefs import _apply_performance_prefs
-from fypa.viewer.project_open import _schedule_cli_altium_import
 from fypa.viewer.theme import apply_app_theme, load_saved_theme_mode
 from fypa.viewer.wheel_guard import install_wheel_guard
-from fypa.viewer.window import PdnViewer
+
+
+# Time for the launcher to draw itself before imports compete with it.
+_LOAD_DELAY_MS = 50
+_LOAD_POLL_MS = 50
+
+
+def _preload_reader() -> None:
+    """Import the Altium reader while the launcher waits for a choice."""
+    from PySide6.QtCore import QTimer
+
+    from fypa.altium.extract import preload_altium_reader
+    QTimer.singleShot(0, preload_altium_reader)
+
+
+def _load_behind(win: LauncherWindow) -> None:
+    """Load the solver and the viewer while *win* is already on screen."""
+    from PySide6.QtCore import QTimer
+
+    def loaded() -> None:
+        if startup.load_error is not None:
+            QMessageBox.critical(
+                win, "FYPA couldn't start",
+                "Part of FYPA could not be loaded, so it can't open designs. "
+                f"Reinstalling it may help.\n\n{startup.load_error}\n\n"
+                f"Log: {startup.log_file()}")
+            win.close()
+            return
+        _apply_performance_prefs()
+        win.fill_settings_tab()
+        _preload_reader()
+
+    timer = QTimer(win)
+    timer.setInterval(_LOAD_POLL_MS)
+
+    def poll() -> None:
+        if not startup.still_loading():
+            timer.stop()
+            startup.finish_loading()
+
+    timer.timeout.connect(poll)
+
+    def start() -> None:
+        startup.load_in_background(loaded)
+        timer.start()
+
+    QTimer.singleShot(_LOAD_DELAY_MS, win, start)
 
 
 def main(solution, warnings_list=None, metadata=None,
@@ -47,6 +94,7 @@ def main(solution, warnings_list=None, metadata=None,
     logging.captureWarnings(True)
     # Windows taskbar grouping - must happen BEFORE any window is shown.
     _set_windows_app_user_model_id()
+    _install_default_surface_format()
     app = QApplication.instance()
     owns_app = app is None
     if owns_app:
@@ -60,19 +108,22 @@ def main(solution, warnings_list=None, metadata=None,
     apply_app_theme(app, load_saved_theme_mode())
     # Apply persisted Performance prefs (fuse backend, mesh workers, solver
     # timeout) to os.environ + pdnsolver before any solve can run.
-    _apply_performance_prefs()
+    # They need the solver: when that loads behind the launcher, they wait
+    # for it (finish_loading, before any design is opened).
+    load_behind = solution is None and owns_app and not startup.is_loaded()
+    if not load_behind:
+        _apply_performance_prefs()
     cuda_session()  # Choose the solve cache before scheduling any import.
     # Application-wide icon (covers Qt's WM_SETICON path).
     icon = _load_app_icon()
     if icon is not None:
         app.setWindowIcon(icon)
     if solution is None:
-        win = LauncherWindow()
-        # Import the Altium reader while the launcher waits for a choice.
-        from PySide6.QtCore import QTimer
-
-        from fypa.altium.extract import preload_altium_reader
-        QTimer.singleShot(0, preload_altium_reader)
+        win = LauncherWindow(defer_settings=load_behind)
+        if load_behind:
+            _load_behind(win)
+        else:
+            _preload_reader()
         if gerber_import_target is not None:
             # Defer the dialog one event-loop tick so the launcher window
             # has a chance to lay out + show before the modal file picker
@@ -81,11 +132,14 @@ def main(solution, warnings_list=None, metadata=None,
             QTimer.singleShot(0, win._on_menu_import_gerber)
         elif altium_import_target is not None:
             from PySide6.QtCore import QTimer
+
+            from fypa.viewer.project_open import _schedule_cli_altium_import
             QTimer.singleShot(
                 0,
                 lambda: _schedule_cli_altium_import(win, altium_import_target),
             )
     else:
+        from fypa.viewer.window import PdnViewer
         win = PdnViewer(solution, metadata=metadata)
     win.show()
     # Belt and braces: also push the .ico directly via WM_SETICON in

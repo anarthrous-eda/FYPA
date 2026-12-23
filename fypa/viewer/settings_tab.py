@@ -22,11 +22,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fypa import startup
 from fypa.viewer import prefs
 from fypa.viewer.heap import all_widgets, top_level_widgets
 from fypa.viewer.page_list import PagedTab
 from fypa.viewer.theme import current_colour_scheme
-from fypa.viewer.display import _DISPLAY_PERCENTILE_HIGH, _VIA_CURRENT_WARN_A
+from fypa.viewer.display_defaults import _DISPLAY_PERCENTILE_HIGH, _VIA_CURRENT_WARN_A
 from fypa.solve_quality import QUALITY_NOTES
 from fypa.viewer.numeric import _numeric_validator, _parse_numeric_text
 from fypa.viewer.prefs import (
@@ -1053,6 +1054,7 @@ class _SettingsTabMixin:
         return start() if callable(start) else ""
 
     def _on_export_settings(self) -> None:
+        startup.finish_loading()
         from fypa.viewer.settings_file_dialog import export_settings_interactive
         path = export_settings_interactive(self, self._settings_start_dir())
         if path is not None:
@@ -1060,6 +1062,7 @@ class _SettingsTabMixin:
             logging.getLogger(__name__).info("Settings exported to %s", path)
 
     def _on_import_settings(self) -> None:
+        startup.finish_loading()
         from fypa.viewer.settings_file_dialog import import_settings_interactive
         done = import_settings_interactive(self, self._settings_start_dir())
         if done is None:

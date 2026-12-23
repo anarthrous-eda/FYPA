@@ -38,6 +38,7 @@ import pickle
 # Re-exported under its old name for existing callers.
 from fypa.pickle_io import GilYieldingWriter as _GilYieldingWriter  # noqa: E402
 
+from fypa import startup
 from fypa.app_dirs import user_data_dir
 from fypa.altium.annotations import _describe_directive, parse_annotations
 from fypa.altium.extract import extract_project, paused_gc
@@ -58,13 +59,8 @@ from pdnsolver import solver as _pdn_solver
 _PKG_DIR: Path = Path(__file__).resolve().parent
 _REPO_ROOT: Path = _PKG_DIR.parent
 
-# Log file location. When frozen by PyInstaller it goes in the user's own
-# FYPA folder (same rationale as _CACHE_DIR below); Help > Open Log opens this
-# same path. In a dev checkout it lives in the source tree's log/ folder.
-if getattr(sys, "frozen", False):
-    _LOG_FILE: Path = user_data_dir() / "log" / "fypa.log"
-else:
-    _LOG_FILE: Path = _REPO_ROOT / "log" / "fypa.log"
+# The log file (:func:`fypa.startup.log_file`); Help > Open Log opens this path.
+_LOG_FILE: Path = startup.log_file()
 
 # The FEM connectivity graph includes lumped elements. A tiny island
 # reached only through a source and a series resistor still needs its
@@ -453,37 +449,8 @@ def _build_parser() -> argparse.ArgumentParser:
 # --- subcommand implementations ----------------------------------------------
 
 def _setup_logging(debug: bool) -> None:
-    logging.basicConfig(
-        level=logging.DEBUG if debug else logging.INFO,
-        format="%(levelname)s %(name)s: %(message)s",
-    )
     global _LOG_FILE
-    try:
-        _LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-        fh = logging.FileHandler(_LOG_FILE, mode="w", encoding="utf-8")
-    except OSError as exc:
-        # The log folder can't be written (a read-only checkout, a locked
-        # profile): log to the temp folder instead of not starting.
-        beside = _LOG_FILE
-        _LOG_FILE = Path(tempfile.gettempdir()) / "FYPA" / "log" / "fypa.log"
-        _LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-        fh = logging.FileHandler(_LOG_FILE, mode="w", encoding="utf-8")
-        logging.getLogger(__name__).warning(
-            "Couldn't write the log at %s (%s).", beside, exc)
-    fh.setLevel(logging.DEBUG)
-    fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
-    logging.getLogger().addHandler(fh)
-    # Route Python warnings.warn() through the logging system so the
-    # padne solver's SolverWarning (e.g. "Ground node current is not zero…")
-    # appears in the log file. Without this, warnings.warn writes only to
-    # stderr and is invisible when running through the GUI.
-    logging.captureWarnings(True)
-    # In-memory mirror of every log record, used by the viewer's Messages
-    # tab. Installed here so solve-time warnings emitted before the
-    # viewer is imported are still captured.
-    from fypa.log_buffer import install as _install_msg_buffer
-    _install_msg_buffer()
-    logging.getLogger(__name__).info("Log file: %s", _LOG_FILE)
+    _LOG_FILE = startup.open_log(_LOG_FILE, debug)
 
 
 def _force_utf8_console() -> None:
@@ -2364,7 +2331,6 @@ def _write_check(data: str, dest: Path | None) -> None:
         print(data)
         return
 
-    import tempfile
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
             mode="w", encoding="utf-8", dir=dest.parent, delete_on_close=False) as f:
@@ -2729,11 +2695,9 @@ def main(argv: list[str] | None = None) -> int:
     if argv is None and len(sys.argv) == 1:
         # No arguments - open the empty viewer launcher so the user can
         # pick a .PrjPcb (or .pkl) from the File menu.
-        _setup_logging(False)
         if not _require_pyside6("gui"):
             return 2
-        from fypa import altium_viewer
-        return altium_viewer.main(None) or 0
+        return startup.show_launcher()
     args = parser.parse_args(argv)
     if (getattr(args, "quality", None) in ("draft", "accurate")
             and (args.mesh_angle is not None or args.mesh_size is not None)):

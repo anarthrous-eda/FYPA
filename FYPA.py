@@ -11,6 +11,11 @@ keep working unchanged while the modules themselves are tidied away under
 import sys
 
 if __name__ == "__main__":
+    from fypa.startup import keep_matplotlib_cache, show_launcher
+
+    # Before freeze_support(), so solver worker processes get it too.
+    keep_matplotlib_cache()
+
     # Required on Windows when frozen with PyInstaller. pdnsolver runs the
     # mesher in a ProcessPoolExecutor; on Windows the workers re-launch this
     # same .exe under the 'spawn' start method, and without freeze_support()
@@ -27,6 +32,10 @@ if __name__ == "__main__":
         from fypa.updates import run_startup_hook
 
         run_startup_hook()
+
+    if len(sys.argv) == 1:
+        # The launcher, without waiting for the solver to load.
+        sys.exit(show_launcher())
 
     from fypa.cli import main
 

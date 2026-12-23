@@ -12,6 +12,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QMessageBox, QProgressDialog
 
+from fypa import startup
 from fypa.viewer.prefs import (
     _remove_recent_project_entry,
     load_adaptive_regulator_gain,
@@ -181,6 +182,7 @@ def _resolve_project_solution_path(proj) -> str | None:
 
 def _open_project_file_at(window, path: Path, *, from_recent: bool = False) -> None:
     """Open a ``.fypa`` at *path* without a file dialog."""
+    startup.finish_loading()
     from fypa.project_file import ProjectFile
 
     def _drop_failed_fypa_recent() -> None:
@@ -274,6 +276,7 @@ def _open_solution_at(window, path: Path, *, from_recent: bool = False) -> None:
 
     A successful load is recorded in the recent list; a failed one opened
     *from* that list drops its entry (same rule as ``.fypa`` files)."""
+    startup.finish_loading()
     recent_entry = {"kind": "solution", "path": str(path)}
 
     def _drop_failed_recent() -> None:
@@ -473,6 +476,7 @@ def _resync_settings_fields(window, values: dict) -> None:
 
 def _schedule_cli_altium_import(window, target: dict) -> None:
     """Apply CLI ``gui`` overrides, then import like File > Open Design."""
+    startup.finish_loading()
     settings = getattr(window, "_solve_settings", None)
     overrides = {
         key: target[key]
@@ -562,6 +566,7 @@ def _open_altium_project_at(
     no-schematic warning. ``ask_board_only=False`` skips both - the command
     line, which logs the same warnings and must never block on a prompt.
     """
+    startup.finish_loading()
     if _reject_if_solve_running(window):
         return
     if _reject_if_background_load_running(window):
@@ -696,6 +701,7 @@ def _gerber_import_inputs_from_recent(entry: dict):
 def _open_recent_gerber(window, entry: dict) -> None:
     """Re-run a recorded Gerber import with its stored layer mapping and
     stackup. Missing files drop the entry (like a missing ``.PrjPcb``)."""
+    startup.finish_loading()
     from fypa.viewer.prefs import recent_gerber_missing_files
     missing = recent_gerber_missing_files(entry)
     if missing:
