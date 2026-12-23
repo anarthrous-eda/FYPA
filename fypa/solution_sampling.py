@@ -224,8 +224,16 @@ class SolutionSampler:
 
 def compute_node_rows(sampler: SolutionSampler,
                       rail_to_members: dict[str, list[str]],
+                      net_offsets: dict[str, float] | None = None,
                       ) -> list[dict]:
     """One row per directive-terminal pin with V / drop / |J| / P.
+
+    ``net_offsets`` (net -> volts) is subtracted from the voltages of those
+    nets' pins, and so from everything worked out from them (worst case,
+    margin, status). The viewer passes its source-return offsets here so
+    the rows read what the Board shows. ``drop`` is a difference between two
+    pins of the solve and never takes the offset: a rail's nets can have
+    different ones.
 
     ``drop`` is voltage minus the rail group's highest directive-pin voltage.
     Current density |J| = sqrt(power_density × sheet conductance) / copper
@@ -309,6 +317,9 @@ def compute_node_rows(sampler: SolutionSampler,
     for prep_idx, prep in enumerate(preps):
         voltage, pd_val, conductance, *heated = samples.get(
             prep_idx, (None, None, 0.0))
+        solved_v = voltage
+        if voltage is not None and net_offsets:
+            voltage -= net_offsets.get(prep["net"], 0.0)
         # After an electro-thermal solve the current density is taken from
         # its own density (see SolutionSampler.sample_batch).
         pd_j = heated[0] if heated else pd_val
@@ -360,6 +371,7 @@ def compute_node_rows(sampler: SolutionSampler,
         row = dict(prep)
         row.update({
             "voltage": voltage,
+            "_solved_v": solved_v,
             "voltage_low": v_low,
             "voltage_high": v_high,
             "power_density": pd_val,
@@ -374,7 +386,7 @@ def compute_node_rows(sampler: SolutionSampler,
     # negative rail from its most negative pin, towards 0 V.
     def _size(r) -> float:
         rng = ranges.get(net_to_rail.get(r["net"]))
-        return (rng.polarity if rng is not None else 1) * r["voltage"]
+        return (rng.polarity if rng is not None else 1) * r["_solved_v"]
 
     rail_max_v: dict[str, float] = {}
     for r in rows:
@@ -389,6 +401,8 @@ def compute_node_rows(sampler: SolutionSampler,
             r["drop"] = None
         else:
             r["drop"] = _size(r) - rail_max_v[rail]
+    for r in rows:
+        del r["_solved_v"]
     return rows
 
 

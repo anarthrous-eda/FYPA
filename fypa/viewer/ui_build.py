@@ -388,7 +388,8 @@ class _UiBuildMixin:
         self.src_ref_box = QCheckBox("Reference to source return")
         self.src_ref_box.setChecked(True)
         self.src_ref_box.setToolTip(
-            "Voltage mode only. On: each net's heatmap is referenced to its "
+            "Applies to the Voltage heatmap, the Results bar and the Nodes "
+            "tab. On: each net is referenced to its "
             "own SOURCE return pin, so it reads the net's true differential "
             "(≤ rail voltage). Off: shows absolute potential referenced "
             "to the single global 0 V point - which can read a fraction of a "
@@ -802,6 +803,8 @@ class _UiBuildMixin:
         # A mode pick turns the Fixes tab's value map off before re-rendering.
         self.mode_combo.currentTextChanged.connect(self._clear_roi_value_map)
         self.mode_combo.currentTextChanged.connect(self._render_with_busy_popup)
+        # Before the render: it refreshes the Results bar from the node rows.
+        self.src_ref_box.toggled.connect(self._on_source_ref_toggled)
         self.src_ref_box.toggled.connect(self._render_with_busy_popup)
         self.via_span_box.toggled.connect(
             lambda _checked: self._refresh_overlay_geometry(
