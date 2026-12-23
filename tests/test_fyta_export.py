@@ -263,15 +263,10 @@ def test_writing_only_what_is_ticked(tmp_path):
 # --- end to end on Sandbox -----------------------------------------------------------
 
 @pytest.fixture(scope="module")
-def sandbox_solve(tmp_path_factory):
-    pytest.importorskip("altium_monkey")
-    if not PRJPCB.exists():
-        pytest.skip(f"example design not present: {PRJPCB}")
-    from fypa.cli import _load_solution_pickle, main
+def sandbox_solve(sandbox_solution_file):
+    from fypa.cli import _load_solution_pickle
 
-    out = tmp_path_factory.mktemp("fyheat") / "sandbox.pkl"
-    assert main(["solve", str(PRJPCB), str(out)]) == 0
-    return _load_solution_pickle(out)
+    return _load_solution_pickle(sandbox_solution_file)
 
 
 def test_sandbox_energy_balance_and_loads(sandbox_solve, tmp_path):

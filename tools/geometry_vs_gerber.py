@@ -297,11 +297,12 @@ def _worst_outside(pieces: Any, other: Any) -> tuple[float, tuple[float, float] 
     """Largest distance from a point of ``pieces`` to ``other``: how far
     ``other`` must grow to cover them. Boundaries are densified to 5 um."""
     worst, where = 0.0, None
+    shapely.prepare(other)    # same distances, found through an index
     for poly in _polygons(pieces):
         pts = shapely.get_coordinates(shapely.segmentize(poly.boundary, 0.005))
         if not len(pts):
             continue
-        d = shapely.distance(shapely.points(pts), other)
+        d = shapely.distance(other, shapely.points(pts))
         i = int(d.argmax())
         if d[i] > worst:
             worst, where = float(d[i]), (float(pts[i][0]), float(pts[i][1]))
@@ -318,12 +319,21 @@ def compare_layer(layer_id: int, name: str, nets: dict[str, Any], film: GerberFi
     w_missing, at_missing = _worst_outside(missing, fypa)
     worst, at = (w_extra, at_extra) if w_extra >= w_missing else (w_missing, at_missing)
     by_net: dict[str, float] = {}
-    for piece in _polygons(shapely.union(extra, missing)):
-        if piece.area <= min_piece_mm2:
-            continue
-        near = min(nets, key=lambda n: nets[n].distance(piece))
-        if nets[near].distance(piece) > 0.1:
-            near = "(no FYPA copper nearby)"
+    pieces = [p for p in _polygons(shapely.union(extra, missing)) if p.area > min_piece_mm2]
+    # The first net each piece touches; the few that touch none are measured.
+    names = list(nets)
+    touches: dict[int, int] = {}
+    if pieces and names:
+        found = shapely.STRtree([nets[n] for n in names]).query(pieces, predicate="intersects")
+        for i, n in zip(*found.tolist()):
+            touches[i] = min(n, touches.get(i, n))
+    for i, piece in enumerate(pieces):
+        if i in touches:
+            near = names[touches[i]]
+        else:
+            near = min(nets, key=lambda n: nets[n].distance(piece))
+            if nets[near].distance(piece) > 0.1:
+                near = "(no FYPA copper nearby)"
         by_net[near] = by_net.get(near, 0.0) + piece.area
     return LayerRow(layer_id, name, fypa.area, gerber.area,
                     extra.area + missing.area, worst, at, by_net,
