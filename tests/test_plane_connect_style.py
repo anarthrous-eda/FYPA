@@ -377,10 +377,36 @@ def _altium_plane_copper(board: Path, plane_number: int):
     return shapely.affinity.scale(nm, 1e-6, 1e-6, origin=(0, 0))
 
 
-@pytest.mark.skipif(not SANDBOX_PCB.exists(), reason="Sandbox example not present")
-def test_all_cases_board(tmp_path):
+def _hausdorff(a, b, parts=20):
+    """``shapely.hausdorff_distance(a, b, densify=1 / parts)`` of two sets of
+    lines, with the distances looked up in an index: that one compares every
+    point with every segment, which takes 10 s for a plane."""
+    import numpy as np
     import shapely
 
+    worst = 0.0
+    for lines, other in ((a, b), (b, a)):
+        shapely.prepare(other)
+        for line in shapely.get_parts(lines):
+            xy = shapely.get_coordinates(line)
+            steps = np.arange(parts)[:, None, None] / parts
+            pts = np.vstack([(xy[:-1] + steps * np.diff(xy, axis=0)).reshape(-1, 2), xy[-1:]])
+            worst = max(worst, float(shapely.distance(other, shapely.points(pts)).max()))
+    return worst
+
+
+def test_hausdorff_matches_shapely():
+    import shapely
+    from shapely.geometry import MultiLineString
+
+    a = MultiLineString([[(0, 0), (10, 0), (10, 7)], [(3, 3), (4, 9)]])
+    b = MultiLineString([[(0, 0.4), (9, 1), (10.5, 7)], [(3, 2), (4.5, 8), (6, 8)]])
+    assert _hausdorff(a, b) == pytest.approx(
+        shapely.hausdorff_distance(a, b, densify=0.05), abs=1e-9)
+
+
+@pytest.mark.skipif(not SANDBOX_PCB.exists(), reason="Sandbox example not present")
+def test_all_cases_board(tmp_path):
     from fypa.altium.extract import extract_project
 
     board = make_all_cases_board(tmp_path / "all_cases.PcbDoc")
@@ -435,5 +461,4 @@ def test_all_cases_board(tmp_path):
         ours = shapes[(lid, names.index(plane_net))]
         altium = _altium_plane_copper(board, number)
         assert ours.symmetric_difference(altium).area < 1.0       # of ~30 770 mm2
-        assert shapely.hausdorff_distance(
-            ours.boundary, altium.boundary, densify=0.05) < 0.010
+        assert _hausdorff(ours.boundary, altium.boundary) < 0.010

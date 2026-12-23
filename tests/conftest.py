@@ -10,12 +10,15 @@ never need to import from this file.
 """
 from __future__ import annotations
 
+import gc
 import os
+import sys
 
 # As fypa/__init__.py: four OpenBLAS threads, set before numpy is imported.
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "4")
 
 from dataclasses import dataclass  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 import numpy as np  # noqa: E402
 import pytest
@@ -74,6 +77,60 @@ def _isolate_project_caches(tmp_path_factory, monkeypatch):
     except ImportError:  # solver-only environments
         return
     monkeypatch.setattr(cli, "_CACHE_DIR", tmp_path_factory.mktemp("fypa-cache"))
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _close_leftover_windows():
+    """Delete the windows a test file leaves behind once its tests are done.
+
+    The suite shares one QApplication, and a window nobody deletes stays for
+    the whole run: a theme change restyles every one of them, and each garbage
+    collection walks them. With hundreds left over, single tests took over a
+    minute. A file's own widgets are safe: this runs after its fixtures end.
+    """
+    yield
+    widgets = sys.modules.get("PySide6.QtWidgets")
+    app = widgets.QApplication.instance() if widgets is not None else None
+    if app is not None:
+        from PySide6.QtCore import QCoreApplication, QEvent
+
+        from fypa.viewer.heap import top_level_widgets
+
+        for window in top_level_widgets():
+            app.removeEventFilter(window)    # the viewer watches the whole app
+            window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        # Zero-delay timers those windows started still fire, on a window that
+        # is gone. Let them fail here, not in the next test to run the event loop.
+        for _ in range(50):
+            try:
+                app.processEvents()
+                break
+            except RuntimeError as e:
+                if "already deleted" not in str(e):
+                    raise
+    # A viewer freezes the heap when it opens (fypa.viewer.heap).
+    gc.unfreeze()
+    gc.collect()
+
+
+@pytest.fixture(scope="session")
+def sandbox_solution_file(tmp_path_factory):
+    """The Sandbox example solved once by ``FYPA.py solve`` at the default
+    settings. Load it with ``fypa.cli._load_solution_pickle``: every load is a
+    fresh copy, so no test sees what another did to its solution."""
+    pytest.importorskip("altium_monkey")
+    board = Path(__file__).resolve().parent.parent / "ExampleDesigns/Sandbox/Sandbox.PrjPcb"
+    if not board.exists():
+        pytest.skip(f"example design not present: {board}")
+    from fypa import cli
+
+    out = tmp_path_factory.mktemp("sandbox-solve") / "sandbox.pkl"
+    with pytest.MonkeyPatch.context() as patch:
+        # This runs before the per-test isolation above.
+        patch.setattr(cli, "_CACHE_DIR", tmp_path_factory.mktemp("sandbox-cache"))
+        assert cli.main(["solve", str(board), str(out)]) == 0
+    return out
 
 
 def _strip_conductance(thickness_mm: float = DEFAULT_THICKNESS_MM) -> float:
