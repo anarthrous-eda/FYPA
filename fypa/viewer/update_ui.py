@@ -126,12 +126,12 @@ class UpdatePrompt(QDialog):
         layout.setSpacing(10)
         if update.is_downgrade:
             text = (f"The newest version on the {channel.label} channel is "
-                    f"{update.version}. It is older than the version you have, "
-                    f"{update.installed}.\n\nProjects saved with "
-                    f"{update.installed} may not open fully in {update.version}.")
+                    f"v{update.version}. It is older than the version you have, "
+                    f"v{update.installed}.\n\nProjects saved with "
+                    f"v{update.installed} may not open fully in v{update.version}.")
         else:
-            text = (f"FYPA {update.version} is available. You have "
-                    f"{update.installed}.")
+            text = (f"FYPA v{update.version} is available. You have "
+                    f"v{update.installed}.")
         # Plain text everywhere: the version and the notes come from the
         # network, so no markup, link or image in them may do anything.
         self.summary = QLabel(text)
@@ -153,8 +153,8 @@ class UpdatePrompt(QDialog):
         row = QHBoxLayout()
         row.addStretch(1)
         if update.is_downgrade:
-            choices = ((f"Keep {update.installed}", LATER),
-                       (f"Go back to {update.version}", UPDATE))
+            choices = ((f"Keep v{update.installed}", LATER),
+                       (f"Go back to v{update.version}", UPDATE))
         else:
             choices = (("Skip this version", SKIP), ("Later", LATER),
                        ("Update and restart", UPDATE))
@@ -482,7 +482,7 @@ class UpdateSession(QObject):
         label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         # The version comes from the network: see UpdatePrompt.
         label.setTextFormat(Qt.TextFormat.PlainText)
-        label.setText(f"Downloading FYPA {update.version}…\n")
+        label.setText(f"Downloading FYPA v{update.version}…\n")
         progress.setLabel(label)
         progress.setMinimumWidth(400)       # room for the longest text
         try:
@@ -503,14 +503,14 @@ class UpdateSession(QObject):
             if value.done >= value.total:
                 # Velopack doesn't say how far it is with this part.
                 progress.setRange(0, 0)
-                label.setText(f"Preparing FYPA {update.version}…\n"
+                label.setText(f"Preparing FYPA v{update.version}…\n"
                               f"{_size_text(value.total)} downloaded")
                 next_text = 0.0
                 return
             progress.setRange(0, 100)
             if now >= next_text:
                 next_text = now + _SPEED_TEXT_S
-                label.setText(f"Downloading FYPA {update.version}…\n"
+                label.setText(f"Downloading FYPA v{update.version}…\n"
                               + _download_text(value, rate))
             progress.setValue(value.done * 100 // value.total)
 

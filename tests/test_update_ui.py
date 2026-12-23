@@ -82,7 +82,7 @@ def _automatic(session, qapp):
 def test_prompt_shows_what_and_how_big(ui):
     channel = updates.CHANNELS["stable"]
     prompt = ui.UpdatePrompt(None, NEW, channel)
-    assert "2.0.0" in prompt.summary.text() and "1.0.0" in prompt.summary.text()
+    assert "v2.0.0" in prompt.summary.text() and "v1.0.0" in prompt.summary.text()
     assert "345 MB" in prompt.size_label.text() and "Stable" in prompt.size_label.text()
     assert {b.text() for b in prompt.buttons.values()} == {
         "Update and restart", "Later", "Skip this version"}
@@ -103,8 +103,8 @@ def test_release_notes_are_text_only(ui):
 
 def test_going_back_names_both_versions_and_defaults_to_keeping(ui):
     prompt = ui.UpdatePrompt(None, OLD, updates.CHANNELS["stable"])
-    assert prompt.buttons[ui.UPDATE].text() == "Go back to 0.9.0"
-    assert prompt.buttons[ui.LATER].text() == "Keep 1.0.0"
+    assert prompt.buttons[ui.UPDATE].text() == "Go back to v0.9.0"
+    assert prompt.buttons[ui.LATER].text() == "Keep v1.0.0"
     assert prompt.buttons[ui.LATER].isDefault() and ui.SKIP not in prompt.buttons
 
 
@@ -314,8 +314,8 @@ def test_download_window_shows_amount_then_preparing(ui, session, monkeypatch):
     monkeypatch.setattr(ui, "_POLL_MS", 5)
     session._timer.setInterval(5)
     assert session._download(None, NEW, "stable") is True
-    assert seen[1] == ("Downloading FYPA 2.0.0…\n100.0 MB of 200 MB", 100, 50)
-    assert seen[2][:2] == ("Preparing FYPA 2.0.0…\n200 MB downloaded", 0)
+    assert seen[1] == ("Downloading FYPA v2.0.0…\n100.0 MB of 200 MB", 100, 50)
+    assert seen[2][:2] == ("Preparing FYPA v2.0.0…\n200 MB downloaded", 0)
     assert seen[-1] == "closed" and ui.events == []
 
 
