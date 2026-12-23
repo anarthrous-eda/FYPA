@@ -47,4 +47,5 @@ jobs:
         run: uv run ty check
 
       - name: Test (pytest)
+        timeout-minutes: 30
         run: uv run pytest

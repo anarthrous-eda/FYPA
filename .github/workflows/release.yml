@@ -90,6 +90,7 @@ jobs:
 
       - name: Test (pytest)
         if: steps.ci.outputs.passed != 'true'
+        timeout-minutes: 30
         run: uv run pytest
 
       - name: Test what CI skips (SpaceMouse)

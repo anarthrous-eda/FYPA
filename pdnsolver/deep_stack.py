@@ -12,7 +12,9 @@ import threading
 import numpy as np
 import shapely
 
-_STACK_BYTES = 512 << 20
+#: Python on Windows only takes less than 256 MiB (THREAD_MAX_STACKSIZE in
+#: CPython's thread_nt.h).
+_STACK_BYTES = 255 << 20
 #: Corners in one geometry that a normal thread can take in the worst case.
 _DEEP_CORNERS = 2000
 _lock = threading.Lock()

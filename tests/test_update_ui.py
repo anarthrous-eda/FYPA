@@ -293,7 +293,9 @@ def test_speed_is_the_recent_average(ui):
 
 
 def test_download_window_shows_amount_then_preparing(ui, session, monkeypatch):
-    from PySide6.QtWidgets import QApplication, QProgressDialog
+    from PySide6.QtWidgets import QProgressDialog
+
+    from fypa.viewer import heap
 
     seen = []
     steps = [("progress", updates.Progress(100_000_000, 200_000_000)),
@@ -302,7 +304,7 @@ def test_download_window_shows_amount_then_preparing(ui, session, monkeypatch):
 
     class Fake:
         def poll(self):
-            window = next(w for w in QApplication.allWidgets()
+            window = next(w for w in heap.all_widgets()
                           if isinstance(w, QProgressDialog) and w.isVisible())
             seen.append((window.labelText(), window.maximum(), window.value()))
             return [steps.pop(0)] if steps else []
