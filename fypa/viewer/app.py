@@ -5,6 +5,7 @@ import logging
 import sys
 from PySide6.QtWidgets import QApplication
 
+from fypa import splash
 from fypa.viewer.assets import (
     _force_native_window_icon,
     _load_app_icon,
@@ -48,8 +49,9 @@ def main(solution, warnings_list=None, metadata=None,
     # Windows taskbar grouping - must happen BEFORE any window is shown.
     _set_windows_app_user_model_id()
     app = QApplication.instance()
-    owns_app = app is None
-    if owns_app:
+    # The splash panel had to make the QApplication, but leaves running it to us.
+    owns_app = app is None or splash.is_open()
+    if app is None:
         app = QApplication(sys.argv)
     # The wheel scrolls the page, not a hovered spin box or combo box.
     install_wheel_guard(app)
@@ -66,6 +68,7 @@ def main(solution, warnings_list=None, metadata=None,
     icon = _load_app_icon()
     if icon is not None:
         app.setWindowIcon(icon)
+    splash.step("Opening the launcher" if solution is None else "Opening the solution", 0.9)
     if solution is None:
         win = LauncherWindow()
         # Import the Altium reader while the launcher waits for a choice.
@@ -88,6 +91,7 @@ def main(solution, warnings_list=None, metadata=None,
     else:
         win = PdnViewer(solution, metadata=metadata)
     win.show()
+    splash.close()
     # Belt and braces: also push the .ico directly via WM_SETICON in
     # case Qt's icon path doesn't reach the taskbar, and bind our AUMID
     # to the window so Windows uses our icon for the taskbar grouping.

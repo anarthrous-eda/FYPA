@@ -91,7 +91,6 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
     QPolygonF,
-    QSurfaceFormat,
     QTextDocument,
     QVector3D,
 )
@@ -107,6 +106,7 @@ from PySide6.QtOpenGL import (
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
 from fypa.offscreen_gl import OffscreenGLWidget
+from fypa.surface_format import _install_default_surface_format  # noqa: F401 - re-exported
 
 
 # OpenGL 3.3 core profile shaders. The vertex shader applies an
@@ -903,29 +903,6 @@ void main() {
     frag_color = col;
 }
 """.replace("__FLAME__", _FLAME_GLSL).replace("__FLAME_N__", str(len(_FLAME_PTS)))
-
-
-def _install_default_surface_format() -> None:
-    """Request an OpenGL 3.3 Core context BEFORE the first QOpenGLWidget
-    is constructed. Idempotent - call from the module that creates the
-    widget once at application startup."""
-    fmt = QSurfaceFormat()
-    fmt.setVersion(3, 3)
-    fmt.setProfile(QSurfaceFormat.CoreProfile)
-    # 24-bit depth buffer is needed for the 3D-mode depth test; in 2D
-    # mode we just leave depth-test off so it's effectively unused.
-    fmt.setDepthBufferSize(24)
-    fmt.setStencilBufferSize(0)
-    # 4x MSAA. Copper is world-scaled filled triangles; zoomed far out a
-    # thin trace shrinks below a pixel and a single-sample rasteriser only
-    # keeps it where a triangle happens to cover the pixel centre - the
-    # trace breaks up / partly vanishes. Multisampling tests 4 sub-samples
-    # per pixel, so sub-pixel copper renders as a (coverage-weighted)
-    # antialiased fragment instead of dropping out. QOpenGLWidget honours
-    # this by allocating a multisample FBO and resolving on composition.
-    fmt.setSamples(4)
-    fmt.setSwapInterval(1)  # vsync on - smoother and easier on the GPU
-    QSurfaceFormat.setDefaultFormat(fmt)
 
 
 @dataclass
