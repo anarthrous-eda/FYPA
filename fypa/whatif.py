@@ -26,6 +26,7 @@ import dataclasses
 import hashlib
 import json
 import math
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -174,7 +175,7 @@ class WhatIfScenario:
             status = STATUS_NOT_RUN
         run_at = d.get("run_at")
         return cls(
-            id=str(d.get("id") or uuid.uuid4().hex[:12]),
+            id=_scenario_id(d.get("id")),
             name=str(d.get("name") or "Scenario"),
             notes=str(d.get("notes") or ""),
             settings_overrides=overrides,
@@ -192,6 +193,13 @@ class WhatIfScenario:
                     else None),
             summary=dict(d.get("summary") or {}),
         )
+
+
+def _scenario_id(value) -> str:
+    """A stored id as it is, or a new one if FYPA did not make it. The id is
+    the name of the scenario's result file, so it must not hold a path."""
+    text = str(value or "")
+    return text if re.fullmatch(r"[0-9a-f]{12}", text) else uuid.uuid4().hex[:12]
 
 
 def _clearance(v) -> float | None:

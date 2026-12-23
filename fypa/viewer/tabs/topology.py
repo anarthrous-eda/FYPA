@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from fypa.viewer.chevrons import ChevronToolButton
+from fypa.viewer.plain_text import plain
 from fypa.viewer.theme import _file_dialog_options, _T, current_theme
 from fypa.viewer.widgets import _esc
 
@@ -174,7 +175,7 @@ class _TopologyView(QGraphicsView):
         self._svg_renderer = None
         self._clear_net_highlight()
         self._svg_item.setVisible(False)
-        self._empty_text.setText(message)
+        self._empty_text.setText(plain(message))
         self._empty_text.setBrush(QColor(current_theme()["fg_muted"]))
         self._empty_text.setVisible(bool(message))
         if message:
@@ -571,7 +572,7 @@ class _TopologyView(QGraphicsView):
             self._tip_watch.setInterval(250)
             self._tip_watch.timeout.connect(self._hide_tip_if_pointer_left)
         if label.text() != text:
-            label.setText(text)
+            label.setText(plain(text))
             label.adjustSize()
         _move_tooltip_to_cursor(label)
         if not label.isVisible():
@@ -671,7 +672,7 @@ class _TopologyTabMixin:
         ):
             btn = QToolButton()
             btn.setText(label)
-            btn.setToolTip(tip)
+            btn.setToolTip(plain(tip))
             btn.setCursor(Qt.PointingHandCursor)
             btn.setStyleSheet(btn_qss)
             btn.clicked.connect(slot)
@@ -710,7 +711,7 @@ class _TopologyTabMixin:
 
         def _toggle(text: str, tip: str, checked: bool, slot):
             act = view_menu.addAction(text)
-            act.setToolTip(tip)
+            act.setToolTip(plain(tip))
             act.setCheckable(True)
             act.setChecked(checked)
             act.toggled.connect(slot)
@@ -799,7 +800,7 @@ class _TopologyTabMixin:
             b.setIcon(icon)
             b.setIconSize(QSize(16, 16))
             b.setCursor(Qt.PointingHandCursor)
-            b.setToolTip(tip)
+            b.setToolTip(plain(tip))
             b.setStyleSheet(_big_btn_qss(color))
             b.clicked.connect(slot)
             return b
@@ -1076,7 +1077,7 @@ class _TopologyTabMixin:
         except Exception as e:  # noqa: BLE001 - keep the tab usable
             import logging
             logging.getLogger(__name__).exception("Topology sidebar form failed")
-            self._topology_side_hint.setText(f"Could not open the form: {e}")
+            self._topology_side_hint.setText(plain(f"Could not open the form: {e}"))
         if self._topology_form_layout.count():
             self._topology_side_hint.setText("")
         self._topology_form_host.show()
@@ -1712,7 +1713,7 @@ class _TopologyTabMixin:
             if n_undriven:
                 bits.append(f"{n_undriven} undriven rail(s)")
             self._topology_hint.setText(
-                ", ".join(bits) + (" (pending edits)" if pending else "")
+                plain(", ".join(bits) + (" (pending edits)" if pending else ""))
             )
             return
         # Not merely "live preview": a stub previews its own annotations
@@ -1812,8 +1813,8 @@ class _TopologyTabMixin:
         except Exception as e:
             QMessageBox.critical(
                 self, "Topology dump failed",
-                f"Failed to write debug files to {out_dir_str}:\n\n"
-                f"{type(e).__name__}: {e}",
+                plain(f"Failed to write debug files to {out_dir_str}:\n\n"
+                f"{type(e).__name__}: {e}"),
             )
             return
 
@@ -1824,12 +1825,12 @@ class _TopologyTabMixin:
         )
         QMessageBox.information(
             self, "Topology dump",
-            "Wrote:\n\n"
+            plain("Wrote:\n\n"
             f"  {paths[0]}\n"
             f"  {paths[1]}\n"
             f"  {paths[2]}\n\n"
             f"Analyze with:\n"
-            f"  uv run python tools/dump_topology_wiring.py {paths[0]}",
+            f"  uv run python tools/dump_topology_wiring.py {paths[0]}"),
         )
 
     def _on_topology_view_clicked(self, event) -> None:

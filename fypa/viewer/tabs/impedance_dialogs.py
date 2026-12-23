@@ -28,6 +28,8 @@ from PySide6.QtWidgets import (
 )
 
 from fypa.viewer.numeric import _numeric_validator
+from fypa.limits import read_model_text
+from fypa.viewer.plain_text import plain
 
 log = logging.getLogger(__name__)
 
@@ -130,7 +132,7 @@ class _OptimiseDialog(QDialog):
         def _edit(v, tip):
             e = QLineEdit(fmt(v))
             e.setValidator(_numeric_validator(viewer, top=1e9))
-            e.setToolTip(tip)
+            e.setToolTip(plain(tip))
             return e
         self._viewer = viewer
         self.margin = _edit(100 * float(o.get("margin", 0.10)),
@@ -252,7 +254,7 @@ class _TargetDialog(QDialog):
         def _edit(value, tip):
             e = QLineEdit(fmt(value))
             e.setValidator(_numeric_validator(viewer, top=1e12))
-            e.setToolTip(tip)
+            e.setToolTip(plain(tip))
             return e
         self.v = _edit(m.voltage_v, "Rail voltage")
         self.ripple = _edit(m.ripple_pct, "Allowed ripple, % of the voltage")
@@ -342,7 +344,6 @@ class _TargetDialog(QDialog):
         self._calculate()
 
     def _load_csv(self) -> None:
-        from pathlib import Path
 
         from fypa.acpdn.targets import parse_points_text
         path, _ = QFileDialog.getOpenFileName(self, "Target points", "",
@@ -350,9 +351,9 @@ class _TargetDialog(QDialog):
         if not path:
             return
         try:
-            pts = parse_points_text(Path(path).read_text(encoding="utf-8"))
+            pts = parse_points_text(read_model_text(path))
         except (OSError, ValueError) as e:
-            QMessageBox.warning(self, "Load failed", str(e))
+            QMessageBox.warning(self, "Load failed", plain(str(e)))
             return
         self.kind.setCurrentIndex(self.kind.findData("points"))
         # The file is in ohms; the box shows mΩ.
@@ -370,7 +371,7 @@ class _TargetDialog(QDialog):
             pkg_l = self._num(self.pkg_l) * 1e-9
             pkg_c = self._num(self.pkg_c) * 1e-9
         except ValueError as e:
-            QMessageBox.warning(self, "Invalid value", str(e))
+            QMessageBox.warning(self, "Invalid value", plain(str(e)))
             return
         kind = self.kind.currentData()
         rows = []

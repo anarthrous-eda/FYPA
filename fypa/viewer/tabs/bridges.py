@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from fypa.via_kinds import VIA_KIND_LABELS
 from fypa.viewer.net_names import _looks_like_supply_net, _supply_net_key
 from fypa.viewer.numeric import _numeric_validator, _parse_numeric_text
+from fypa.viewer.plain_text import plain
 from fypa.viewer.table_filter import TableColumnFilter
 from fypa.viewer.theme import _T
 from fypa.viewer.widgets import _esc
@@ -123,11 +124,11 @@ class _BridgesTabMixin:
             _numeric_validator(self, top=1e6))
         self.bridges_auto_series_edit.setFixedWidth(80)
         self.bridges_auto_series_edit.setToolTip(
-            "Resistors with no PDN_* parameters whose value is at or below "
+            plain("Resistors with no PDN_* parameters whose value is at or below "
             "this (ohms) are modelled as SERIES with their own value - "
             "current-sense shunts, mostly. 0 turns it off. Values under "
             f"{self._BRIDGE_MERGE_THRESHOLD_OHM * 1e3:g} mΩ merge the two "
-            "nets like a 0 Ω link. Applied on the next Solve.")
+            "nets like a 0 Ω link. Applied on the next Solve."))
         self.bridges_auto_series_edit.editingFinished.connect(
             self._on_bridge_auto_series_changed)
         filter_row.addWidget(self.bridges_auto_series_edit)
@@ -157,7 +158,7 @@ class _BridgesTabMixin:
         for i, (_name, tip) in enumerate(cols):
             item = self.bridges_table.horizontalHeaderItem(i)
             if item is not None:
-                item.setToolTip(tip)
+                item.setToolTip(plain(tip))
         self.bridges_table.setSortingEnabled(True)
         self.bridges_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.bridges_table.setAlternatingRowColors(True)
@@ -213,7 +214,7 @@ class _BridgesTabMixin:
                 "anything else, as -.")):
             hdr = self.bridges_pin_table.horizontalHeaderItem(i)
             if hdr is not None:
-                hdr.setToolTip(tip)
+                hdr.setToolTip(plain(tip))
         self.bridges_pin_table.verticalHeader().setVisible(False)
         self.bridges_pin_table.horizontalHeader().setStretchLastSection(True)
         self.bridges_pin_table.setSelectionMode(QAbstractItemView.NoSelection)
@@ -456,7 +457,7 @@ class _BridgesTabMixin:
         msg = f"{shown} of {total} part(s)"
         if impacted:
             msg += f"  \u2022  {impacted} affecting a solved rail"
-        self.bridges_summary_label.setText(msg)
+        self.bridges_summary_label.setText(plain(msg))
 
     def _on_bridges_cell_clicked(self, row: int, col: int) -> None:
         """Locate the part on the board and load its resistance into the
@@ -504,7 +505,7 @@ class _BridgesTabMixin:
         except ValueError:
             QMessageBox.warning(
                 self, "Not a number",
-                f"{text!r} is not a resistance. Enter ohms, e.g. 0.05.")
+                plain(f"{text!r} is not a resistance. Enter ohms, e.g. 0.05."))
             self._populate_bridges_table()
             return
         self._apply_bridge_series(r, value)
@@ -803,12 +804,12 @@ class _BridgesTabMixin:
             return True   # +3V3 and +3V3_SW are the same supply
         return QMessageBox.warning(
             self, "Shorting two supplies?",
-            f"{rec.get('designator', '?')} joins {a} and {b}, which "
+            plain(f"{rec.get('designator', '?')} joins {a} and {b}, which "
             f"both look like supply rails rather than a ground pair."
             f"\n\nTying two grounds together is routine; tying two "
             f"different supplies is almost always a mistake, and the "
             f"solver will accept it and quietly return a wrong answer."
-            f"\n\nBridge them anyway?",
+            f"\n\nBridge them anyway?"),
             QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel,
         ) == QMessageBox.Yes
 
@@ -826,7 +827,7 @@ class _BridgesTabMixin:
             value = _parse_numeric_text(text)
         except ValueError:
             QMessageBox.warning(self, "Not a number",
-                                f"{text!r} is not a resistance.")
+                                plain(f"{text!r} is not a resistance."))
             return
         self._apply_bridge_series(rec, value)
 
@@ -855,7 +856,7 @@ class _BridgesTabMixin:
             value = _parse_numeric_text(text) if text else 0.0
         except ValueError:
             QMessageBox.warning(self, "Not a number",
-                                f"{text!r} is not a resistance in ohms.")
+                                plain(f"{text!r} is not a resistance in ohms."))
             self._sync_bridge_auto_series_edit()
             return
         if value < 0:
@@ -983,7 +984,7 @@ class _BridgesTabMixin:
         a, b = self._fet_pins_for(rec)
         net_a, net_b, err = self._check_fet_selection(rec, a, b)
         if err:
-            QMessageBox.warning(self, f"Can't set up {des}", err)
+            QMessageBox.warning(self, f"Can't set up {des}", plain(err))
             return
         if not self._warn_if_shorting_power_rails(
                 dict(rec, net_a=net_a, net_b=net_b)):
@@ -1270,7 +1271,7 @@ class _BridgesTabMixin:
                 elif r in self._vias_added_idx:
                     item.setBackground(added_bg)
                     if c == NET_COL:
-                        item.setToolTip(added_tip)
+                        item.setToolTip(plain(added_tip))
                 self.vias_table.setItem(r, c, item)
             if r in self._vias_added_idx:
                 action_item.setBackground(added_bg)
@@ -1391,7 +1392,7 @@ class _BridgesTabMixin:
             f"{warn_visible} at or above {self._via_current_warn_a:g} A")
         if added:
             summary += f" - {added_visible} added by the scenario"
-        self.vias_summary_label.setText(summary)
+        self.vias_summary_label.setText(plain(summary))
 
     def _vias_whatif_name(self) -> str:
         s = getattr(self, "_whatif_selected", lambda: None)()

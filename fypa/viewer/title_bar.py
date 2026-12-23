@@ -17,6 +17,7 @@ from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPalette
 from PySide6.QtWidgets import QLabel, QMenu, QMenuBar, QSizePolicy, QWidget
 from qframelesswindow import FramelessMainWindow, TitleBar
 from qframelesswindow.utils import startSystemMove, toggleMaxState
+from fypa.viewer.plain_text import plain
 
 
 _HEIGHT = 32
@@ -96,7 +97,7 @@ class AppTitleBar(TitleBar):
         self.restyle()
 
     def _set_title(self, title: str) -> None:
-        self.title_label.setText(title)
+        self.title_label.setText(plain(title))
         self.title_label.adjustSize()
         self._place_title()
 

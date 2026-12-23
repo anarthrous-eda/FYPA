@@ -68,11 +68,11 @@ dependencies = [
     # Pure-Python PDF text extraction: identifies regulators / sources /
     # sinks and their ratings from the user's datasheet folder. Optional at
     # runtime - without it the wizard uses the design data alone.
-    "pypdf==5.4.0",
+    "pypdf==7.4.2",
     # AES decryption for pypdf: many vendor datasheets are encrypted against
     # editing / printing only (readable by anyone), and pypdf can't open
     # them without a crypto backend.
-    "cryptography==44.0.2",
+    "cryptography==51.0.1",
     # --- Frameless window: the menu bar in the title bar (viewer/title_bar.py, from FYTA) ---
     "pysidesix-frameless-window==0.8.2",
     # --- Windows installer and in-app updates (trial; see fypa/updates.py) ---

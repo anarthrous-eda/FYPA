@@ -22,10 +22,14 @@ from typing import Any
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from fypa.limits import MB, TooLargeError, check_size
+
 log = logging.getLogger(__name__)
 
 MAX_PAGES = 12          # features + electrical characteristics live up front
 MAX_PDFS = 5000
+MAX_PDF_BYTES = 200 * MB   # a full family data book is well below this
+MAX_TEXT = 2_000_000       # characters of one datasheet that are searched
 _MIN_KEY = 5            # shortest part-number prefix accepted as a match
 
 
@@ -83,7 +87,7 @@ def _snippet(text: str, m: re.Match, width: int = 70) -> str:
     return ("…" if a else "") + text[a:b].strip() + ("…" if b < len(text) else "")
 
 
-_NUM = r"(\d+(?:\.\d+)?)"
+_NUM = r"(\d{1,9}(?:\.\d{1,9})?)"
 _CUR = r"(nA|[µμu]A|mA|A)\b"
 _RX = {
     "ldo": re.compile(r"\b(LDO|low[- ]?dropout|linear regulator)\b", re.I),
@@ -134,8 +138,10 @@ def _groups(m: re.Match) -> list[str]:
 
 def parse_facts(text: str, path: Path) -> DatasheetFacts:
     """Pull the setup-relevant facts out of datasheet text."""
-    t = re.sub(r"[ \t\r\f\v]+", " ", text)
-    t = re.sub(r"\s*\n\s*", " \n ", t)
+    # Line by line and with single spaces, so that the patterns' \s* never
+    # have a long run of blanks to try.
+    lines = (" ".join(ln.split()) for ln in text[:MAX_TEXT].split("\n"))
+    t = " \n ".join(ln for ln in lines if ln)
     flat = t.replace("\n", " ")
     f = DatasheetFacts(path=path)
 
@@ -208,6 +214,7 @@ def read_pdf_text(path: Path, max_pages: int = MAX_PAGES) -> tuple[str, str | No
     except ImportError:
         return "", "PDF reading unavailable (pypdf not installed)"
     try:
+        check_size(path, MAX_PDF_BYTES)
         reader = PdfReader(str(path))
         if reader.is_encrypted and not reader.decrypt(""):
             return "", "password protected"
@@ -231,6 +238,8 @@ def read_pdf_text(path: Path, max_pages: int = MAX_PAGES) -> tuple[str, str | No
 def _short_reason(e: Exception) -> str:
     name = type(e).__name__
     msg = str(e).splitlines()[0] if str(e) else ""
+    if isinstance(e, TooLargeError):
+        return "too large to read"
     if name == "DependencyError":
         return f"needs a crypto library ({msg})"
     if name in ("PdfReadError", "PdfStreamError", "EmptyFileError"):

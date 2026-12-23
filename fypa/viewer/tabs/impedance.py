@@ -52,6 +52,8 @@ from PySide6.QtWidgets import (
 from fypa.viewer.chevrons import ChevronPushButton
 from fypa.viewer.numeric import _numeric_validator, _NumericCellDelegate, \
     _parse_numeric_text
+from fypa.limits import read_model_text
+from fypa.viewer.plain_text import plain
 from fypa.viewer.tabs.capacitors import _PKG_CANONICAL_ROLE
 from fypa.viewer.theme import _T
 from fypa.viewer.widgets import (
@@ -174,7 +176,7 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
                  "Edit this probe's target: flat, bands or points, cut-off, "
                  "and the calculator.")):
             b = QPushButton(text)
-            b.setToolTip(tip)
+            b.setToolTip(plain(tip))
             b.clicked.connect(slot)
             pb.addWidget(b)
         pl.addLayout(pb)
@@ -495,7 +497,7 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
                         "specify windows such as 1-20 mΩ.")):
             e.setValidator(_numeric_validator(self, top=1e9))
             e.setMaximumWidth(60)
-            e.setToolTip(tip)
+            e.setToolTip(plain(tip))
             e.editingFinished.connect(self._on_imp_esr_window)
         crow.addWidget(self.imp_esr_min_edit)
         crow.addWidget(QLabel("to"))
@@ -703,9 +705,9 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
             self._imp_pkg_populating = False
             QMessageBox.warning(
                 self, "Invalid value",
-                f"{'ESL' if item.column() == 1 else 'ESR'} for {package}: "
+                plain(f"{'ESL' if item.column() == 1 else 'ESR'} for {package}: "
                 f"{bad!r} is not a non-negative number. Use a dot decimal "
-                f"separator (0.5, not 0,5)."
+                f"separator (0.5, not 0,5).")
             )
             return
         esl_h = value * 1e-9 if item.column() == 1 else model.esl_h
@@ -962,7 +964,7 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
             val = getattr(v, key)
             e.setText(self._fmt_settings_value(
                 val * (1e3 if key.endswith("_ohm") else 1e9)))
-        self.imp_vrm_table_label.setText(v.table_name or "No file")
+        self.imp_vrm_table_label.setText(plain(v.table_name or "No file"))
         self.imp_vrm_phases.setValue(max(int(v.phases), 1))
         self.imp_vrm_outcaps_check.setChecked(v.includes_output_caps)
         self.imp_vrm_outcaps_edit.setText(", ".join(v.output_caps))
@@ -1008,7 +1010,7 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
         else:
             txt = f"User model{where}: {v.describe()}."
             color = t["ok"]
-        self.imp_vrm_status.setText(txt)
+        self.imp_vrm_status.setText(plain(txt))
         self.imp_vrm_status.setStyleSheet(f"QLabel {{ color: {color}; }}")
 
     def _fill_imp_probe_list(self, r) -> None:
@@ -1022,8 +1024,8 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
             item.setCheckState(Qt.Checked if p.enabled else Qt.Unchecked)
             item.setData(Qt.UserRole, p.id)
-            item.setToolTip(PORT_KIND_LABELS.get(p.kind, p.kind)
-                            + (f": {', '.join(p.pins)}" if p.pins else ""))
+            item.setToolTip(plain(PORT_KIND_LABELS.get(p.kind, p.kind)
+                            + (f": {', '.join(p.pins)}" if p.pins else "")))
             lst.addItem(item)
         lst.blockSignals(False)
         if lst.count():
@@ -1094,7 +1096,7 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
             four = {k: _f(e, k, 1e-3 if k.endswith("_ohm") else 1e-9)
                     for k, e in self.imp_vrm_four_edits.items()}
         except ValueError as e:
-            QMessageBox.warning(self, "Invalid value", str(e))
+            QMessageBox.warning(self, "Invalid value", plain(str(e)))
             return
         if ac["fmax"] <= ac["fmin"] or ac["fmin"] <= 0:
             QMessageBox.warning(self, "Invalid value",
@@ -1208,8 +1210,8 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
                 parts.append(d)
         if not parts:
             QMessageBox.information(
-                self, "Series parts", f"{rail} has no part in series inside "
-                "it (a SERIES directive joining two of its nets).")
+                self, "Series parts", plain(f"{rail} has no part in series inside "
+                "it (a SERIES directive joining two of its nets)."))
             return
         setup = self._ac_setup()
         labels = []
@@ -1247,9 +1249,9 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
                 return
             try:
                 f, re_, im_ = parse_impedance_text(
-                    Path(path).read_text(encoding="utf-8", errors="replace"))
+                    read_model_text(path))
             except (OSError, ValueError) as e:
-                QMessageBox.warning(self, "Import failed", str(e))
+                QMessageBox.warning(self, "Import failed", plain(str(e)))
                 return
             m = SeriesModel(designator=des, kind="table", r_ohm=m.r_ohm,
                             table_f=f, table_re=re_, table_im=im_,
@@ -1263,7 +1265,7 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
                        f"{m.r_ac_ohm:g}, {m.c_par_f * 1e12:g}" if bead else
                        f"{m.r_ohm * 1e3:g}, {m.l_h * 1e9:g}")
             text, ok = QInputDialog.getText(self, f"Series part {des}",
-                                            prompt, text=default)
+                                            plain(prompt), text=default)
             if not ok or not text.strip():
                 return
             try:
@@ -1275,7 +1277,7 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
                                 user=True)
             except (ValueError, IndexError):
                 QMessageBox.warning(self, "Invalid values",
-                                    "Expected: " + prompt)
+                                    plain("Expected: " + prompt))
                 return
             setup.series_models[des] = m.to_dict()
         self._ac_setup_changed()
@@ -1471,9 +1473,9 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
             return
         try:
             f, re_, im_ = parse_impedance_text(
-                Path(path).read_text(encoding="utf-8", errors="replace"))
+                read_model_text(path))
         except (OSError, ValueError) as e:
-            QMessageBox.warning(self, "Import failed", str(e))
+            QMessageBox.warning(self, "Import failed", plain(str(e)))
             return
         v = self._imp_rail_ac(rail).vrm
         v.table_f, v.table_re, v.table_im = f, re_, im_
@@ -1502,8 +1504,8 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
             r, l_h = rl_from_step(vals[0] * 1e-3, vals[1] * 1e-6, vals[2],
                                   vals[3] * 1e-3 if len(vals) > 3 else None)
         except (ValueError, IndexError) as e:
-            QMessageBox.warning(self, "Invalid values", str(e) or
-                                "Expected droop, time, current.")
+            QMessageBox.warning(self, "Invalid values", plain(str(e) or
+                                "Expected droop, time, current."))
             return
         if r > 0:
             self.imp_vrm_r_edit.setText(self._fmt_settings_value(r * 1e3))
@@ -1588,7 +1590,7 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
                    if setup.case(c) is not None and c != setup.active_case]
         worker = _AcWorker(self._imp_inputs_builder(rail, case), rail_ac,
                            case, compare, self._ac_cavity_cache(), parent=self)
-        dlg = QProgressDialog(f"Solving the plane pair for {rail}…", "Cancel",
+        dlg = QProgressDialog(plain(f"Solving the plane pair for {rail}…"), "Cancel",
                               0, 0, self)
         dlg.setWindowTitle("Plane model")
         dlg.setWindowModality(Qt.ApplicationModal)
@@ -1618,7 +1620,7 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
         if message == "Cancelled.":
             return
         QMessageBox.warning(self, "Plane model failed",
-                            f"The plane model did not complete:\n\n{message}")
+                            plain(f"The plane model did not complete:\n\n{message}"))
 
     def _on_imp_run_cleanup(self) -> None:
         dlg = getattr(self, "_imp_progress_dlg", None)

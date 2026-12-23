@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QListWidgetItem, QMessageBox
 
 from fypa.viewer.theme import _T
 from fypa.viewer.widgets import _qt_widget_alive, EyeButton
+from fypa.viewer.plain_text import plain
 
 
 # The Solve progress pop-up's message. The What-If runner sizes its own
@@ -272,8 +273,8 @@ class _PendingRailsMixin:
         except ValueError as e:
             QMessageBox.warning(
                 self, "Invalid solve parameter",
-                f"Can't solve: {e}\n\n"
-                "Fix the highlighted field on the Properties tab and try again.",
+                plain(f"Can't solve: {e}\n\n"
+                "Fix the highlighted field on the Properties tab and try again."),
             )
             return
         new_settings.apply_to_modules()
@@ -406,13 +407,13 @@ class _PendingRailsMixin:
                 )
             QMessageBox.warning(
                 self, "Name the copper first",
-                "These editor directives are placed on copper that has no "
+                plain("These editor directives are placed on copper that has no "
                 "net name:\n\n"
                 + "\n".join(lines)
                 + "\n\nThe solver can't include an unnamed net in the "
                 "result - and any other unnamed copper on the board would "
                 "be lumped onto the same rail.\n\n"
-                + fix_text,
+                + fix_text),
             )
             return None
         return editor_directives, copper_names

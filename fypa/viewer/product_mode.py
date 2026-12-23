@@ -17,6 +17,7 @@ from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import QMenu, QToolButton
 
 from fypa.viewer.chevrons import ChevronToolButton
+from fypa.viewer.plain_text import plain
 from fypa.viewer.prefs import _THEME_QS_APP, _THEME_QS_ORG
 from fypa.viewer.theme import _T
 
@@ -105,7 +106,7 @@ class _ProductModeMixin:
         t = _T()
         colour = t["accent"] if mode == "ac" else t["fg_muted"]
         btn.setText(MODE_LABELS[mode])
-        btn.setToolTip(f"{MODE_TITLES[mode]}. Click to switch mode.")
+        btn.setToolTip(plain(f"{MODE_TITLES[mode]}. Click to switch mode."))
         btn.setStyleSheet(
             f"QToolButton {{ color: {colour}; font-weight: bold;"
             f" border: 1px solid {colour}; border-radius: 3px;"
@@ -294,7 +295,7 @@ def build_mode_cards(parent, on_change=None, buttons=(), more=None):
                 for i, (label, tip, slot) in enumerate(buttons):
                     b = QPushButton(label)
                     b.setObjectName(f"action{i}{mode.upper()}")
-                    b.setToolTip(tip)
+                    b.setToolTip(plain(tip))
                     b.setCursor(Qt.PointingHandCursor)
                     b.clicked.connect(
                         lambda _c=False, s=slot, btn=b: self._act(s, btn))
@@ -305,7 +306,7 @@ def build_mode_cards(parent, on_change=None, buttons=(), more=None):
                 label, tip, slot = more
                 b = QPushButton(label)
                 b.setObjectName(f"more{mode.upper()}")
-                b.setToolTip(tip)
+                b.setToolTip(plain(tip))
                 b.setFlat(True)
                 b.setCursor(Qt.PointingHandCursor)
                 b.setStyleSheet(
@@ -316,7 +317,7 @@ def build_mode_cards(parent, on_change=None, buttons=(), more=None):
                 b.clicked.connect(
                     lambda _c=False, s=slot, btn=b: self._act(s, btn))
                 lay.addWidget(b)
-            self.setToolTip(MODE_TITLES[mode] + ". Click to use this mode.")
+            self.setToolTip(plain(MODE_TITLES[mode] + ". Click to use this mode."))
 
         def _choose(self) -> None:
             store_mode(self.mode)

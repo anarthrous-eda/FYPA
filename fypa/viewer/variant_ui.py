@@ -137,7 +137,7 @@ def banner_html(var: dict | None, request, theme: dict) -> str:
              f"<span style='color:{theme['accent']}; font-weight:600;'>"
              f"{_esc(_label(name))}</span>"]
     parts.append(f"<span style='color:{theme['fg_muted']};'>"
-                 + (f"({_following(var)})"
+                 + (f"({_esc(_following(var))})"
                     if var.get("requested") is None else "(chosen in FYPA)")
                  + "</span>")
     if name:

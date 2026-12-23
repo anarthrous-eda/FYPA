@@ -4,6 +4,7 @@ from PySide6.QtCore import QSignalBlocker
 from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLabel, QToolButton, QVBoxLayout
 
 from fypa.viewer.chevrons import ChevronToolButton
+from fypa.viewer.plain_text import plain
 
 
 def _key(row):
@@ -101,7 +102,7 @@ class BoardResults(QFrame):
         if self.w._solve_stale:
             self.summary.setText("Results are out of date. Run again to update values.")
         elif self.choice.currentIndex() < 0:
-            self.summary.setText(self.warning or "No visible source or load")
+            self.summary.setText(plain(self.warning or "No visible source or load"))
         else:
             r = self.rows[self.choice.currentIndex()]
             node = self.nodes.get(_key(r), {})
@@ -127,7 +128,7 @@ class BoardResults(QFrame):
                 if before is not None and after is not None:
                     parts.extend((f"{'Reference' if ref else 'Base'} {before:.5g} V", f"Scenario {after:.5g} V",
                                   f"Δ {(after - before) * 1000:+.4g} mV"))
-                    self.summary.setText(self.warning + "  ·  ".join(p for p in parts if p))
+                    self.summary.setText(plain(self.warning + "  ·  ".join(p for p in parts if p)))
                     return
             for value, unit in [
                 (node.get("voltage"), "V"),
@@ -136,7 +137,7 @@ class BoardResults(QFrame):
             ]:
                 if value is not None:
                     parts.append(f"{value:.5g} {unit}")
-            self.summary.setText(self.warning + "  ·  ".join(str(p) for p in parts if p))
+            self.summary.setText(plain(self.warning + "  ·  ".join(str(p) for p in parts if p)))
 
     def select_marker(self, marker):
         for i, row in enumerate(self.rows):

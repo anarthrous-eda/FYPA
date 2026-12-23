@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from fypa.viewer.display import _HEATMAP_COLORMAPS
 from fypa.viewer.numeric import _numeric_validator, _parse_numeric_text
+from fypa.viewer.plain_text import plain
 from fypa.viewer.theme import _T, current_theme
 
 
@@ -604,14 +605,14 @@ class _GradientBar(QWidget):
                 if error is None:
                     self.setHandleValue(which, value)
                     return
-            QMessageBox.warning(self.window(), f"Colour scale {name}", error)
+            QMessageBox.warning(self.window(), f"Colour scale {name}", plain(error))
 
     def _prompt_value(self, title: str, label: str, text: str) -> str | None:
         """Ask for a number as text; None when cancelled. Its own method so
         tests can answer it without a modal dialog."""
         dlg = QInputDialog(self.window())
         dlg.setWindowTitle(title)
-        dlg.setLabelText(label)
+        dlg.setLabelText(plain(label))
         dlg.setInputMode(QInputDialog.TextInput)
         dlg.setTextValue(text)
         edit = dlg.findChild(QLineEdit)

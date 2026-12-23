@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from fypa.design_source import ALTIUM_DESIGN_FILTER
+from fypa.viewer.plain_text import plain
 from fypa.viewer.theme import _file_dialog_options
 
 log = logging.getLogger(__name__)
@@ -103,7 +104,7 @@ class _DesignFetchMixin:
         if loaded is None:
             QMessageBox.warning(
                 self, title,
-                f"Could not load the Altium project\n{prj}\n\n{error}")
+                plain(f"Could not load the Altium project\n{prj}\n\n{error}"))
             return None
         # Keep it: the next Solve reuses it instead of reloading (it still
         # checks the bridge / auto-SERIES settings and reloads on a change).
@@ -128,8 +129,8 @@ class _DesignFetchMixin:
                  else f"This solve doesn't record which {tool} project it came from.")
         answer = QMessageBox.question(
             self, f"Locate the {tool} project",
-            f"{where}\n\n{title} reads the design itself - {purpose}. "
-            f"Locate the project's {file_word}?",
+            plain(f"{where}\n\n{title} reads the design itself - {purpose}. "
+            f"Locate the project's {file_word}?"),
             QMessageBox.Open | QMessageBox.Cancel, QMessageBox.Open)
         if answer != QMessageBox.Open:
             return None, None
@@ -169,7 +170,7 @@ class _DesignFetchMixin:
             job.thread = threading.Thread(target=job.run, name="design-load",
                                           daemon=True)
             job.thread.start()
-        dlg = QProgressDialog(f"Reading the design…\n{prj.name}", None, 0, 0, self)
+        dlg = QProgressDialog(plain(f"Reading the design…\n{prj.name}"), None, 0, 0, self)
         dlg.setWindowTitle(title)
         dlg.setWindowModality(Qt.WindowModal)
         dlg.setMinimumDuration(300)

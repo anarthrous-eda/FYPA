@@ -36,7 +36,9 @@ from fypa.setup_sidecar import (
     ReviewItem,
     describe,
 )
+from fypa.viewer.plain_text import plain
 from fypa.viewer.theme import _T
+from fypa.viewer.widgets import _esc
 
 ACCEPT = "accept"
 KEEP = "keep"
@@ -95,7 +97,7 @@ class SetupReviewDialog(QDialog):
             intro = QLabel(
                 "<h3 style='margin:0 0 4px 0;'>Review the imported setup</h3>"
                 f"{n} {'entry' if n == 1 else 'entries'} from "
-                f"<b>{importing}</b> couldn't be matched to a part on this "
+                f"<b>{_esc(importing)}</b> couldn't be matched to a part on this "
                 "board with certainty. Choose a part for each, or leave it "
                 "out - nothing is imported until you press <b>Import</b>.")
         else:
@@ -115,7 +117,7 @@ class SetupReviewDialog(QDialog):
             notes = QLabel(
                 ("<b>Imported</b> (matched to a part):<br>" if importing else
                  "<b>Applied automatically</b> (provably the same part):<br>")
-                + "<br>".join(f"&nbsp;&nbsp;• {s}" for s in applied_notes))
+                + "<br>".join(f"&nbsp;&nbsp;• {_esc(s)}" for s in applied_notes))
             notes.setTextFormat(Qt.RichText)
             notes.setWordWrap(True)
             notes.setStyleSheet(f"color: {t['fg_muted']};")
@@ -181,7 +183,7 @@ class SetupReviewDialog(QDialog):
             best = item.candidates[0]
             reason += f". {best.designator}: {best.why}"
         cell = QTableWidgetItem(reason)
-        cell.setToolTip(reason)
+        cell.setToolTip(plain(reason))
         self.table.setItem(row, 2, cell)
 
         combo = QComboBox()
@@ -213,7 +215,7 @@ class SetupReviewDialog(QDialog):
             if extra:
                 label += f" ({'; '.join(extra)})"
             combo.addItem(label, (ACCEPT, c))
-            combo.setItemData(combo.count() - 1, c.why, Qt.ToolTipRole)
+            combo.setItemData(combo.count() - 1, plain(c.why), Qt.ToolTipRole)
         if self._importing:
             combo.addItem("Don't import", (KEEP, None))
         else:
@@ -231,14 +233,14 @@ class SetupReviewDialog(QDialog):
         keep_idx = len(self._cands[row])
         des, ok = QInputDialog.getItem(
             self, "Choose a part",
-            f"Move {describe(self._items[row].entry.directive)} to:",
+            plain(f"Move {describe(self._items[row].entry.directive)} to:"),
             self._designators, 0, True)
         if not ok or not des:
             combo.setCurrentIndex(keep_idx)
             return
         result = self._retarget(self._items[row], des)  # type: ignore[misc]
         if isinstance(result, str):
-            QMessageBox.information(self, "Can't move it there", result)
+            QMessageBox.information(self, "Can't move it there", plain(result))
             combo.setCurrentIndex(keep_idx)
             return
         self._cands[row].append(result)

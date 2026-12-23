@@ -21,6 +21,7 @@ log = logging.getLogger(__name__)
 from fypa.viewer.tabs.impedance_dialogs import (
     _ChecklistDialog, _FuncWorker, _OptimiseDialog, _VirtualCapsDialog,
 )
+from fypa.viewer.plain_text import plain
 
 
 class _ImpedanceCasesMixin:
@@ -226,7 +227,7 @@ class _ImpedanceCasesMixin:
         worker.finished_ok.connect(
             lambda out: self._imp_optimise_done(out, res))
         worker.failed.connect(lambda msg: QMessageBox.warning(
-            self, "Optimise decoupling", msg))
+            self, "Optimise decoupling", plain(msg)))
         worker.finished.connect(pd.close)
         worker.finished.connect(worker.deleteLater)
         self._imp_opt_worker = worker
@@ -277,14 +278,14 @@ class _ImpedanceCasesMixin:
         if not out.feasible:
             QMessageBox.warning(
                 self, "Optimise decoupling",
-                "No set of the available capacitors and candidate models "
-                "meets every target.\n\n" + "\n".join(lines))
+                plain("No set of the available capacitors and candidate models "
+                "meets every target.\n\n" + "\n".join(lines)))
             return
         if not out.removed and not out.group_active:
             QMessageBox.information(
                 self, "Optimise decoupling",
-                "Nothing can be left off or swapped without missing a "
-                "target.\n\n" + "\n".join(lines))
+                plain("Nothing can be left off or swapped without missing a "
+                "target.\n\n" + "\n".join(lines)))
             return
         name = (f"Optimised {res.rail} ({out.n_after} caps)")
         case = Case(name=name, disabled=list(out.removed),
@@ -300,11 +301,11 @@ class _ImpedanceCasesMixin:
                           for k, v in out.group_active.items())
         QMessageBox.information(
             self, "Optimise decoupling",
-            f"New case {name!r}: leaves off {len(out.removed)} capacitor(s)"
+            plain(f"New case {name!r}: leaves off {len(out.removed)} capacitor(s)"
             + (f" and swaps {swaps}" if swaps else "") + ".\n\n"
             + "\n".join(lines)
             + "\n\nIt is now the active case; re-run to see it, and "
-            "Export → BOM change list writes the changes.")
+            "Export → BOM change list writes the changes."))
         self._imp_result = None
         if res.level != "lumped":
             self._on_imp_run()

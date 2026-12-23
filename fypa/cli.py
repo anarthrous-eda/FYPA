@@ -38,7 +38,9 @@ import pickle
 # Re-exported under its old name for existing callers.
 from fypa.pickle_io import GilYieldingWriter as _GilYieldingWriter  # noqa: E402
 
+from fypa import safe_pickle
 from fypa.app_dirs import user_data_dir
+from fypa.atomic_write import replacing, write_text
 from fypa.altium.annotations import _describe_directive, parse_annotations
 from fypa.altium.extract import extract_project, paused_gc
 from fypa.altium_geometry import _save_quicklook, build_layer_geometries
@@ -47,7 +49,13 @@ from fypa.altium.loader import (
     load_project,
     solve_problem_adaptive,
 )
-from fypa.lean_solution import LeanSolution, dump_with_copper, metadata_for_write, to_lean_solution
+from fypa.lean_solution import (
+    LeanSolution,
+    check_mesh_indices,
+    dump_with_copper,
+    metadata_for_write,
+    to_lean_solution,
+)
 from pdnsolver import mesh as _pdn_mesh
 from pdnsolver import solver as _pdn_solver
 
@@ -82,6 +90,21 @@ __version__ = "0.0.0+dev"
 _display_version: str | None = None
 
 
+def _find_git() -> str | None:
+    """git's full path, from PATH alone. Given just a name, Windows runs a
+    git.exe in the current folder first, and that can be a design's."""
+    name = "git.exe" if sys.platform == "win32" else "git"
+    here = os.path.normcase(os.getcwd())
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        folder = folder.strip('"')
+        if not os.path.isabs(folder) or os.path.normcase(os.path.normpath(folder)) == here:
+            continue
+        path = os.path.join(folder, name)
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return None
+
+
 def _git_describe(repo: Path) -> str | None:
     """``git describe`` for *repo*, e.g. ``v2.7.0-4-g92a91d0-dirty`` (4
     commits past v2.7.0, with uncommitted changes). None when *repo* is not
@@ -89,9 +112,12 @@ def _git_describe(repo: Path) -> str | None:
     if not (repo / ".git").exists():     # a worktree's .git is a file
         return None
     import subprocess
+    git = _find_git()
+    if git is None:
+        return None
     try:
         out = subprocess.run(
-            ["git", "describe", "--tags", "--dirty", "--always", "--match", "v*"],
+            [git, "describe", "--tags", "--dirty", "--always", "--match", "v*"],
             cwd=repo, capture_output=True, text=True, timeout=5,
             # The GUI has no console; don't flash one for git.
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -465,8 +491,8 @@ def _setup_logging(debug: bool) -> None:
         # The log folder can't be written (a read-only checkout, a locked
         # profile): log to the temp folder instead of not starting.
         beside = _LOG_FILE
-        _LOG_FILE = Path(tempfile.gettempdir()) / "FYPA" / "log" / "fypa.log"
-        _LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        # A new folder: other users of the computer can write in the temp one.
+        _LOG_FILE = Path(tempfile.mkdtemp(prefix="fypa-log-")) / "fypa.log"
         fh = logging.FileHandler(_LOG_FILE, mode="w", encoding="utf-8")
         logging.getLogger(__name__).warning(
             "Couldn't write the log at %s (%s).", beside, exc)
@@ -494,6 +520,13 @@ def _force_utf8_console() -> None:
             stream.reconfigure(encoding="utf-8")
         except (AttributeError, OSError):
             pass
+
+
+def _shown(text: str) -> str:
+    """Text from a design, for the console: a terminal acts on the control
+    characters in it, so they are written out."""
+    return "".join(c if c in "\n\t" or not (ord(c) < 32 or 127 <= ord(c) < 160)
+                   else f"\\x{ord(c):02x}" for c in text)
 
 
 def do_extract(args: argparse.Namespace) -> int:
@@ -536,10 +569,10 @@ def do_geometry(args: argparse.Namespace) -> int:
 def do_annotations(args: argparse.Namespace) -> int:
     proj = extract_project(args.prjpcb, pcbdoc_selector=args.pcbdoc)
     result = parse_annotations(proj)
-    print(result.summary())
+    print(_shown(result.summary()))
     print()
     for d in result.directives:
-        print(_describe_directive(d))
+        print(_shown(_describe_directive(d)))
     return 0 if result.ok else 1
 
 
@@ -696,7 +729,7 @@ def _load_solution_pickle(path, *, lean_ify: bool = True
     # The metadata's millions of coordinate lists all survive this load.
     # Avoid scanning them repeatedly while unpickling.
     with open(path, "rb") as f, paused_gc():
-        obj = pickle.load(f)
+        obj = safe_pickle.load(f)
         # Split-format caches (large boards) start with a marker string and
         # stream the rest; dispatch to the chunked reader on that marker so
         # this function can open both auto-cache and Save-Solution pickles.
@@ -710,6 +743,8 @@ def _load_solution_pickle(path, *, lean_ify: bool = True
         meta = None
     if lean_ify and not isinstance(sol, LeanSolution):
         sol = to_lean_solution(sol)
+    if isinstance(sol, LeanSolution):
+        check_mesh_indices(sol)
     return sol, meta
 
 
@@ -977,15 +1012,17 @@ def _project_file_fingerprints(prjpcb_path: Path) -> dict[str, tuple[float, int]
         # A board imported without its project: the board is the only input.
         fp = _stat_fingerprint(prjpcb_abs)
         return {str(prjpcb_abs): fp} if fp is not None else {}
+    from fypa.limits import key_values
+    from fypa.safe_paths import on_other_share
     files: dict[str, tuple[float, int] | None] = {}
     files[str(prjpcb_abs)] = _stat_fingerprint(prjpcb_abs)
     try:
         text = prjpcb_abs.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         text = ""
-    for match in re.finditer(r"^\s*DocumentPath\s*=\s*(.+?)\s*$",
-                              text, re.MULTILINE):
-        rel = match.group(1)
+    for rel in key_values(text, "DocumentPath"):
+        if on_other_share(rel, prjpcb_abs):
+            continue            # the extractor refuses it with a message
         doc_abs = (prjpcb_abs.parent / rel).resolve()
         if doc_abs.suffix.lower() not in _FINGERPRINTABLE_DOC_EXTENSIONS:
             continue
@@ -1312,12 +1349,12 @@ def _read_per_net_geometry_file(f):
     """``(net_state | None, layers)`` from a per-net geometry cache file
     positioned after its fingerprint. Files written before net states were
     kept have the layers straight after the fingerprint."""
-    nxt = pickle.load(f)
+    nxt = safe_pickle.load(f)
     state = None
     if isinstance(nxt, dict) and "_net_state" in nxt:
         state = nxt["_net_state"]
         with paused_gc():
-            nxt = pickle.load(f)
+            nxt = safe_pickle.load(f)
     return state, nxt
 
 
@@ -1347,7 +1384,7 @@ def incremental_per_net_geometry(extracted, cache_path: Path,
     t0 = time.monotonic()
     try:
         with open(cache_path, "rb") as f:
-            old_fp = pickle.load(f)
+            old_fp = safe_pickle.load(f)
             if not isinstance(old_fp, dict) or any(
                     old_fp.get(k) != fingerprint.get(k)
                     for k in ("schema_version", "pcb", "tool_source_hashes")):
@@ -1448,7 +1485,7 @@ def _try_load_per_net_geometry(cache_path: Path, fingerprint: dict):
     t0 = time.monotonic()
     try:
         with open(cache_path, "rb") as f:
-            if pickle.load(f) != fingerprint:
+            if safe_pickle.load(f) != fingerprint:
                 log.info("Per-net geometry cache: board or net assignment "
                          "changed - rebuilding.")
                 return None
@@ -1587,7 +1624,7 @@ def _try_load_cached_solution(
         return None
     try:
         with open(cache_path, "rb") as f, paused_gc():
-            first = pickle.load(f)
+            first = safe_pickle.load(f)
             if isinstance(first, str) and first in _SPLIT_CACHE_MARKERS:
                 blob = _load_split_solve_cache(f, first, current_fp=current_fp)
             else:
@@ -1712,12 +1749,12 @@ def _dump_chunked_value(writer, value, chunk_size: int = _CACHE_CHUNK_SIZE, *,
 def _load_chunked_value(f):
     """Counterpart of :func:`_dump_chunked_value`. Reads one logical
     value, transparently rejoining chunks if it was split on write."""
-    v = pickle.load(f)
+    v = safe_pickle.load(f)
     if isinstance(v, tuple) and len(v) == 2 and v[0] == _CHUNKED_LIST_MARKER:
         total = v[1]
         out: list = []
         while len(out) < total:
-            out.extend(pickle.load(f))
+            out.extend(safe_pickle.load(f))
         return out
     return v
 
@@ -1814,15 +1851,15 @@ def _load_split_solve_cache(
     marker to dispatch here). If a supplied current fingerprint differs,
     return only the embedded fingerprint so the caller can report a miss."""
     from fypa.lean_solution import LeanSolution
-    fingerprint = pickle.load(f)
+    fingerprint = safe_pickle.load(f)
     if current_fp is not None and fingerprint != current_fp:
         # Preserve the caller's normal mismatch diagnostics without reading
         # the potentially huge solution and metadata of a stale board.
         return {"fingerprint": fingerprint}
-    problem = pickle.load(f)
-    solver_info = pickle.load(f)
+    problem = safe_pickle.load(f)
+    solver_info = safe_pickle.load(f)
     has_sensitivity = marker != _SPLIT_CACHE_MARKER_V3
-    sensitivity = pickle.load(f) if has_sensitivity else {}
+    sensitivity = safe_pickle.load(f) if has_sensitivity else {}
     layer_solutions = _load_chunked_value(f)
     solution = LeanSolution(
         problem=problem,
@@ -1835,7 +1872,7 @@ def _load_split_solve_cache(
         # _cache_predates_copper_roi re-solves it (default_factory
         # leaves no class attribute to fall back on).
         del solution.sensitivity
-    keys = pickle.load(f)
+    keys = safe_pickle.load(f)
     metadata = {k: _load_chunked_value(f) for k in keys}
     return {
         "fingerprint": fingerprint,
@@ -1981,7 +2018,7 @@ def _try_load_cached_design_info(
         _ref_before = _design_cache_stat(cache_path)
         _t0 = time.monotonic()
         with open(cache_path, "rb") as f:
-            first = pickle.load(f)
+            first = safe_pickle.load(f)
             if isinstance(first, dict) and first.get("format") == _DESIGN_INFO_FORMAT:
                 # Fingerprint first, LoadedProject second: a stale cache is
                 # rejected after reading only the small header, instead of
@@ -1993,7 +2030,7 @@ def _try_load_cached_design_info(
                     return None
                 with paused_gc():
                     blob = {"fingerprint": first.get("fingerprint"),
-                            "loaded": pickle.load(f)}
+                            "loaded": safe_pickle.load(f)}
             else:
                 blob = first       # single-pickle file from an older build
         log.info(
@@ -2178,21 +2215,12 @@ def save_solution_file(path: Path, solution, metadata: dict | None,
     path.parent.mkdir(parents=True, exist_ok=True)
     if status is not None:
         status.begin(f"Writing solution ({path.name})…")
-    tmp = path.with_name(path.name + ".tmp")
-    try:
-        with open(tmp, "wb") as f:
-            out = f
-            if status is not None:
-                from fypa.viewer.save_progress import counting_writer
-                out = counting_writer(f, status)
-            _dump_solution_pickle(out, solution, metadata, sanitize=True)
-        tmp.replace(path)
-    except BaseException:
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
+    with replacing(path) as f:
+        out = f
+        if status is not None:
+            from fypa.viewer.save_progress import counting_writer
+            out = counting_writer(f, status)
+        _dump_solution_pickle(out, solution, metadata, sanitize=True)
 
 
 def _restore_cli_setup(loaded):
@@ -2617,7 +2645,7 @@ def do_export_z(args: argparse.Namespace) -> int:
     if not args.rail or args.rail not in rails:
         if args.rail:
             print(f"No rail {args.rail!r}.", file=sys.stderr)
-        print("Rails: " + (", ".join(rails) or "none"))
+        print(_shown("Rails: " + (", ".join(rails) or "none")))
         return 0 if not args.rail else 2
     try:
         result = ac.analyse_rail(args.rail, args.level, args.case)
@@ -2635,11 +2663,12 @@ def do_export_z(args: argparse.Namespace) -> int:
         # Touchstone v1 readers take the port count from the extension.
         print(f"  note: {n} port(s), so the file is written as {ext}")
     ts, ports = write_touchstone_z(result, output)
-    print(f"{args.rail} ({result.level}, {result.case_name}): {n} port(s) "
-          f"- {', '.join(cv.probe.name or cv.probe.label for cv in result.curves)}")
+    print(_shown(
+        f"{args.rail} ({result.level}, {result.case_name}): {n} port(s) "
+        f"- {', '.join(cv.probe.name or cv.probe.label for cv in result.curves)}"))
     print(f"Wrote {ts} and {ports}")
     for note in result.notes:
-        print(f"  note: {note}")
+        print(_shown(f"  note: {note}"))
     return 0
 
 
@@ -2699,7 +2728,7 @@ def do_validate(args: argparse.Namespace) -> int:
             + summary + "\n")
     if out is not None:
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(text, encoding="utf-8")
+        write_text(out, text)
         _write_console(summary + f"\nTables written to {out}\n")
     else:
         _write_console(text)
@@ -2825,5 +2854,6 @@ if __name__ == "__main__":
     # of the worker bootstrap - infinite-loop GUI spawn. No-op in dev
     # (uses Python interpreter directly), no-op on POSIX.
     import multiprocessing
+    os.environ["PYTHONSAFEPATH"] = "1"      # see FYPA.py
     multiprocessing.freeze_support()
     sys.exit(main())

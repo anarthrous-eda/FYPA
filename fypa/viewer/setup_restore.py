@@ -16,6 +16,7 @@ import logging
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
+from fypa.viewer.widgets import _esc
 
 log = logging.getLogger(__name__)
 
@@ -120,9 +121,9 @@ def adopt_restored_setup(window, metadata, solution) -> bool:
 
     from fypa.viewer.list_dialog import show_list_notice
 
-    intro = (f"Restored {_counted(report.applied)} from <b>{name}</b>. The "
+    intro = (f"Restored {_esc(_counted(report.applied))} from <b>{_esc(name)}</b>. The "
              "design has changed since it was saved:" if auto or superseded
-             else f"Restored {_counted(report.applied)} from <b>{name}</b>. "
+             else f"Restored {_esc(_counted(report.applied))} from <b>{_esc(name)}</b>. "
              "Some entries need a change before they are solved:")
     outro = ("Parts that were re-annotated were followed to their new "
              "designator - their Altium unique ids, or their footprint, value "
@@ -286,7 +287,7 @@ def confirm_solve_with_held(window) -> bool:
     from fypa.setup_sidecar import describe
 
     n = len(held)
-    shown = "".join(f"<li>{describe(h.directive)} - {h.reason}</li>"
+    shown = "".join(f"<li>{_esc(describe(h.directive))} - {_esc(h.reason)}</li>"
                     for h in held[:6])
     more = f"<li>… and {n - 6} more</li>" if n > 6 else ""
     box = QMessageBox(window)

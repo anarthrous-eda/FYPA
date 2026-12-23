@@ -54,6 +54,7 @@ from fypa.gerber.extract import (
     GerberStackupLayer,
     classify_file,
 )
+from fypa.viewer.plain_text import plain
 
 log = logging.getLogger(__name__)
 
@@ -356,7 +357,7 @@ class GerberFilesPage(QWidget):
         self._files.append(path)
         initial = self._initial.get(path.name, classify_file(path))
         item = QTableWidgetItem(path.name)
-        item.setToolTip(str(path))
+        item.setToolTip(plain(str(path)))
         self._table.setItem(row, 0, item)
         combo = QComboBox(self)
         for lid, label in self._ROLES:
@@ -389,7 +390,7 @@ class GerberFilesPage(QWidget):
         combo.setCurrentIndex(combo.findData(layer_id))
 
     def _set_notice(self, text: str) -> None:
-        self.notice.setText(text)
+        self.notice.setText(plain(text))
         self.notice.setVisible(bool(text))
 
     def _sync_buttons(self) -> None:

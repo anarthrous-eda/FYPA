@@ -47,6 +47,7 @@ from fypa.viewer.overlays import (
     _OVERLAY_WIRE_HALF_MM,
     _VIA_OVERLAY_KEYS,
 )
+from fypa.viewer.plain_text import plain
 from fypa.viewer.theme import _T
 from fypa.viewer.widgets import (
     _transparency_alpha,
@@ -560,7 +561,7 @@ class _OverlayPanelMixin:
         )
         layout.addWidget(colour_btn)
 
-        name = QLabel(label_text)
+        name = QLabel(plain(label_text))
         name.setStyleSheet(f"QLabel {{ color: {_T()['fg']}; }}")
         layout.addWidget(name)
         if via_kinds:
@@ -677,7 +678,7 @@ class _OverlayPanelMixin:
         colour_btn.colorChanged.connect(
             lambda new_rgb: self._on_via_kind_color(kind, new_rgb))
         layout.addWidget(colour_btn)
-        name = QLabel(f"{label} ({count})")
+        name = QLabel(plain(f"{label} ({count})"))
         name.setStyleSheet(f"QLabel {{ color: {_T()['fg']}; }}")
         layout.addWidget(name)
         layout.addStretch(1)

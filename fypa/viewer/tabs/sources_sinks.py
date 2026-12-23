@@ -36,6 +36,8 @@ from PySide6.QtWidgets import (
 )
 
 from fypa.viewer.theme import _T
+from fypa.viewer.plain_text import plain
+from fypa.viewer.widgets import _esc
 
 log = logging.getLogger(__name__)
 
@@ -270,7 +272,7 @@ class _SourcesSinksTabMixin:
         if view is None:
             state = self._ss_placeholder_state() or (
                 "There are no parts and pins to list for this design.", "", "")
-            self._ss_placeholder_label.setText(state[0])
+            self._ss_placeholder_label.setText(plain(state[0]))
             self._ss_placeholder_btn.setText(state[1])
             self._ss_placeholder_btn.setVisible(bool(state[1]))
             stack.setCurrentIndex(1)
@@ -453,7 +455,7 @@ class _SourcesSinksTabMixin:
         errs = self._sources_sinks_errors()
         if not errs:
             return False
-        shown = "<br>".join(f"✖ {m}" for _i, m in errs[:6])
+        shown = "<br>".join(f"✖ {_esc(m)}" for _i, m in errs[:6])
         if len(errs) > 6:
             shown += f"<br>… and {len(errs) - 6} more"
         box = QMessageBox(self)

@@ -32,14 +32,14 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # The version counts the commits since the last release tag.
           fetch-depth: 0
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           # Keep in lockstep with ci.yml.
           version: "0.11.x"
@@ -74,7 +74,7 @@ jobs:
         run: Compress-Archive -Path dist/FYPA -DestinationPath dist/FYPA.zip
 
       - name: Hand the build to the publish job
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: build
           path: dist/FYPA.zip
@@ -92,32 +92,37 @@ jobs:
       # Replace the latest-commit release and its tag.
       contents: write
     env:
-      GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      VPK_TOKEN: ${{ github.token }}
       REPO_URL: ${{ github.server_url }}/${{ github.repository }}
       VERSION: ${{ needs.build.outputs.version }}
 
     steps:
+      - name: Install vpk (Velopack)
+        # Before the build arrives, so that nothing in it can say where vpk
+        # comes from. Keep the version equal to velopack's in pyproject.toml.
+        run: |
+          '<configuration><packageSources><clear /><add key="nuget.org" value="https://api.nuget.org/v3/index.json" /></packageSources></configuration>' > nuget.config
+          dotnet tool install vpk --version 1.2.161 --tool-path vpk --configfile nuget.config
+
       - name: Get the build
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: build
-
-      - name: Install vpk (Velopack)
-        # Keep the version equal to velopack's in pyproject.toml.
-        run: dotnet tool install vpk --version 1.2.161 --tool-path vpk
+          path: build
 
       - name: Pack the installer and update package
         # No delta: the package it would build on is deleted below.
         run: |
           $ErrorActionPreference = 'Stop'
           "Built from commit $env:GITHUB_SHA. It passed the tests, but it is not a finished release." > notes.md
-          Expand-Archive FYPA.zip -DestinationPath app
+          Expand-Archive build/FYPA.zip -DestinationPath app
           ./vpk/vpk pack --packId Anarthrous.FYPA --packVersion $env:VERSION --packDir app/FYPA --mainExe FYPA.exe --packTitle FYPA --packAuthors Anarthrous --icon app/FYPA/_internal/assets/icon.ico --releaseNotes notes.md --channel commit --delta None --noPortable --outputDir releases
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Replace the latest-commit release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VPK_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
           $old = gh release list --limit 100 --json tagName --jq '.[] | select(.tagName == "latest-commit") | .tagName'
@@ -132,6 +137,8 @@ jobs:
       - name: Write the release page
         # Not in notes.md, because the update prompt shows that to people who
         # already have FYPA.
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
           $setup = (Get-ChildItem releases -Filter *Setup.exe | Select-Object -First 1).Name

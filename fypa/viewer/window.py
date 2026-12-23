@@ -44,6 +44,7 @@ from fypa.viewer.markers import _MarkerOverlayMixin
 from fypa.viewer.copper_layers import _CopperLayersMixin
 from fypa.viewer.panels.layers import _LayerPanelMixin
 from fypa.viewer.panels.overlays import _OverlayPanelMixin
+from fypa.viewer.plain_text import plain
 from fypa.viewer.prefs import load_via_no_current_opacity
 from fypa.viewer.product_mode import _ProductModeMixin
 from fypa.viewer.probes import _ProbeMixin
@@ -1078,8 +1079,8 @@ class PdnViewer(
                 reload_btn.setEnabled(True)
             QMessageBox.critical(
                 self, "Couldn't refresh viewer",
-                f"The solve finished but updating this window failed:\n\n"
-                f"{type(e).__name__}: {e}",
+                plain(f"The solve finished but updating this window failed:\n\n"
+                f"{type(e).__name__}: {e}"),
             )
             return False
 

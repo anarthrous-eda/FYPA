@@ -27,6 +27,8 @@ import shapely.geometry
 import shapely.geometry.base
 import shapely.ops
 
+from pdnsolver.deep_stack import simplify
+
 from fypa.altium.annotations import _SI_PREFIXES, parse_si_value
 from fypa.altium.extract import (
     NO_NET,
@@ -60,11 +62,12 @@ _VOLTAGE_KEYS = ("Voltage", "Voltage Rating", "Rated Voltage",
 _CAPACITANCE_BAND_F = (1e-13, 1.0)
 _VOLTAGE_BAND_V = (1.0, 1000.0)
 
+_MAX_TOKEN = 64          # characters; a longer one is not a value
 _TOKEN_SPLIT_RE = re.compile(r"[\s/,;|]+")
 # A magnitude with no unit of its own - the left half of a spaced "100 nF".
 # Scientific mantissas count: "1e3" is a bare number, not a lettered token,
 # and treating it as lettered left "1e3 uF 16V" unparseable.
-_BARE_NUMBER_RE = re.compile(r"^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$")
+_BARE_NUMBER_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
 # A plausible right half: letters only. Excludes "%" (a tolerance field) and
 # anything carrying digits (a case code, a neighbouring value).
 _UNIT_TOKEN_RE = re.compile(r"^[A-Za-zµμΩ]+$")
@@ -200,12 +203,8 @@ def _case_folded_first(token: str) -> bool:
 
     SI prefixes are case-sensitive ("n" is nano, "N" is nothing) but Altium
     comments are routinely upper-cased, so a folded retry is needed either way.
-    It cannot be a blind *fallback*, though: :func:`_apply_si_suffix` silently
-    drops a leading letter it does not recognise, so "0.1UF" parses literally
-    as 0.1 - farads, and inside the capacitance band - and the correct 1e-7
-    reading is never reached. That is a factor of a million on the commonest
-    decoupling values (only magnitudes ≤ 1.0 stay in band, so 0.1/0.22/0.47/1
-    break while 2.2 and 10 do not).
+    Trying the literal reading first is not safe, because an upper-case letter
+    can have a meaning of its own there ("F" is farad, "G" is giga).
 
     So when the token carries an upper-case letter whose lower-case form is a
     real SI prefix, the folded reading is what the author meant. "M" is
@@ -272,7 +271,8 @@ def _parse_banded_tokens(
                 return value
         return None
 
-    tokens = [t for t in _TOKEN_SPLIT_RE.split(text) if t]
+    tokens = [t for t in _TOKEN_SPLIT_RE.split(text)
+              if t and len(t) <= _MAX_TOKEN]
 
     # Pass 1 - each token on its own. Magnitude and unit are already together
     # in the common case, and going first is what stops a numeric case code
@@ -651,7 +651,7 @@ def _pad_outlines(pads: list[RawPad]) -> list:
 def _outline_xy(outlines: list) -> tuple[tuple[tuple[float, float], ...], ...]:
     """The corners of pads, a rounded one's to a hundredth of a millimetre."""
     return tuple(tuple((float(x), float(y)) for x, y in
-                       p.simplify(0.01).exterior.coords[:-1])
+                       simplify(p, 0.01).exterior.coords[:-1])
                  for p in outlines if p.geom_type == "Polygon")
 
 

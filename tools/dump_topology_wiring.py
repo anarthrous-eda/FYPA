@@ -11,13 +11,13 @@ from __future__ import annotations
 
 import argparse
 import json
-import pickle
 import sys
 from pathlib import Path
 
 # Allow `python tools/dump_topology_wiring.py` from anywhere - repo root on path.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from fypa import safe_pickle  # noqa: E402
 from fypa.topology import build_topology_model, topology_wiring_report  # noqa: E402
 
 
@@ -73,10 +73,10 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.stdin:
-        data = pickle.load(sys.stdin.buffer)
+        data = safe_pickle.load(sys.stdin.buffer)
     elif args.pickle:
         with open(args.pickle, "rb") as f:
-            data = pickle.load(f)
+            data = safe_pickle.load(f)
     else:
         parser.error("provide a pickle path or --stdin")
 

@@ -10,12 +10,15 @@ import logging
 import os
 import struct
 import threading
+import time
 from collections import OrderedDict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+
+from fypa.limits import MAX_MODEL_BYTES, TooLargeError, check_size
 
 log = logging.getLogger(__name__)
 
@@ -94,8 +97,9 @@ def _source(source: str | Path | bytes) -> tuple[bytes, str]:
         return bytes(source), "STEP data"
     path = Path(source)
     try:
+        check_size(path, MAX_MODEL_BYTES)
         return path.read_bytes(), str(path)
-    except OSError as e:
+    except (OSError, TooLargeError) as e:
         raise StepReadError(f"cannot read STEP file {path}: {e}") from e
 
 
@@ -214,7 +218,8 @@ def prefetch(
         order = sorted(todo, key=lambda k: -len(todo[k][0]))
         futures = {pool.submit(_convert_arrays, *todo[k], linear_deflection_mm,
                                angular_deflection_rad): k for k in order}
-        for f in concurrent.futures.as_completed(futures):
+        for f in _finished(futures, lambda: on_progress is not None
+                           and on_progress(finished, len(todo))):
             finished += 1
             try:
                 arrays = f.result()
@@ -228,9 +233,33 @@ def prefetch(
                 done += 1
             if on_progress is not None:
                 on_progress(finished, len(todo))
-    finally:
-        pool.shutdown(wait=True, cancel_futures=True)
+    except BaseException:
+        _end(pool)
+        raise
+    if finished < len(futures):
+        log.warning("A 3D model took more than %.0f s to convert", CONVERT_TIMEOUT_S)
+        _too_slow.update(k for f, k in futures.items() if f.running())
+        _end(pool)
+    else:
+        pool.shutdown(wait=True)
     return done
+
+
+def _finished(futures, tick) -> Iterator:
+    """Each future as it finishes. ``tick`` is called while there is none, so
+    that a cancel is seen; the end comes early when none finishes in time."""
+    import concurrent.futures
+
+    left = set(futures)
+    since = time.monotonic()
+    while left and time.monotonic() - since < CONVERT_TIMEOUT_S:
+        done, left = concurrent.futures.wait(
+            left, timeout=0.5, return_when=concurrent.futures.FIRST_COMPLETED)
+        if done:
+            since = time.monotonic()
+        yield from done
+        if not done:
+            tick()
 
 
 def _prefetch_workers() -> int:
@@ -311,12 +340,31 @@ _converter = None
 _converter_lock = threading.Lock()
 #: Set when no worker process could be started: convert here from then on.
 _no_converter = False
+#: Seconds one model may take. A whole connector or fan takes a few.
+CONVERT_TIMEOUT_S = 300.0
+#: Models that took longer: not tried again until FYPA is restarted.
+_too_slow: set[tuple[str, float, float]] = set()
+
+
+def _end(pool) -> None:
+    """Stop a pool whose worker is inside OpenCASCADE, which cannot be asked to."""
+    workers = list((getattr(pool, "_processes", None) or {}).values())
+    pool.shutdown(wait=False, cancel_futures=True)
+    for worker in workers:
+        worker.terminate()
 
 
 def _convert(data: bytes, label: str, tol_linear: float, tol_angular: float) -> Mesh:
     if not _is_step(data):
         raise StepReadError(f"{label} is not a STEP file (no ISO-10303-21 header)")
-    arrays = _convert_in_worker(data, label, tol_linear, tol_angular)
+    key = _key(data, tol_linear, tol_angular)
+    if key in _too_slow:
+        raise StepReadError(f"{label} takes too long to convert")
+    try:
+        arrays = _convert_in_worker(data, label, tol_linear, tol_angular)
+    except TimeoutError:
+        _too_slow.add(key)
+        raise StepReadError(f"{label} takes too long to convert") from None
     if arrays is None:
         with _convert_lock:
             arrays = _convert_arrays(data, label, tol_linear, tol_angular)
@@ -381,7 +429,19 @@ def _convert_in_worker(data: bytes, label: str, tol_linear: float, tol_angular: 
             # dropped meanwhile.
             continue
         try:
-            return job.result()
+            waited = 0.0
+            while True:
+                try:
+                    return job.result(timeout=1.0)
+                except TimeoutError:
+                    if job.done():  # finished just now
+                        return job.result()
+                    # Another model may be ahead of this one.
+                    waited += 1.0 if job.running() else 0.0
+                    if waited >= CONVERT_TIMEOUT_S:
+                        _end(pool)
+                        _drop_converter(pool)
+                        raise
         except BrokenProcessPool:
             _drop_converter(pool)
             if attempt == 2:

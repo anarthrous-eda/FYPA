@@ -29,6 +29,7 @@ from fypa.viewer.theme import current_colour_scheme
 from fypa.viewer.display import _DISPLAY_PERCENTILE_HIGH, _VIA_CURRENT_WARN_A
 from fypa.solve_quality import QUALITY_NOTES
 from fypa.viewer.numeric import _numeric_validator, _parse_numeric_text
+from fypa.viewer.plain_text import plain
 from fypa.viewer.prefs import (
     _apply_performance_prefs,
     _FUSE_BACKENDS_UI,
@@ -776,7 +777,7 @@ class _SettingsTabMixin:
         def _check(attr: str, text: str, on: bool, tip: str, save) -> QCheckBox:
             chk = QCheckBox(text)
             chk.setChecked(on)
-            chk.setToolTip(tip)
+            chk.setToolTip(plain(tip))
 
             def _toggled(checked: bool) -> None:
                 save(bool(checked))
@@ -920,7 +921,7 @@ class _SettingsTabMixin:
             tip += (f"\n\n{selfcheck.LEGACY_ENV}=0 is set in the environment, "
                     "so the check is off in this session whatever is chosen "
                     "here.")
-        combo.setToolTip(tip)
+        combo.setToolTip(plain(tip))
         self._fit_combo_width(combo)
 
         def _on_changed(_idx: int) -> None:
@@ -948,24 +949,24 @@ class _SettingsTabMixin:
         path_label = QLabel()
         path_label.setStyleSheet(f"QLabel {{ color: {_T()['fg_label']}; }}")
         combo.setToolTip(
-            "Where a solve run in a subprocess writes its result for this "
+            plain("Where a solve run in a subprocess writes its result for this "
             "window to read back. FYPA's own folder (" + default_result_root()
             + ") is the default: temp-file cleaners can empty the system "
             "temp folder during a long solve, which loses the result. If "
             "the folder can't be written the result goes to the other one. "
-            "Applies to the next solve; persists across launches.")
+            "Applies to the next solve; persists across launches."))
         self._fit_combo_width(combo)
         self._settings_result_dir_combo = combo
 
         def _show() -> None:
             mode = combo.currentData()
             if mode == "custom":
-                path_label.setText(prefs.load_result_dir_custom() or "(none)")
+                path_label.setText(plain(prefs.load_result_dir_custom() or "(none)"))
             elif mode == "temp":
                 import tempfile
-                path_label.setText(tempfile.gettempdir())
+                path_label.setText(plain(tempfile.gettempdir()))
             else:
-                path_label.setText(default_result_root())
+                path_label.setText(plain(default_result_root()))
 
         def _on_mode(_i: int) -> None:
             mode = combo.currentData()
@@ -1770,7 +1771,7 @@ class _SettingsTabMixin:
             edit.setValidator(_numeric_validator(self))
             edit.setMinimumWidth(110)
             edit.setMaximumWidth(160)
-            edit.setToolTip(tooltip)
+            edit.setToolTip(plain(tooltip))
             setattr(self, f"{attr_prefix}{key}", edit)
             edit.textChanged.connect(self._on_settings_field_changed)
 
@@ -1819,7 +1820,7 @@ class _SettingsTabMixin:
             row_widget.setLayout(row)
 
             label_widget = QLabel(label)
-            label_widget.setToolTip(tooltip)
+            label_widget.setToolTip(plain(tooltip))
             label_widget.setStyleSheet(f"QLabel {{ color: {_t['fg']}; }}")
             form.addRow(label_widget, row_widget)
 

@@ -19,6 +19,7 @@ import logging
 from pathlib import Path
 
 from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox
+from fypa.viewer.plain_text import plain
 
 log = logging.getLogger(__name__)
 
@@ -117,8 +118,8 @@ def _confirm_project(window, pdn_path: Path, pdn: dict, prjpcb: Path) -> bool:
         return True
     return QMessageBox.question(
         window, "Load Tomachie pdn.json",
-        f"{pdn_path.name} was written for {other}, but the project is {prjpcb.name}."
-        "\n\nApply it anyway?") == QMessageBox.Yes
+        plain(f"{pdn_path.name} was written for {other}, but the project is {prjpcb.name}."
+        "\n\nApply it anyway?")) == QMessageBox.Yes
 
 
 def add_load_custom_menu(window, file_menu) -> None:

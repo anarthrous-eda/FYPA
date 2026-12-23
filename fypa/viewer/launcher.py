@@ -33,6 +33,7 @@ from fypa.viewer.diagnostics import (
 from fypa.viewer.display import _DISPLAY_PERCENTILE_HIGH, _VIA_CURRENT_WARN_A
 from fypa.viewer.gerber_import import run_gerber_import_with_progress
 from fypa.viewer.gerber_import_wizard import run_gerber_import_wizard
+from fypa.viewer.plain_text import plain
 from fypa.viewer.prefs import (
     _record_recent_altium_from_metadata,
     load_auto_solve_on_import,
@@ -382,7 +383,7 @@ class LauncherWindow(_SettingsTabMixin, TitledWindow):
         menu = QMenu(self)
         for label, path, desc in examples:
             a = menu.addAction(label)
-            a.setToolTip(desc)
+            a.setToolTip(plain(desc))
             a.setData(str(path))
         menu.setToolTipsVisible(True)
         pos = (button.mapToGlobal(button.rect().bottomLeft())
@@ -394,7 +395,7 @@ class LauncherWindow(_SettingsTabMixin, TitledWindow):
             except OSError as e:
                 QMessageBox.warning(
                     self, "Examples",
-                    f"Couldn't make a copy of the example to open:\n\n{e}")
+                    plain(f"Couldn't make a copy of the example to open:\n\n{e}"))
                 return
             _open_altium_project_at(self, path, None)
 
@@ -443,10 +444,10 @@ class LauncherWindow(_SettingsTabMixin, TitledWindow):
         box.setWindowTitle("Solve failed")
         lines = message.splitlines()
         if len(lines) > 10 or len(message) > 500:
-            box.setText(lines[0] if lines else "Solve failed")
+            box.setText(plain(lines[0] if lines else "Solve failed"))
             box.setDetailedText(message)
         else:
-            box.setText(message)
+            box.setText(plain(message))
         box.exec()
 
     def _on_solve_finished(self, new_solution, metadata: dict,
@@ -508,8 +509,8 @@ class LauncherWindow(_SettingsTabMixin, TitledWindow):
             logging.getLogger(__name__).exception("Failed to open viewer")
             QMessageBox.critical(
                 self, "Couldn't open viewer",
-                f"Solution loaded but the viewer failed to open:\n\n"
-                f"{type(e).__name__}: {e}",
+                plain(f"Solution loaded but the viewer failed to open:\n\n"
+                f"{type(e).__name__}: {e}"),
             )
             return None
         new_win._tomachie_pdn = getattr(self, "_tomachie_pdn", None)

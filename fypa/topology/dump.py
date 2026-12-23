@@ -6,6 +6,7 @@ import json
 import pickle
 from pathlib import Path
 
+from fypa.atomic_write import replacing, write_text
 from fypa.topology.builder import build_topology_model
 from fypa.topology.render import render_topology_svg
 from fypa.topology.report import topology_wiring_report
@@ -50,25 +51,19 @@ def dump_topology_debug(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if model is None:
-        model = build_topology_model(metadata)
+        model = build_topology_model(metadata, layout="rows")
 
     pkl_path = out_dir / TOPOLOGY_PKL
     wiring_path = out_dir / WIRING_JSON
     svg_path = out_dir / TOPOLOGY_SVG
 
-    with pkl_path.open("wb") as f:
+    with replacing(pkl_path) as f:
         pickle.dump(
             topology_pickle_metadata(metadata),
             f,
             protocol=pickle.HIGHEST_PROTOCOL,
         )
 
-    wiring_path.write_text(
-        json.dumps(topology_wiring_report(model), indent=2),
-        encoding="utf-8",
-    )
-    svg_path.write_text(
-        render_topology_svg(model, theme=theme),
-        encoding="utf-8",
-    )
+    write_text(wiring_path, json.dumps(topology_wiring_report(model), indent=2))
+    write_text(svg_path, render_topology_svg(model, theme=theme))
     return pkl_path, wiring_path, svg_path

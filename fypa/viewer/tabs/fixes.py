@@ -24,8 +24,9 @@ from PySide6.QtWidgets import (
 
 from fypa import copper_roi
 from fypa.solution_sampling import face_to_vertex_average
+from fypa.viewer.plain_text import plain
 from fypa.viewer.theme import _T
-from fypa.viewer.widgets import _qt_widget_alive
+from fypa.viewer.widgets import _esc, _qt_widget_alive
 
 log = logging.getLogger(__name__)
 
@@ -104,7 +105,7 @@ class _FixesTabMixin:
 
         try_row = QHBoxLayout()
         self.fixes_try_btn = QPushButton("Try as scenario")
-        self.fixes_try_btn.setToolTip(self._FIXES_TRY_TIP)
+        self.fixes_try_btn.setToolTip(plain(self._FIXES_TRY_TIP))
         self.fixes_try_btn.clicked.connect(self._on_fixes_try_as_whatif)
         self.fixes_try_btn.setEnabled(False)
         try_row.addWidget(self.fixes_try_btn)
@@ -301,8 +302,8 @@ class _FixesTabMixin:
         if not rows:
             focus = self._global_focus_rail()
             self.fixes_summary.setText(
-                f"No solved sinks on {focus} to rank copper for."
-                if focus is not None else "No solved sinks to rank copper for.")
+                plain(f"No solved sinks on {focus} to rank copper for."
+                if focus is not None else "No solved sinks to rank copper for."))
             self.fixes_table.setRowCount(0)
             return
         pending = getattr(self, "_fixes_pending", None)
@@ -382,15 +383,15 @@ class _FixesTabMixin:
             self.fixes_summary.setText("")
             return
         status = "over budget" if s.used > 1 else "within budget"
-        text = (f"<b>{s.label}</b> on {s.rail} sees {s.drop_v * 1e3:.3g} mV "
+        text = (f"<b>{_esc(s.label)}</b> on {_esc(s.rail)} sees {s.drop_v * 1e3:.3g} mV "
                 f"of drop against a {s.budget_v * 1e3:.3g} mV budget "
-                f"({s.basis_text}) - {s.used:.0%}, {status}.")
+                f"({_esc(s.basis_text)}) - {s.used:.0%}, {status}.")
         sens = (getattr(getattr(self, "solution", None), "sensitivity", None)
                 or {}).get(s.label) or {}
         group = sens.get("field_group") if isinstance(sens, dict) else None
         if group:
             rail = str(group).split(":", 1)[-1]
-            text += (f" The fixes are for {rail}'s loads together (one field "
+            text += (f" The fixes are for {_esc(rail)}'s loads together (one field "
                      "per rail, Settings > Solver > Run and copper sensitivity).")
         self.fixes_summary.setText(text)
 
@@ -407,7 +408,7 @@ class _FixesTabMixin:
                      f"+{o.value_v * 1e3:.2g} mV", o.title, o.detail)
             for c, text in enumerate(cells):
                 item = QTableWidgetItem(text)
-                item.setToolTip(f"{o.title}\n{o.detail}")
+                item.setToolTip(plain(f"{o.title}\n{o.detail}"))
                 if c == _FIX_GO_COL:
                     item.setForeground(go)
                     item.setToolTip("Show this fix on the heatmap")
@@ -459,10 +460,10 @@ class _FixesTabMixin:
         btn.setEnabled(n > 0 and not editor and not blocked)
         btn.setText("Try as scenario" if n <= 1
                     else f"Try {n} vias as a scenario")
-        btn.setToolTip(self._FIXES_TRY_TIP + (
+        btn.setToolTip(plain(self._FIXES_TRY_TIP + (
             "\n\nLeave Edit Mode first." if editor else
             f"\n\n{blocked}" if blocked else
-            "" if n else "\n\nSelect an Add via fix."))
+            "" if n else "\n\nSelect an Add via fix.")))
 
     def _fixes_try_blocked(self) -> str:
         """Why the fixes on screen can't become a scenario, or ``""``.

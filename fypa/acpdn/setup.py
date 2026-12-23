@@ -13,6 +13,7 @@ turns those into this model once.
 
 from __future__ import annotations
 
+import logging
 import math
 import uuid
 from dataclasses import dataclass, field
@@ -20,6 +21,8 @@ from dataclasses import dataclass, field
 from fypa.acpdn.library import GroupModel
 from fypa.acpdn.targets import TargetMask
 from fypa.acpdn.vrm import VrmModel
+
+log = logging.getLogger(__name__)
 
 LEVELS = ("lumped", "quasi", "plane")
 LEVEL_LABELS = {
@@ -119,10 +122,13 @@ class Sweep:
 
     def freqs(self):
         import numpy as np
-        lo = max(self.f_min_hz, 1.0)
-        hi = max(self.f_max_hz, lo * 10)
-        n = max(int(round(math.log10(hi / lo) * max(self.points_per_decade,
-                                                     5))) + 1, 20)
+        # The values can come from a project file, so keep them in range:
+        # every result is an array of this length for each trace.
+        lo = min(max(self.f_min_hz, 1.0), 1e12) if math.isfinite(self.f_min_hz) else 1e3
+        hi = min(self.f_max_hz, 1e13) if math.isfinite(self.f_max_hz) else 1e9
+        hi = max(hi, lo * 10)
+        per_decade = min(max(self.points_per_decade, 5), 1000)
+        n = max(int(round(math.log10(hi / lo) * per_decade)) + 1, 20)
         return np.logspace(math.log10(lo), math.log10(hi), n)
 
 
@@ -247,6 +253,28 @@ CASE_PRESETS = {
 }
 
 
+def _all(docs, read) -> list:
+    """Each of *docs* as *read* gives it. One that is damaged is left out, so
+    that the rest of the setup still opens."""
+    out = []
+    for doc in docs if isinstance(docs, list) else []:
+        if isinstance(doc, dict):
+            try:
+                out.append(read(doc))
+            except (TypeError, ValueError, OverflowError, AttributeError) as e:
+                log.warning("Left out part of the impedance setup: %s", e)
+    return out
+
+
+def _each(docs, read) -> dict:
+    """:func:`_all` for named *docs*; *read* takes the name first."""
+    out = {}
+    for name, doc in docs.items() if isinstance(docs, dict) else ():
+        for value in _all([doc], lambda d, name=name: read(str(name), d)):
+            out[str(name)] = value
+    return out
+
+
 @dataclass
 class AcSetup:
     rails: dict[str, RailAc] = field(default_factory=dict)
@@ -311,21 +339,14 @@ class AcSetup:
         s = cls()
         if not d:
             return s
-        for name, rd in (d.get("rails") or {}).items():
-            if isinstance(rd, dict):
-                s.rails[str(name)] = RailAc.from_dict(str(name), rd)
-        for key, gd in (d.get("groups") or {}).items():
-            if isinstance(gd, dict):
-                s.groups[str(key)] = GroupModel.from_dict(str(key), gd)
+        s.rails = _each(d.get("rails"), RailAc.from_dict)
+        s.groups = _each(d.get("groups"), GroupModel.from_dict)
         if d.get("group_by") in ("package_value", "package", "part_number"):
             s.group_by = d["group_by"]
-        s.cases = [Case.from_dict(c) for c in d.get("cases") or []
-                   if isinstance(c, dict)]
+        s.cases = _all(d.get("cases"), Case.from_dict)
         s.active_case = str(d.get("active_case") or "")
         s.compare_cases = [str(x) for x in d.get("compare_cases") or []]
-        s.virtual_caps = [VirtualCap.from_dict(v)
-                          for v in d.get("virtual_caps") or []
-                          if isinstance(v, dict)]
+        s.virtual_caps = _all(d.get("virtual_caps"), VirtualCap.from_dict)
         try:
             s.loop_l_limit_nh = float(d.get("loop_l_limit_nh", 1.5))
         except (TypeError, ValueError):
@@ -334,7 +355,7 @@ class AcSetup:
         s.derating = bool(d.get("derating", True))
         s.freq_esr = bool(d.get("freq_esr", True))
         try:
-            s.tolerance_samples = max(int(d.get("tolerance_samples", 40)), 4)
+            s.tolerance_samples = min(max(int(d.get("tolerance_samples", 40)), 4), 10_000)
         except (TypeError, ValueError):
             pass
         s.show_tolerance = bool(d.get("show_tolerance", False))

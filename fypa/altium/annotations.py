@@ -519,7 +519,9 @@ _SI_PREFIXES: dict[str, float] = {
 # The engineering form "0R01" (R as decimal point → 0.01 Ω) is handled
 # separately by _VALUE_RE's eng_letter branch and is unaffected.
 _TRAILING_UNITS: tuple[str, ...] = (
-    "V", "A", "Ohm", "OHM", "ohm", "Ω", "R", "Hz", "S", "F", "H", "%",
+    "V", "A", "Ohm", "OHM", "ohm", "Ω", "R", "Hz", "S", "F", "H", "%", "W",
+    "Ohms", "Volt", "Volts", "VDC", "Amp", "Amps", "Ampere", "Amperes", "ADC",
+    "Watt", "Watts", "Farad", "Farads", "Henry", "Henrys", "Henries",
 )
 
 _VALUE_RE = re.compile(
@@ -544,7 +546,7 @@ _VALUE_RE = re.compile(
 
 _SCI_VALUE_RE = re.compile(
     r"""^\s*
-    (?P<mantissa>[+-]?(?:\d+\.?\d*|\.\d+)[eE][+-]?\d+)
+    (?P<mantissa>[+-]?(?:\d+(?:\.\d*)?|\.\d+)[eE][+-]?\d+)
     (?P<rest>[a-zA-Zµμ%Ω]*)
     \s*$
     """,
@@ -552,9 +554,10 @@ _SCI_VALUE_RE = re.compile(
 )
 
 _SPACE_BEFORE_SUFFIX_RE = re.compile(
-    r"^([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s+(.+)$",
+    r"^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s+(.+)$",
 )
 
+_MAX_VALUE_TEXT = 64      # characters; a real value is far shorter
 _PARSE_VALUE_HINT = "; use forms like 100mA, 3V3, 1.5E-9"
 
 
@@ -589,7 +592,8 @@ def _apply_si_suffix(magnitude: float, rest: str) -> float:
         or rest[1:].lower() in _TRAILING_UNITS_LOWER
     ):
         return magnitude * _SI_PREFIXES[first]
-    return magnitude
+    # Never drop what was not understood: "1.5 mOhms" once read as 1.5 ohm.
+    raise ValueError(f"unknown unit {rest!r}")
 
 
 def parse_si_value(s: str) -> float:
@@ -603,9 +607,13 @@ def parse_si_value(s: str) -> float:
     """
     if s is None:
         raise ValueError("empty value")
-    text = _normalize_si_text(str(s).strip())
+    text = str(s).strip()
+    if len(text) <= _MAX_VALUE_TEXT:
+        text = _normalize_si_text(text)
     if not text:
         raise ValueError("empty value")
+    if len(text) > _MAX_VALUE_TEXT:
+        raise ValueError(f"cannot parse value {text[:_MAX_VALUE_TEXT]!r}…")
 
     if re.search(r"\d[eE]", text):
         sci = _SCI_VALUE_RE.match(text)
@@ -622,12 +630,15 @@ def parse_si_value(s: str) -> float:
     int_part = m.group("int")
     rest = m.group("rest") or ""
 
-    if m.group("eng_letter"):
+    if m.group("eng_letter") and not m.group("eng_frac"):
+        # No digits after the letter, so it starts the unit: "10 mOhms".
+        magnitude = _apply_si_suffix(float(int_part), m.group("eng_letter") + rest)
+    elif m.group("eng_letter"):
         eng_letter = m.group("eng_letter")
-        eng_frac = m.group("eng_frac") or ""
+        eng_frac = m.group("eng_frac")
         # Engineering form: digit + SI/unit letter + (digits) - e.g. 3V3, 4k7, 2u2
         # The letter is BOTH a unit/prefix indicator and the decimal point.
-        magnitude = float(f"{int_part}.{eng_frac}" if eng_frac else int_part)
+        magnitude = float(f"{int_part}.{eng_frac}")
         # Decide whether the letter is an SI prefix or just a unit.
         if eng_letter in _SI_PREFIXES:
             magnitude *= _SI_PREFIXES[eng_letter]
@@ -2871,14 +2882,13 @@ class _SheetNetlistStore:
         if self._stored is None:
             self._stored = {}
             if self.path is not None and self.path.exists():
-                import pickle
-
+                from fypa import safe_pickle
                 from fypa.altium.extract import _code_identity
                 try:
                     with open(self.path, "rb") as f:
-                        header = pickle.load(f)
+                        header = safe_pickle.load(f)
                         if header == (_SHEET_NETLIST_SCHEMA, _code_identity()):
-                            stored = pickle.load(f)
+                            stored = safe_pickle.load(f)
                             if isinstance(stored, dict):
                                 self._stored = stored
                 except Exception as exc:  # noqa: BLE001 - a cache only

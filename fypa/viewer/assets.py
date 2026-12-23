@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 from pathlib import Path
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt
 from PySide6.QtGui import (
@@ -719,6 +720,10 @@ def _set_window_aumid(window) -> None:
         )
 
 
+#: Removed when FYPA closes.
+_indicator_folder: tempfile.TemporaryDirectory | None = None
+
+
 def _menu_check_indicator_qss(border: str, dot: str, dim: str) -> str:
     """``QMenu::indicator`` rules drawing checkable menu items as a box:
     empty when off, a filled dot inside when on, greyed when disabled.
@@ -727,11 +732,13 @@ def _menu_check_indicator_qss(border: str, dot: str, dim: str) -> str:
     colour set to the temp folder (stylesheets need a file URL), which Qt
     renders crisply at any scale."""
     import hashlib
-    import tempfile
 
     key = hashlib.md5(f"{border}{dot}{dim}".encode()).hexdigest()[:10]
-    folder = Path(tempfile.gettempdir()) / "fypa_indicators"
-    folder.mkdir(exist_ok=True)
+    global _indicator_folder
+    if _indicator_folder is None:
+        # New each run: other users of the computer can write in the temp folder.
+        _indicator_folder = tempfile.TemporaryDirectory(prefix="fypa-indicators-")
+    folder = Path(_indicator_folder.name)
 
     def _svg(name: str, box: str, fill: str | None) -> str:
         path = folder / f"{name}_{key}.svg"

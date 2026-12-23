@@ -561,11 +561,13 @@ def _kpis(rail: RailReport) -> str:
 
 
 def _sec_findings(rail: RailReport, r: Report) -> str:
+    note = (f'<p class="muted">{esc(rail.figures_note)}</p>'
+            if rail.figures_note else "")
     if not rail.findings:
-        return '<p class="muted">No issues on this rail.</p>'
+        return '<p class="muted">No issues on this rail.</p>' + note
     return ('<ul class="findings">'
             + "".join(_finding_li(f, link=False) for f in rail.findings)
-            + "</ul>")
+            + "</ul>" + note)
 
 
 def _figure(rail: RailReport, key: str, alt: str) -> str:

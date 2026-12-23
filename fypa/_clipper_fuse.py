@@ -45,6 +45,8 @@ import shapely
 import shapely.geometry
 from shapely.geometry.base import BaseGeometry
 
+from pdnsolver.deep_stack import with_deep_stack
+
 log = logging.getLogger(__name__)
 
 try:  # optional - FYPA imports and runs fine without it (default backend)
@@ -164,6 +166,12 @@ def _tree_contours(node):
             yield from _tree_contours(h)
 
 
+#: Rings in one union above which it runs on a thread with a deep stack:
+#: Clipper2 frees its result one call per level of nesting, and a design can
+#: nest as many levels as it has rings.
+_DEEP_RINGS = 1000
+
+
 def clipper_union_all(geoms: Iterable[BaseGeometry],
                       grid_size: float | None = None) -> BaseGeometry:
     """Fuse copper with Clipper2; signature-compatible with ``shapely.union_all``.
@@ -178,6 +186,13 @@ def clipper_union_all(geoms: Iterable[BaseGeometry],
         rings.extend(_rings_of(g))
     if not rings:
         return shapely.geometry.Polygon()
+    if len(rings) > _DEEP_RINGS:
+        return with_deep_stack(_union_rings, rings, grid_size)
+    return _union_rings(rings, grid_size)
+
+
+def _union_rings(rings: list[np.ndarray], grid_size: float | None) -> BaseGeometry:
+    assert pyclipr is not None
     pc = pyclipr.Clipper()
     pc.scaleFactor = _scale_for(grid_size)
     pc.addPaths(rings, pyclipr.Subject, False)
@@ -359,7 +374,9 @@ def fuse_buckets(items: list, grid_size: float | None) -> list:
 
     def process(chunk):
         try:
-            shapes = _clipper_batch(chunk, grid_size)
+            deep = max(len(pieces) for _, pieces in chunk) > _DEEP_RINGS
+            shapes = (with_deep_stack(_clipper_batch, chunk, grid_size) if deep
+                      else _clipper_batch(chunk, grid_size))
         except Exception as exc:
             log.warning("Bulk Clipper conversion failed (%s). "
                         "Retrying buckets individually.", exc)

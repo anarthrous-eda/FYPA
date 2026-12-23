@@ -12,6 +12,8 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QMessageBox, QProgressDialog
 
+from fypa import log_buffer
+from fypa.viewer.plain_text import plain
 from fypa.viewer.prefs import (
     _remove_recent_project_entry,
     load_adaptive_regulator_gain,
@@ -179,9 +181,24 @@ def _resolve_project_solution_path(proj) -> str | None:
 
 
 
+def _allow_other_computer(window, path: Path, error) -> bool:
+    """Ask before a project's links make Windows sign in to a server."""
+    if _headless_platform():
+        logging.getLogger(__name__).error("%s", error)
+        return False
+    return QMessageBox.question(
+        window, "Files on another computer",
+        plain(f"{path.name} links to files on this server:\n\n"
+        f"{error.share}\n\n"
+        "Windows signs in to it with your account when the project opens. "
+        "Open the project only if you know this server.\n\nOpen it?"),
+        QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+
+
 def _open_project_file_at(window, path: Path, *, from_recent: bool = False) -> None:
     """Open a ``.fypa`` at *path* without a file dialog."""
     from fypa.project_file import ProjectFile
+    from fypa.safe_paths import OtherComputerError
 
     def _drop_failed_fypa_recent() -> None:
         _drop_failed_fypa_recent_entry(path, from_recent=from_recent)
@@ -192,20 +209,26 @@ def _open_project_file_at(window, path: Path, *, from_recent: bool = False) -> N
         return
     if not _confirm_replace_project(window):
         return
+    log_buffer.start_design(path)
 
     if not path.exists():
         QMessageBox.critical(
             window, "Couldn't open project",
-            f"Project file not found:\n{path}",
+            plain(f"Project file not found:\n{path}"),
         )
         _drop_failed_fypa_recent()
         return
     try:
-        proj = ProjectFile.load(path)
+        try:
+            proj = ProjectFile.load(path)
+        except OtherComputerError as e:
+            if not _allow_other_computer(window, path, e):
+                return
+            proj = ProjectFile.load(path, allow_shares=True)
     except Exception as e:
         QMessageBox.critical(
             window, "Couldn't open project",
-            f"Failed to load {path}:\n\n{type(e).__name__}: {e}",
+            plain(f"Failed to load {path}:\n\n{type(e).__name__}: {e}"),
         )
         _drop_failed_fypa_recent()
         return
@@ -231,7 +254,7 @@ def _open_project_file_at(window, path: Path, *, from_recent: bool = False) -> N
             viewer._set_solve_stale(True)
             logging.getLogger(__name__).warning("%s", warning)
             if not _headless_platform():
-                QMessageBox.warning(viewer, "Recovered cached solution", warning)
+                QMessageBox.warning(viewer, "Recovered cached solution", plain(warning))
 
     def _ok(result):
         solution, metadata = result
@@ -256,8 +279,8 @@ def _open_project_file_at(window, path: Path, *, from_recent: bool = False) -> N
     def _err(exc_type, message):
         QMessageBox.critical(
             window, "Couldn't open project",
-            f"Failed to load the linked solution {sol_path}:\n\n"
-            f"{exc_type}: {message}",
+            plain(f"Failed to load the linked solution {sol_path}:\n\n"
+            f"{exc_type}: {message}"),
         )
         _drop_failed_fypa_recent()
 
@@ -286,11 +309,12 @@ def _open_solution_at(window, path: Path, *, from_recent: bool = False) -> None:
         return
     if not _confirm_replace_project(window):
         return
+    log_buffer.start_design(path)
 
     if not path.exists():
         QMessageBox.critical(
             window, "Couldn't open solution",
-            f"Solution file not found:\n{path}",
+            plain(f"Solution file not found:\n{path}"),
         )
         _drop_failed_recent()
         return
@@ -318,7 +342,7 @@ def _open_solution_at(window, path: Path, *, from_recent: bool = False) -> None:
     def _err(exc_type, message):
         QMessageBox.critical(
             window, "Couldn't open solution",
-            f"Failed to load {path}:\n\n{exc_type}: {message}",
+            plain(f"Failed to load {path}:\n\n{exc_type}: {message}"),
         )
         _drop_failed_recent()
 
@@ -386,7 +410,7 @@ def _start_launcher_altium_solve(
         prjpcb_path.name, clean=clean,
         auto_solve=True if force_solve else load_auto_solve_on_import(),
     )
-    dlg = QProgressDialog(imp["dialog_text"], "Cancel", 0, 0, window)
+    dlg = QProgressDialog(plain(imp["dialog_text"]), "Cancel", 0, 0, window)
     dlg.setWindowTitle(imp["dialog_title"])
     dlg.setWindowModality(Qt.ApplicationModal)
     dlg.setMinimumDuration(0)
@@ -570,7 +594,7 @@ def _open_altium_project_at(
     if not prjpcb_path.exists():
         QMessageBox.critical(
             window, "Couldn't open project",
-            f"Project file not found:\n{prjpcb_path}",
+            plain(f"Project file not found:\n{prjpcb_path}"),
         )
         entry: dict[str, str] = {
             "kind": "altium", "prjpcb_path": str(prjpcb_path),
@@ -625,7 +649,7 @@ def _open_altium_project_at(
                            **{**window._mesh_form_values(),
                               **new_design_solve_defaults()})
     except ValueError as exc:
-        QMessageBox.warning(window, "Check mesh settings", str(exc))
+        QMessageBox.warning(window, "Check mesh settings", plain(str(exc)))
         return
     settings.apply_to_modules()
     imp = _altium_import_worker_options(
@@ -703,8 +727,8 @@ def _open_recent_gerber(window, entry: dict) -> None:
         more = f"\n…and {len(missing) - 8} more" if len(missing) > 8 else ""
         QMessageBox.critical(
             window, "Couldn't re-import Gerber files",
-            f"These files are no longer there:\n{shown}{more}\n\n"
-            "Use File > Import Gerber Files… to pick the set again.",
+            plain(f"These files are no longer there:\n{shown}{more}\n\n"
+            "Use File > Import Gerber Files… to pick the set again."),
         )
         _remove_recent_project_entry(entry)
         return

@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from fypa import whatif as W
+from fypa.viewer.plain_text import plain
 from fypa.viewer.table_export import viewer_table_export
 from fypa.viewer.theme import _T
 
@@ -280,9 +281,9 @@ class ScenariosMixin:
         comparable = self._scenario_comparable(active)
         ref = self._board_reference_scenario()
         against = ref.name if ref else "Base design"
-        self._scenario_compare.setToolTip(f"Swipe between {against} and this scenario in 2D")
+        self._scenario_compare.setToolTip(plain(f"Swipe between {against} and this scenario in 2D"))
         self._scenario_change.setText("Change" if ref else "Change from design")
-        self._scenario_change.setToolTip(f"Show the signed change from {against} on Board")
+        self._scenario_change.setToolTip(plain(f"Show the signed change from {against} on Board"))
         for btn in (self._scenario_compare, self._scenario_change):
             btn.setEnabled(comparable and not busy)
         desc = "Base design"
@@ -291,7 +292,7 @@ class ScenariosMixin:
         if old_run:
             desc += " · Out of date. Run Scenario to include this result in the overview."
         self._scenario_description.setText(desc)
-        self._scenario_description.setToolTip(desc)
+        self._scenario_description.setToolTip(plain(desc))
         rows = []
         if self._whatif_base_is_solved():
             try:
@@ -335,7 +336,7 @@ class ScenariosMixin:
                          _fmt(values.get("voltage" if node else "copper_loss_w")), status]
                 for col, value in enumerate(cells):
                     item = QTableWidgetItem(value or "—")
-                    item.setToolTip(value)
+                    item.setToolTip(plain(value))
                     if col == 0:
                         item.setData(Qt.UserRole, s.id if s else None)
                         font = item.font()
@@ -498,7 +499,7 @@ class ScenariosMixin:
         self._scenario_targets = controls
         for row, line in enumerate(lines):
             item = QTableWidgetItem(line)
-            item.setToolTip(line)
+            item.setToolTip(plain(line))
             table.setItem(row, 0, item)
             if table.cellWidget(row, 1) is not None:
                 continue
@@ -533,7 +534,7 @@ class ScenariosMixin:
         if not s:
             return
         question = "Remove all added vias" if vias_only else "Reset all changes"
-        if QMessageBox.question(self, "Changes from base", f"{question} in “{s.name}”?") != QMessageBox.Yes:
+        if QMessageBox.question(self, "Changes from base", plain(f"{question} in “{s.name}”?")) != QMessageBox.Yes:
             return
         if not vias_only:
             s.settings_overrides.clear()
@@ -552,7 +553,7 @@ class ScenariosMixin:
         if form is None or not form._error.text():
             return True
         self._show_scenario_properties()
-        QMessageBox.warning(self, "Invalid scenario", form._error.text())
+        QMessageBox.warning(self, "Invalid scenario", plain(form._error.text()))
         return False
 
     def _scenario_edited(self, form):
@@ -561,7 +562,7 @@ class ScenariosMixin:
         try:
             form._apply()
         except ValueError as exc:
-            form._error.setText(str(exc))
+            form._error.setText(plain(str(exc)))
             return
         form._error.clear()
         form.snapshot = self._scenario_snapshot(form._scenario)

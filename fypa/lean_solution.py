@@ -287,6 +287,24 @@ def dump_with_copper(stream, data, layers):
     writer.dump(data)
 
 
+def check_mesh_indices(solution: LeanSolution) -> None:
+    """Raise ``ValueError`` if a triangle names a vertex its mesh lacks.
+
+    The native kernels and OpenGL index the vertices without checking, so a
+    damaged or crafted solution file would read outside the arrays.
+    """
+    for layer in solution.layer_solutions:
+        for xy, tri, potential in zip(layer.vertex_xys, layer.triangles,
+                                      layer.potentials, strict=True):
+            tri = np.asarray(tri)
+            if tri.size and not (tri.dtype.kind in "iu" and tri.ndim == 2
+                                 and tri.shape[1] == 3
+                                 and tri.min() >= 0 and tri.max() < len(xy)):
+                raise ValueError("the solution's copper mesh is damaged")
+            if len(potential) != len(xy):
+                raise ValueError("the solution's voltages don't match its copper mesh")
+
+
 def to_lean_solution(padne_solution) -> LeanSolution:
     """Convert a padne :class:`Solution` into the lean numeric form.
 

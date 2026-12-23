@@ -26,6 +26,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass, field
+from typing import Any
 
 # --- capacitor types ----------------------------------------------------------
 
@@ -516,6 +517,13 @@ def group_key(cap_type: str | None, package: str | None,
     return f"{t}|{p}|{c}"
 
 
+def _number(v: Any) -> float:
+    x = float(v)
+    if not math.isfinite(x):
+        raise ValueError("a value is not a finite number")
+    return x
+
+
 @dataclass
 class ModelChoice:
     """One candidate model for a group (decision: several per group with one
@@ -552,18 +560,20 @@ class ModelChoice:
 
     @classmethod
     def from_dict(cls, d: dict) -> ModelChoice:
+        tables = [[_number(x) for x in d.get(k) or []]
+                  for k in ("table_f", "table_re", "table_im")]
+        if len({len(t) for t in tables}) > 1:
+            raise ValueError("the columns of its table differ in length")
         return cls(name=str(d.get("name") or "User"),
-                   esl_h=float(d["esl_h"]), esr_ohm=float(d["esr_ohm"]),
+                   esl_h=_number(d["esl_h"]), esr_ohm=_number(d["esr_ohm"]),
                    cost=(None if d.get("cost") in (None, "")
-                         else float(d["cost"])),
+                         else _number(d["cost"])),
                    includes_mounting=bool(d.get("includes_mounting", False)),
                    note=str(d.get("note") or ""),
-                   table_f=[float(x) for x in d.get("table_f") or []],
-                   table_re=[float(x) for x in d.get("table_re") or []],
-                   table_im=[float(x) for x in d.get("table_im") or []],
+                   table_f=tables[0], table_re=tables[1], table_im=tables[2],
                    source_file=str(d.get("source_file") or ""),
                    capacitance_f=(None if d.get("capacitance_f") in (None, "")
-                                  else float(d["capacitance_f"])))
+                                  else _number(d["capacitance_f"])))
 
 
 @dataclass
@@ -620,15 +630,24 @@ class GroupModel:
 
         def _opt(k):
             v = d.get(k)
-            return None if v in (None, "") else float(v)
+            return None if v in (None, "") else _number(v)
+
+        def _word(k):
+            v = d.get(k)
+            if v is not None and not isinstance(v, str):
+                raise ValueError(f"{k} is not text")
+            return v or None
+
+        cap_type = _word("cap_type")
+        if cap_type is not None and cap_type not in CAP_TYPES:
+            raise ValueError(f"unknown capacitor type {cap_type[:40]!r}")
         return cls(key=key, models=models, active=active,
-                   cap_type=d.get("cap_type") or None,
-                   package=d.get("package") or None,
-                   cost=None if cost in (None, "") else float(cost),
-                   dielectric=d.get("dielectric") or None,
+                   cap_type=cap_type, package=_word("package"),
+                   cost=None if cost in (None, "") else _number(cost),
+                   dielectric=_word("dielectric"),
                    rated_v=_opt("rated_v"), dc_bias_pct=_opt("dc_bias_pct"),
-                   temp_pct=float(d.get("temp_pct") or 0.0),
-                   ageing_pct=float(d.get("ageing_pct") or 0.0),
+                   temp_pct=_number(d.get("temp_pct") or 0.0),
+                   ageing_pct=_number(d.get("ageing_pct") or 0.0),
                    tolerance_pct=_opt("tolerance_pct"))
 
 

@@ -45,6 +45,7 @@ from fypa.gerber.import_ui import (
     build_import_result,
 )
 from fypa.viewer.gerber_import import GerberImportRun, _pseudo_project_path
+from fypa.viewer.plain_text import plain
 from fypa.viewer.theme import _T
 
 STEP_FILES = 0
@@ -294,7 +295,7 @@ class GerberImportWizard(QDialog):
         self.title_label.setText(
             f"<h3 style='margin:0;'>Step {step + 1} of {len(_STEPS)}: "
             f"{html.escape(title)}</h3>")
-        self.subtitle_label.setText(sub)
+        self.subtitle_label.setText(plain(sub))
         self._refresh()
 
     def _refresh(self) -> None:
@@ -446,9 +447,9 @@ class GerberImportWizard(QDialog):
         now = time.monotonic()
         stage_s = int(now - self._stage_start)
         self.stage_label.setText(
-            f"{self._stage_text}  ({stage_s}s)" if stage_s > 0
-            else self._stage_text)
-        self.substage_label.setText(self._substage_text)
+            plain(f"{self._stage_text}  ({stage_s}s)" if stage_s > 0
+            else self._stage_text))
+        self.substage_label.setText(plain(self._substage_text))
         self.substage_label.setVisible(bool(self._substage_text))
         self.elapsed_label.setText(
             f"Elapsed: {int(now - self._total_start)}s")

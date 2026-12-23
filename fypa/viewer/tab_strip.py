@@ -51,6 +51,7 @@ from PySide6.QtWidgets import (
 )
 
 from fypa.viewer.theme import _T
+from fypa.viewer.plain_text import plain
 
 
 @dataclass
@@ -428,7 +429,7 @@ class TabStrip(QWidget):
         btn = self._buttons.get(index)
         if btn is None:
             return
-        btn.setToolTip(tooltip)
+        btn.setToolTip(plain(tooltip))
         if btn.property("tabState") == state:
             return
         btn.setProperty("tabState", state)

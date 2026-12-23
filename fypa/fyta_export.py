@@ -21,7 +21,6 @@ import hashlib
 import io
 import json
 import math
-import os
 import re
 import zipfile
 from collections.abc import Iterable
@@ -29,6 +28,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+
+from fypa.atomic_write import replacing
 
 FORMAT = "fyheat"
 VERSION = 1
@@ -149,21 +150,15 @@ class HeatExport:
         if not parts and not (copper and self.copper is not None):
             raise ValueError("Nothing to write: tick part power or copper heating.")
         path = Path(path)
-        tmp = path.with_name(path.name + ".tmp")
-        try:
-            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
-                zf.writestr("manifest.json",
-                            json.dumps(self.manifest(parts=parts, copper=copper), indent=2))
-                if parts:
-                    zf.writestr("parts.csv", parts_csv(self.parts))
-                if copper and self.copper is not None:
-                    # Already compressed: store it rather than deflate it twice.
-                    zf.writestr("copper.npz", copper_npz(self.copper),
-                                compress_type=zipfile.ZIP_STORED)
-            os.replace(tmp, path)
-        finally:
-            if tmp.exists():
-                tmp.unlink()
+        with replacing(path) as f, zipfile.ZipFile(f, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("manifest.json",
+                        json.dumps(self.manifest(parts=parts, copper=copper), indent=2))
+            if parts:
+                zf.writestr("parts.csv", parts_csv(self.parts))
+            if copper and self.copper is not None:
+                # Already compressed: store it rather than deflate it twice.
+                zf.writestr("copper.npz", copper_npz(self.copper),
+                            compress_type=zipfile.ZIP_STORED)
         return path
 
 
@@ -175,13 +170,21 @@ def _num(x: float | None) -> str:
     return "" if x is None else f"{x:.9g}"
 
 
+def _name(text: str) -> str:
+    """A name from the design, with ' in front if a spreadsheet would run it.
+    Names such as +3V3 are left alone: FYTA matches them with its board."""
+    if text[:1] in ("=", "@") or (text[:1] in ("+", "-") and re.search(r"[(|!]", text)):
+        return "'" + text
+    return text
+
+
 def parts_csv(rows: Iterable[PartRow]) -> str:
     out = io.StringIO()
     w = csv.writer(out, lineterminator="\n")
     w.writerow(COLUMNS)
     for r in rows:
-        w.writerow([r.designator, r.rail, _num(r.voltage_v), _num(r.current_a),
-                    "yes" if r.output else "", _num(r.power_w), r.kind, r.note])
+        w.writerow([_name(r.designator), _name(r.rail), _num(r.voltage_v), _num(r.current_a),
+                    "yes" if r.output else "", _num(r.power_w), r.kind, _name(r.note)])
     return out.getvalue()
 
 

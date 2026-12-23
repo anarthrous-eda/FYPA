@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
 )
 
 from fypa.viewer.display import view_rank
+from fypa.viewer.plain_text import plain
 from fypa.viewer.theme import _T
 from fypa.viewer.widgets import _ClickAbsorbingPanel
 
@@ -243,7 +244,7 @@ class FindBar(_ClickAbsorbingPanel):
         def button(text: str, tip: str, slot) -> QToolButton:
             b = QToolButton(self)
             b.setText(text)
-            b.setToolTip(tip)
+            b.setToolTip(plain(tip))
             b.setAutoRaise(True)
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             b.clicked.connect(slot)
@@ -351,7 +352,7 @@ class FindBar(_ClickAbsorbingPanel):
                     f"{found.index(self.current) + 1} of {len(found)}")
         else:
             text = "1 match" if len(found) == 1 else f"{len(found)} matches"
-        self.count.setText(text)
+        self.count.setText(plain(text))
         self.prev_btn.setEnabled(bool(found))
         self.next_btn.setEnabled(bool(found))
         self._apply_theme(error=typed and not found)

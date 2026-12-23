@@ -66,6 +66,7 @@ from fypa._pour_repair import is_valid
 from scipy.sparse.csgraph import connected_components
 
 from pdnsolver import fem
+from pdnsolver.deep_stack import simplify
 
 from fypa.caploop.constants import MU0_H_PER_MM
 from fypa.caploop.impedance import DEFAULT_DK, EPS0_F_PER_MM
@@ -78,6 +79,8 @@ C_MM_PER_S = 2.99792458e11
 
 # Target element counts per accuracy setting (over the whole cavity).
 _ELEMENTS = {"speed": 2500, "balanced": 7000, "accuracy": 18000}
+# Whatever the sweep asks for: about 0.5 mm over a 450 x 450 mm plane.
+_MAX_ELEMENTS = 800_000
 # Kept modes must reach this multiple of the highest swept frequency.
 _MODE_MARGIN = 2.0
 # Most resonances the eigen-solve returns; a big board swept high can have
@@ -261,7 +264,7 @@ def _fill_small_holes(poly: shapely.geometry.Polygon, min_area: float,
             if shapely.geometry.Polygon(r).area >= min_area]
     out = shapely.geometry.Polygon(poly.exterior, keep)
     if tol > 0:
-        out = out.simplify(tol, preserve_topology=True)
+        out = simplify(out, tol)
     if not is_valid(out):
         out = out.buffer(0)
     if out.geom_type == "MultiPolygon":
@@ -327,7 +330,8 @@ def element_size(total_area: float, accuracy: str, f_max_hz: float,
     if level == "plane" and f_max_hz > 0:
         wavelength = C_MM_PER_S / (f_max_hz * math.sqrt(max(er, 1.0)))
         size = min(size, wavelength / 12.0)
-    return max(size, 0.15)
+    # The sweep's top frequency and the stackup come from files.
+    return max(size, 0.15, math.sqrt(max(total_area, 0.0) / _MAX_ELEMENTS))
 
 
 def build_cavity(shape, physics: Physics, ports: list[PortSpec],

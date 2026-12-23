@@ -26,6 +26,7 @@ from typing import Any
 import numpy as np
 
 from fypa.altium_geometry import solve_copper_conductivity, stackup_layer_name
+from fypa.atomic_write import replacing
 from fypa.solve_quality import QUALITY_NOTES, has_draft_result
 from pdnsolver.vtu_fields import (
     VTK_HEADER_TYPE,
@@ -138,8 +139,8 @@ def _write_vtu(root_children: list, out_path: Path, *, draft: bool) -> None:
     for child in root_children:
         ug.append(child)
     tree = lxml.etree.ElementTree(root)
-    tree.write(str(out_path), xml_declaration=True, encoding="utf-8",
-               pretty_print=True)
+    with replacing(out_path) as f:
+        tree.write(f, xml_declaration=True, encoding="utf-8", pretty_print=True)
 
 
 def _export_via_points(via_rows: list[dict], output_dir: Path, *, draft: bool) -> bool:

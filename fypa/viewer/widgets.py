@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from fypa.viewer.theme import _T, current_theme, current_palette_key
+from fypa.viewer.plain_text import plain
 
 
 # Hover-probe throttle. Mouse-move callbacks fire up to ~125 Hz on a
@@ -351,12 +352,12 @@ class EyeButton(QToolButton):
     def setToolTip(self, tip: str) -> None:
         if not self._setting_own_tip:
             self._custom_tip = True
-        super().setToolTip(tip)
+        super().setToolTip(plain(tip))
 
     def _set_own_tooltip(self, tip: str) -> None:
         self._setting_own_tip = True
         try:
-            self.setToolTip(tip)
+            self.setToolTip(plain(tip))
         finally:
             self._setting_own_tip = False
 
@@ -883,10 +884,10 @@ class TransparencyButton(QToolButton):
         # the half.
         pct_text = (f"{pct:.1f}".rstrip("0").rstrip(".")) + "%"
         self.setToolTip(
-            f"Transparency: {pct_text}\n"
+            plain(f"Transparency: {pct_text}\n"
             "Click: +25 %    Shift+Click / Right-Click: -25 %    (wrap)\n"
             "Alt+Click: +12.5 %    Alt+Shift+Click / Alt+Right-Click: "
-            "-12.5 %    (stop at 0 % / 100 %)"
+            "-12.5 %    (stop at 0 % / 100 %)")
         )
 
     def mousePressEvent(self, event) -> None:
@@ -1271,12 +1272,14 @@ class _ClickAbsorbingPanel(QWidget):
 
 
 def _esc(s) -> str:
-    """Minimal HTML escape for user-supplied strings going into the Properties tab."""
+    """Escape one value for text that is HTML on purpose, quoted attributes
+    included. For a whole text that is not HTML, see :mod:`.plain_text`."""
     return (str(s)
             .replace("&", "&amp;")
             .replace("<", "&lt;")
             .replace(">", "&gt;")
-            .replace('"', "&quot;"))
+            .replace('"', "&quot;")
+            .replace("'", "&#39;"))
 
 
 

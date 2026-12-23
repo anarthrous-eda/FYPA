@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from fypa.viewer.theme import _T
 from fypa.viewer.widgets import _qt_widget_alive
+from fypa.viewer.plain_text import plain
 
 
 class _NodesTabMixin:
@@ -129,7 +130,7 @@ class _NodesTabMixin:
         for i, (label, _numeric) in enumerate(cols):
             tip = self._NODES_HEADER_TOOLTIPS.get(label)
             if tip:
-                self.nodes_table.horizontalHeaderItem(i).setToolTip(tip)
+                self.nodes_table.horizontalHeaderItem(i).setToolTip(plain(tip))
         self.nodes_table.setSortingEnabled(True)
         self.nodes_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.nodes_table.setSelectionBehavior(QAbstractItemView.SelectRows)

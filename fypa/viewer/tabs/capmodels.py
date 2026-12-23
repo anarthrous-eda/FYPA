@@ -39,6 +39,8 @@ from PySide6.QtWidgets import (
 
 from fypa.viewer.theme import _T
 from fypa.viewer.widgets import _qt_widget_alive
+from fypa.limits import read_model_text
+from fypa.viewer.plain_text import plain
 
 log = logging.getLogger(__name__)
 
@@ -368,14 +370,14 @@ class _CapModelsTabMixin:
                     if g["overrides"]:
                         tip += (f"\n{g['overrides']} part(s) have a per-part "
                                 "override on the Capacitors tab.")
-                    item.setToolTip(tip)
+                    item.setToolTip(plain(tip))
                 if not g["known"]:
                     item.setForeground(warn)
                     item.setToolTip(
                         "No library entry for this type and package - set "
                         "ESL and ESR (double-click) to include these parts.")
                 if c == _GC["Designators"]:
-                    item.setToolTip(designators)
+                    item.setToolTip(plain(designators))
                 if c == _GC["C eff (µF)"]:
                     d = g.get("derating")
                     tip = ("Capacitance after DC-bias, temperature and "
@@ -393,7 +395,7 @@ class _CapModelsTabMixin:
                     tip += (f"\nTolerance ±{g.get('tolerance_pct') or 0:g} %"
                             " (tolerance envelope). Double-click to set the "
                             "group's derating.")
-                    item.setToolTip(tip)
+                    item.setToolTip(plain(tip))
                 table.setItem(r, c, item)
             if not g["known"]:
                 unknown += len(g["members"])
@@ -403,7 +405,7 @@ class _CapModelsTabMixin:
         txt = f"{len(groups)} group(s), {n_parts} capacitor(s)"
         if unknown:
             txt += f" - {unknown} without a model"
-        self.capm_summary_label.setText(txt)
+        self.capm_summary_label.setText(plain(txt))
 
     def _capm_group_at(self, row: int) -> dict | None:
         item = self.capm_table.item(row, 0)
@@ -439,8 +441,8 @@ class _CapModelsTabMixin:
                    "cost": g["cost"] or 0.0}[what]
         text, ok = QInputDialog.getText(
             self, "Group model",
-            f"{label} for {len(g['members'])} capacitor(s) in this group "
-            "(empty = back to the library):",
+            plain(f"{label} for {len(g['members'])} capacitor(s) in this group "
+            "(empty = back to the library):"),
             text=self._fmt_settings_value(current) if current else "")
         if not ok:
             return
@@ -461,8 +463,8 @@ class _CapModelsTabMixin:
                 raise ValueError
         except ValueError:
             QMessageBox.warning(self, "Invalid value",
-                                f"{label}: {text.strip()!r} is not a "
-                                "non-negative number.")
+                                plain(f"{label}: {text.strip()!r} is not a "
+                                "non-negative number."))
             return
         if what == "cost":
             active = grp.active_model()
@@ -584,10 +586,9 @@ class _CapModelsTabMixin:
         if not path:
             return
         try:
-            m = import_file(path, Path(path).read_text(encoding="utf-8",
-                                                       errors="replace"))
+            m = import_file(path, read_model_text(path))
         except (OSError, ValueError, np.linalg.LinAlgError) as e:
-            QMessageBox.warning(self, "Import failed", str(e))
+            QMessageBox.warning(self, "Import failed", plain(str(e)))
             return
         c, l_h, esr = m.estimates()
         grp = self._capm_group_model(g["key"])
@@ -611,9 +612,9 @@ class _CapModelsTabMixin:
                 abs(c / g["capacitance_f"] - 1) > 0.5:
             QMessageBox.information(
                 self, "Check the model",
-                f"The imported model reads about {c * 1e6:.3g} µF at its "
+                plain(f"The imported model reads about {c * 1e6:.3g} µF at its "
                 f"lowest frequency; the group is {g['capacitance_f'] * 1e6:.3g}"
-                " µF. Check it is the right part (or bias condition).")
+                " µF. Check it is the right part (or bias condition)."))
 
     def _capm_derating(self, g: dict) -> None:
         from fypa.acpdn.derate import DIELECTRICS
@@ -629,11 +630,11 @@ class _CapModelsTabMixin:
         hint = (f"Now: {d.note}." if d is not None and d.note else "")
         text, ok = QInputDialog.getText(
             self, "Derating for this group",
-            "Dielectric (" + "/".join(DIELECTRICS) + "), rated voltage (V), "
+            plain("Dielectric (" + "/".join(DIELECTRICS) + "), rated voltage (V), "
             "DC-bias loss at this rail's voltage (%, from the vendor's curve; "
             "empty = FYPA's estimate), temperature loss (%), ageing "
             "loss (%), tolerance (±%) - comma separated, empty fields keep "
-            f"the default.\n{hint}",
+            f"the default.\n{hint}"),
             text=", ".join(cur))
         if not ok:
             return
@@ -655,7 +656,7 @@ class _CapModelsTabMixin:
                 if v is not None and not 0 <= v < 100:
                     raise ValueError("percentages must be 0 to <100")
         except ValueError as e:
-            QMessageBox.warning(self, "Invalid value", str(e))
+            QMessageBox.warning(self, "Invalid value", plain(str(e)))
             return
         self._capm_commit()
 
@@ -769,7 +770,7 @@ class _CapModelsTabMixin:
         try:
             Path(path).write_text(json.dumps(doc, indent=2), encoding="utf-8")
         except OSError as e:
-            QMessageBox.warning(self, "Export failed", str(e))
+            QMessageBox.warning(self, "Export failed", plain(str(e)))
             return
         self.statusBar().showMessage(
             f"Exported {len(doc['groups'])} group model(s) to {path}.", 8000)
@@ -782,22 +783,25 @@ class _CapModelsTabMixin:
         if not path:
             return
         try:
-            doc = json.loads(Path(path).read_text(encoding="utf-8"))
+            doc = json.loads(read_model_text(path))
             if not isinstance(doc, dict) or doc.get("kind") != \
                     "fypa-cap-models":
                 raise ValueError("not a FYPA capacitor-models file")
-            groups = doc.get("groups") or {}
-        except (OSError, ValueError) as e:
-            QMessageBox.warning(self, "Import failed", str(e))
+            groups = {str(key): GroupModel.from_dict(str(key), gd)
+                      for key, gd in (doc.get("groups") or {}).items()
+                      if isinstance(gd, dict)}
+            for g in groups.values():
+                if not all(0.0 <= v <= 100.0 for v in (
+                        g.dc_bias_pct or 0.0, g.temp_pct, g.ageing_pct)):
+                    raise ValueError(f"a derating of {g.key} is not 0 to 100 %")
+        except (OSError, ValueError, TypeError, AttributeError, OverflowError,
+                RecursionError) as e:
+            QMessageBox.warning(self, "Import failed", plain(str(e)))
             return
         setup = self._ac_setup()
-        n = 0
-        for key, gd in groups.items():
-            if isinstance(gd, dict):
-                setup.groups[str(key)] = GroupModel.from_dict(str(key), gd)
-                n += 1
+        setup.groups.update(groups)
         self._capm_commit()
-        self.statusBar().showMessage(f"Imported {n} group model(s).", 8000)
+        self.statusBar().showMessage(f"Imported {len(groups)} group model(s).", 8000)
 
     # --- the library view ---------------------------------------------------------
 
@@ -822,9 +826,9 @@ class _CapModelsTabMixin:
             for c, text in enumerate(cells):
                 item = QTableWidgetItem(text)
                 if c == 4 and row["source"].url:
-                    item.setToolTip(row["source"].url)
+                    item.setToolTip(plain(row["source"].url))
                 if c == 5 and row["esr_source"].url:
-                    item.setToolTip(row["esr_source"].url)
+                    item.setToolTip(plain(row["esr_source"].url))
                 table.setItem(r, c, item)
         table.resizeColumnsToContents()
 

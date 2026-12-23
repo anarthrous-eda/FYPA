@@ -46,6 +46,7 @@ from fypa import whatif as W
 from fypa.viewer.chevrons import ChevronToolButton
 from fypa.viewer.editor.pending import RESOLVE_DIALOG_TEXT
 from fypa.viewer.numeric import _numeric_validator, _parse_numeric_text
+from fypa.viewer.plain_text import plain
 from fypa.viewer.scenarios_tab import ScenariosMixin
 from fypa.viewer.theme import _T
 from fypa.viewer.widgets import _ClickAbsorbingPanel, _esc
@@ -226,8 +227,8 @@ class WhatIfDialog(QDialog):
             thk.setPlaceholderText(f"{base_um:g}")
             thk.setMaximumWidth(90)
             thk.setToolTip(
-                f"Copper thickness of {name} in µm (base {base_um:g} µm ≈ "
-                f"{base_um / 34.8:.2g} oz). Blank = same as base.")
+                plain(f"Copper thickness of {name} in µm (base {base_um:g} µm ≈ "
+                f"{base_um / 34.8:.2g} oz). Blank = same as base."))
             preset = QComboBox()
             preset.addItem("oz…", None)
             for txt, um in W.COPPER_WEIGHT_PRESETS_UM:
@@ -244,8 +245,8 @@ class WhatIfDialog(QDialog):
             rho.setPlaceholderText(f"{base_rho.get(lid, board_rho):g}")
             rho.setMaximumWidth(80)
             rho.setToolTip(
-                f"Resistivity of {name} at 20 °C in µΩ·cm. Blank = same as "
-                "base.")
+                plain(f"Resistivity of {name} at 20 °C in µΩ·cm. Blank = same as "
+                "base."))
             line = QHBoxLayout()
             line.addWidget(thk)
             line.addWidget(QLabel("µm"))
@@ -257,7 +258,7 @@ class WhatIfDialog(QDialog):
             line.addStretch(1)
             holder = QWidget()
             holder.setLayout(line)
-            stack.addRow(f"L{lid}  {name}", holder)
+            stack.addRow(plain(f"L{lid}  {name}"), holder)
             self._thk_edits[lid] = thk
             self._rho_edits[lid] = rho
         body_layout.addWidget(stack_box)
@@ -381,7 +382,7 @@ class WhatIfDialog(QDialog):
             self._apply()
         except ValueError as e:
             self.run_requested = False
-            self._error.setText(str(e))
+            self._error.setText(plain(str(e)))
             return
         self.accept()
 
@@ -639,6 +640,8 @@ class _WhatIfMixin(ScenariosMixin):
         self._whatif_rows_cache: dict = {}
         self._whatif_running_id: str | None = None
         self._unreadable_scenario_results: set[str] = set()
+        # Deleted since the last save, which removes their results.
+        self._whatif_deleted: set[str] = set()
 
     # --- panel ---------------------------------------------------------------
 
@@ -740,7 +743,7 @@ class _WhatIfMixin(ScenariosMixin):
         ):
             b = QPushButton(text)
             b.setCheckable(True)
-            b.setToolTip(tip)
+            b.setToolTip(plain(tip))
             b.setStyleSheet(
                 f"QPushButton {{ padding: 3px 8px; border: 1px solid "
                 f"{t['border']}; background-color: {t['bg_hover']}; }}"
@@ -1022,8 +1025,11 @@ class _WhatIfMixin(ScenariosMixin):
         cache = self._project_cache_dir_str()
         if cache:
             return Path(cache) / "whatifs"
-        import tempfile
-        return Path(tempfile.gettempdir()) / "fypa_whatifs"
+        global _temp_results
+        if _temp_results is None:
+            import tempfile
+            _temp_results = Path(tempfile.mkdtemp(prefix="fypa_whatifs-"))
+        return _temp_results
 
     def _whatif_mark_unsaved(self) -> None:
         # Cosmetic for the solve (so no Solve prompt) but an unsaved change.
@@ -1059,6 +1065,7 @@ class _WhatIfMixin(ScenariosMixin):
         self._board_reference = None
         if project is not None or is_import:
             self._unreadable_scenario_results.clear()
+            self._whatif_deleted.clear()
             self._whatif_punch_history = {}
         if project is not None:
             self._whatifs = [
@@ -1087,9 +1094,22 @@ class _WhatIfMixin(ScenariosMixin):
         import shutil
         out: list[dict] = []
         dest_dir = target_fypa.with_name(target_fypa.stem + "_whatifs")
+        from fypa.cli import _CACHE_DIR
+        from fypa.safe_paths import is_inside
+        own_folders = [target_fypa.parent, _CACHE_DIR, self._whatif_results_dir()]
+        if getattr(self, "_project_path", None):
+            own_folders.append(Path(self._project_path).parent)
         for s in list(getattr(self, "_whatifs", [])):
             d = s.to_dict()
             src = s.result_pickle
+            if src and not is_inside(src, *own_folders):
+                # The project file can name any file on this PC. Only FYPA's
+                # own results are copied into a folder that may be shared.
+                _log.warning("Not copying scenario result %s: it is outside "
+                             "the project folder and FYPA's cache", src)
+                d["result_pickle"] = None
+                out.append(d)
+                continue
             if src and Path(src).exists():
                 dest = dest_dir / f"{s.id}.pkl"
                 try:
@@ -1102,6 +1122,18 @@ class _WhatIfMixin(ScenariosMixin):
                                  exc_info=True)
             out.append(d)
         return out
+
+    def _whatif_drop_deleted_results(self, fypa: Path) -> None:
+        """After a save: remove the results of the scenarios deleted since."""
+        folder = fypa.with_name(fypa.stem + "_whatifs")
+        kept = {s.id for s in self._whatifs}
+        for scenario_id in self._whatif_deleted - kept:
+            try:
+                (folder / f"{scenario_id}.pkl").unlink(missing_ok=True)
+            except OSError:
+                _log.warning("Couldn't remove the result of a deleted scenario",
+                             exc_info=True)
+        self._whatif_deleted.clear()
 
     def _whatif_adopt_saved_paths(self, saved: list[dict]) -> None:
         by_id = {d.get("id"): d for d in saved}
@@ -1136,7 +1168,7 @@ class _WhatIfMixin(ScenariosMixin):
             item = QListWidgetItem(f"{s.name}    ·    {badge}")
             item.setData(Qt.UserRole, s.id)
             item.setForeground(_qcolor(t[color]))
-            item.setToolTip("\n".join(self._scenario_changes(s)) or "No changes")
+            item.setToolTip(plain("\n".join(self._scenario_changes(s)) or "No changes"))
             lst.addItem(item)
             if s.id == self._whatif_selected_id:
                 sel_row = i
@@ -1183,8 +1215,8 @@ class _WhatIfMixin(ScenariosMixin):
             b.blockSignals(False)
         ref = self._board_reference_scenario()
         against = ref.name if ref else "Base design"
-        self._whatif_view_buttons["swipe"].setToolTip(f"Compare with {against} in 2D on Board.")
-        self._whatif_view_buttons["diff"].setToolTip(f"Map the change from {against} on Board.")
+        self._whatif_view_buttons["swipe"].setToolTip(plain(f"Compare with {against} in 2D on Board."))
+        self._whatif_view_buttons["diff"].setToolTip(plain(f"Map the change from {against} on Board."))
         self._sync_whatif_punch_controls()
         self._update_whatif_banner()
         self._sync_scenario_properties()
@@ -1276,7 +1308,7 @@ class _WhatIfMixin(ScenariosMixin):
             return
         if QMessageBox.question(
                 self, "Delete scenario",
-                f"Delete the scenario “{s.name}” and its result?",
+                plain(f"Delete the scenario “{s.name}” and its result?"),
         ) != QMessageBox.Yes:
             return
         if self._whatif_view != "base":
@@ -1286,6 +1318,7 @@ class _WhatIfMixin(ScenariosMixin):
             self._whatif_loaded = None
         # The result file is removed only if it is our own scratch copy; a
         # copy saved beside a .fypa is left for the next Save to drop.
+        self._whatif_deleted.add(s.id)
         try:
             if s.result_pickle and Path(s.result_pickle).parent == (
                     self._whatif_results_dir()) and getattr(
@@ -1311,10 +1344,10 @@ class _WhatIfMixin(ScenariosMixin):
             # in the scenario until it is added in the layout tool.
             QMessageBox.information(
                 self, "Make this the base",
-                f"“{s.name}” adds {len(s.added_vias)} via(s) that aren't on "
+                plain(f"“{s.name}” adds {len(s.added_vias)} via(s) that aren't on "
                 "the board, so it can't become the base. Add them to the "
                 "layout and re-import, or duplicate the scenario and clear "
-                "its vias to make the rest of its changes the base.")
+                "its vias to make the rest of its changes the base."))
             return
         fresh = self._scenario_status(s) == "Solved"
         how = ("Its result becomes the base result (no re-solve)."
@@ -1322,9 +1355,9 @@ class _WhatIfMixin(ScenariosMixin):
                "The design is then re-solved with them.")
         if QMessageBox.question(
                 self, "Make this the base",
-                f"Make “{s.name}” the base?\n\nIts changes are "
+                plain(f"Make “{s.name}” the base?\n\nIts changes are "
                 f"copied into the Properties tab's Base properties. {how}\n\n"
-                "The current base result is replaced.",
+                "The current base result is replaced."),
         ) != QMessageBox.Yes:
             return
         self._select_scenario(None)
@@ -1384,8 +1417,8 @@ class _WhatIfMixin(ScenariosMixin):
         if not s.has_changes():
             QMessageBox.information(
                 self, "Nothing to run",
-                f"“{s.name}” doesn't change anything yet. Edit it to change "
-                "a value, or add vias with Punch vias.")
+                plain(f"“{s.name}” doesn't change anything yet. Edit it to change "
+                "a value, or add vias with Punch vias."))
             return
         if getattr(self, "_solve_worker", None) is not None:
             QMessageBox.information(
@@ -1512,8 +1545,8 @@ class _WhatIfMixin(ScenariosMixin):
             _log.error("Couldn't save scenario result %s: %s", target, err)
             QMessageBox.warning(
                 self, "Scenario result not saved",
-                f"The scenario solved but its result couldn't be written to "
-                f"{target}:\n\n{err}\n\nIt is shown for this session only.")
+                plain(f"The scenario solved but its result couldn't be written to "
+                f"{target}:\n\n{err}\n\nIt is shown for this session only."))
             s.result_pickle = None
         else:
             s.result_pickle = str(target)
@@ -1554,7 +1587,7 @@ class _WhatIfMixin(ScenariosMixin):
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Critical)
         box.setWindowTitle("Scenario failed")
-        box.setText(f"The scenario couldn't be solved: {first}")
+        box.setText(plain(f"The scenario couldn't be solved: {first}"))
         if message and message != first:
             box.setDetailedText(message)
         box.exec()
@@ -1844,10 +1877,10 @@ class _WhatIfMixin(ScenariosMixin):
         if s is None or s.status != W.STATUS_OK or not self._whatif_base_is_solved():
             if s is not None and s.status == W.STATUS_NOT_RUN:
                 status = "Run the scenario to compare it with the base."
-            self._whatif_status.setText(status)
+            self._whatif_status.setText(plain(status))
             return
         if not self._scenario_comparable(s):
-            self._whatif_status.setText(self._scenario_status(s) + " · Run Scenario to compare.")
+            self._whatif_status.setText(plain(self._scenario_status(s) + " · Run Scenario to compare."))
             return
         if (not self._scenario_tables.isVisible()
                 and self.tabs.currentIndex() != getattr(self, "_scenarios_tab_index", -1)):
@@ -1896,11 +1929,11 @@ class _WhatIfMixin(ScenariosMixin):
         self._fit_table_height(summ, 6)
         for r, h in enumerate(heads):
             head = _cell(h["label"], align=Qt.AlignLeft)
-            head.setToolTip(h["label"])        # it may be elided
+            head.setToolTip(plain(h["label"]))        # it may be elided
             summ.setItem(r, 0, head)
             rail_item = _cell(h["rail"], align=Qt.AlignLeft)
             if h["rail_tip"]:
-                rail_item.setToolTip(h["rail_tip"])
+                rail_item.setToolTip(plain(h["rail_tip"]))
             summ.setItem(r, 1, rail_item)
             summ.setItem(r, 2, _cell(_fmt(h["base"], 1.0, h["unit"])))
             summ.setItem(r, 3, _cell(_fmt(h["whatif"], 1.0, h["unit"]),
@@ -1937,7 +1970,7 @@ class _WhatIfMixin(ScenariosMixin):
             if row.get("terminal") and row["terminal"] != "P":
                 node += f" ({row['terminal']})"
             node_item = _cell(node, align=Qt.AlignLeft)
-            node_item.setToolTip(node)         # it may be elided
+            node_item.setToolTip(plain(node))         # it may be elided
             table.setItem(r, 0, node_item)
             table.setItem(r, 1, _cell(str(row.get("net") or ""),
                                       align=Qt.AlignLeft))
@@ -1958,7 +1991,7 @@ class _WhatIfMixin(ScenariosMixin):
                   f"(of {len(base_rows)}).")
         if stale:
             status += " Out of date - run again for the current base."
-        self._whatif_status.setText(status)
+        self._whatif_status.setText(plain(status))
 
 
 def _qcolor(hex_or_name: str):

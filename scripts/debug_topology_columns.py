@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import json
-import pickle
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from fypa import safe_pickle
 from fypa.topology import build_topology_model, topology_wiring_report
 from fypa.topology.metadata.layout_bridge import parse_topology_directives
 
@@ -20,7 +20,7 @@ def load_metadata(path: Path) -> dict:
             return data
         raise ValueError("JSON has no directives key")
     with path.open("rb") as f:
-        data = pickle.load(f)
+        data = safe_pickle.load(f)
     if isinstance(data, dict) and "metadata" in data:
         return data["metadata"]
     if isinstance(data, dict) and "directives" in data:

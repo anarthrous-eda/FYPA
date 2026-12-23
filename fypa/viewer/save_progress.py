@@ -22,6 +22,9 @@ from pathlib import Path
 from PySide6.QtCore import QEventLoop, Qt, QTimer
 from PySide6.QtWidgets import QProgressDialog
 
+from fypa.atomic_write import temporary_beside
+from fypa.viewer.plain_text import plain
+
 _COPY_CHUNK = 8 * 1024 * 1024
 _POLL_MS = 100
 # Saves that finish faster than this never show the dialog, so a small
@@ -77,8 +80,7 @@ def copy_with_progress(src: Path, dst: Path,
         total = 0
     if status is not None:
         status.begin(label, total)
-    tmp = dst.with_name(dst.name + ".tmp")
-    try:
+    with temporary_beside(dst) as tmp:
         with open(src, "rb") as fi, open(tmp, "wb") as fo:
             while True:
                 buf = fi.read(_COPY_CHUNK)
@@ -88,13 +90,6 @@ def copy_with_progress(src: Path, dst: Path,
                 if status is not None:
                     status.add(len(buf))
         shutil.copystat(src, tmp)
-        tmp.replace(dst)
-    except BaseException:
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
 
 
 def _fmt_mb(n: int) -> str:
@@ -125,7 +120,7 @@ def run_save_with_progress(parent, title: str, work):
     if not th.is_alive():
         return box["result"], box["exc"]
 
-    dlg = QProgressDialog(status.step, "", 0, 0, parent)
+    dlg = QProgressDialog(plain(status.step), "", 0, 0, parent)
     dlg.setWindowTitle(title)
     dlg.setCancelButton(None)
     dlg.setWindowModality(Qt.ApplicationModal)
@@ -154,7 +149,7 @@ def run_save_with_progress(parent, title: str, work):
             if done:
                 text += f"\n{_fmt_mb(done)} written"
         text += f"\nElapsed {elapsed:,.0f} s"
-        dlg.setLabelText(text)
+        dlg.setLabelText(plain(text))
         if not th.is_alive():
             timer.stop()
             loop.quit()

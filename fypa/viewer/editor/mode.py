@@ -22,6 +22,7 @@ from fypa.viewer.assets import (
     _triangle_icon,
     _whatif_icon,
 )
+from fypa.viewer.plain_text import plain
 from fypa.viewer.theme import _T, current_theme_mode
 from fypa.viewer.widgets import _ClickAbsorbingPanel
 
@@ -106,7 +107,7 @@ class _EditorModeMixin:
             mbtn.setIcon(_triangle_icon(style["color"], up=up))
             mbtn.setIconSize(QSize(18, 18))
             mbtn.setFixedSize(34, 34)
-            mbtn.setToolTip(self._MARKER_TIPS[role])
+            mbtn.setToolTip(plain(self._MARKER_TIPS[role]))
             mbtn.clicked.connect(
                 lambda _checked=False, r=role: self._on_editor_add_marker(r)
             )

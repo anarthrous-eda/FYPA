@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 
 from fypa.viewer.overlays import _EDITOR_SCHDOC
+from fypa.viewer.plain_text import plain
 from fypa.viewer.session import _viewer_has_adaptive_smps
 from fypa.viewer.theme import _T
 from fypa.viewer.widgets import _esc
@@ -415,8 +416,8 @@ class _AttachedPdnMixin:
                 continue
             if b.isEnabled() != has_named:
                 b.setEnabled(has_named)
-            b.setToolTip(self._MARKER_TIPS[role] if has_named
-                         else self._MARKER_TIP_DISABLED)
+            b.setToolTip(plain(self._MARKER_TIPS[role] if has_named
+                         else self._MARKER_TIP_DISABLED))
             if b.isChecked() != (pend == role and has_named):
                 b.setChecked(pend == role and has_named)
         if not has_named and self._editor_pending_marker is not None:
@@ -613,7 +614,7 @@ class _AttachedPdnMixin:
         btn.setEnabled(enabled)
         btn.set_up_to_date(up_to_date)
         btn.set_blocked(blocked)
-        btn.setToolTip(tip)
+        btn.setToolTip(plain(tip))
         # As FYTA's Analysis > Run: File > Run and F5 are off while the
         # result is up to date or there is nothing to solve (the button's
         # Ctrl+click still solves) - unless the Run chooser is on, where

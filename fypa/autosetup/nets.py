@@ -122,10 +122,13 @@ def looks_like_rail(name: str) -> bool:
 # --- pin names -------------------------------------------------------------
 
 
+_MAX_PIN_NAME = 256
+
+
 def pin_base(name: str) -> str:
     """Strip channel / instance suffixes: ``VIN_3``→VIN, ``VCC(A)``→VCC,
     ``OUT2``→OUT, ``SW_1``→SW."""
-    n = re.sub(r"\s+", "", name or "").upper()
+    n = re.sub(r"\s+", "", (name or "")[:_MAX_PIN_NAME]).upper()
     prev = None
     while prev != n:
         prev = n

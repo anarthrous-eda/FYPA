@@ -11,6 +11,8 @@ import os
 
 import numpy as np
 
+from pdnsolver.deep_stack import simplify
+
 from fypa.viewer.overlays import _overlay_outline_tris, _OVERLAY_WIRE_HALF_MM
 
 _EMPTY_XY = np.empty((0, 2), dtype=np.float32)
@@ -231,7 +233,7 @@ def triangulate_rings(exterior, holes) -> np.ndarray:
     # 1e-4 mm = 100 nm welds the noise out without visibly shifting
     # any real curve or corner.
     try:
-        simplified = poly.simplify(_SOLID_EPS_MM, preserve_topology=True)
+        simplified = simplify(poly, _SOLID_EPS_MM)
     except Exception:
         simplified = None
     if (simplified is not None
@@ -430,14 +432,13 @@ def _prepare_solids(rings: list) -> dict[int, tuple]:
         # A clearance plane can have tens of thousands of holes. For
         # isolated rings GEOS can do the same topology-preserving work
         # independently. Recheck the entire polygon before using it.
-        loops = shapely.simplify(shapely.get_rings(polys), _SOLID_EPS_MM,
-                                 preserve_topology=True)
+        loops = simplify(shapely.get_rings(polys), _SOLID_EPS_MM)
         plane = shapely.polygons(loops[0], holes=loops[1:])
         if shapely.get_num_interior_rings(plane) != len(arrays) - 1:
             return {}
         simplified = np.array([plane])
     else:
-        simplified = shapely.simplify(polys[source], _SOLID_EPS_MM, preserve_topology=True)
+        simplified = simplify(polys[source], _SOLID_EPS_MM)
     keep = (is_valid(simplified) & ~shapely.is_empty(simplified)
             & (shapely.get_type_id(simplified) == shapely.GeometryType.POLYGON))
     # OGC validity allows point contact with the interior of an edge,

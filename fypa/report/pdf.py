@@ -565,9 +565,10 @@ class _Builder:
         return [t] if t is not None else []
 
     def sec_findings(self, rail: RailReport) -> list:
+        note = [self.P(rail.figures_note, "muted")] if rail.figures_note else []
         if not rail.findings:
-            return [self.P("No issues on this rail.", "muted")]
-        return [self.findings(rail.findings, link=False)]
+            return [self.P("No issues on this rail.", "muted"), *note]
+        return [self.findings(rail.findings, link=False), *note]
 
     def sec_power_path(self, rail: RailReport) -> list:
         return self.figure(rail, "power_path", max_h=90 * mm)

@@ -109,18 +109,18 @@ def _printed_volts(fig: dict, column: str) -> float | None:
 
 
 def _test_amps(text) -> float | None:
-    m = re.match(r"\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s*([mµu]?A)\b", str(text or ""))
+    m = re.match(r"\s*([-+]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?)\s*([mµu]?A)\b", str(text or "")[:64])
     return float(m.group(1)) * _AMPS_PER_UNIT[m.group(2).lower()] if m else None
 
 
-_AT_25C = re.compile(r"(?<![\d.])25\s*°?\s*C\b", re.I)
+_AT_25C = re.compile(r"(?<![\d.])25\s*(?:°\s*)?C\b", re.I)
 
 
 def _curve(element: dict) -> dict | None:
     curves = [c for c in element.get("vf_curves") or [] if len(c.get("points") or []) >= 2]
     if not curves:
         return None
-    return next((c for c in curves if _AT_25C.search(str(c.get("label", "")))), curves[0])
+    return next((c for c in curves if _AT_25C.search(str(c.get("label", ""))[:200])), curves[0])
 
 
 def curve_points(element: dict) -> list[tuple[float, float]] | None:
@@ -553,18 +553,17 @@ class TomachiePdn:
             "N_PINS": ",".join(_pads(d_ref, cathode))})
 
     def _power(self):
-        changed = True
-        while changed:
-            changed = False
-            for name, r in self.rails.items():
-                if name not in self.powered and r.get("parent_rail") in self.powered:
+        fed: dict[str, list[str]] = {}
+        for name, r in self.rails.items():
+            fed.setdefault(r.get("parent_rail"), []).append(name)
+        for rail, *_rest in self.pending_regs + self.pending_switches:
+            fed.setdefault(_rest[2], []).append(rail)
+        todo = list(self.powered)
+        while todo:
+            for name in fed.pop(todo.pop(), ()):
+                if name not in self.powered:
                     self.powered.add(name)
-                    changed = True
-            for rail, *_rest in self.pending_regs + self.pending_switches:
-                vin_rail = _rest[2]
-                if rail not in self.powered and vin_rail in self.powered:
-                    self.powered.add(rail)
-                    changed = True
+                    todo.append(name)
         for rail, ref, series, vin_rail, sink, path in self.pending_switches:
             if rail not in self.powered:
                 self.notes.append(f"{ref} ({rail}): load switch; nothing in the file drives "
@@ -911,20 +910,18 @@ class TomachiePdn:
 
     def _isolated_domain(self, ref: str) -> set:
         rails = set(self.isolated.get(ref, []))
-        changed = True
-        while changed:
-            changed = False
-            for name, r in self.rails.items():
-                if name not in rails and r.get("parent_rail") in rails:
-                    rails.add(name)
-                    changed = True
-            for g in self.regs.values():
-                if g["refdes"] in self.isolated or not set(g.get("input_rails", [])) & rails:
-                    continue
-                new = set(g.get("output_rails", [])) - rails
-                if new:
-                    rails |= new
-                    changed = True
+        fed: dict[str, list[str]] = {}
+        for name, r in self.rails.items():
+            fed.setdefault(r.get("parent_rail"), []).append(name)
+        for g in self.regs.values():
+            if g["refdes"] not in self.isolated:
+                for rail in set(g.get("input_rails", [])):
+                    fed.setdefault(rail, []).extend(g.get("output_rails", []))
+        todo = list(rails)
+        while todo:
+            new = set(fed.pop(todo.pop(), ())) - rails
+            rails |= new
+            todo.extend(new)
         nets = set(rails)
         for name in rails:
             r = self.rails.get(name, {})

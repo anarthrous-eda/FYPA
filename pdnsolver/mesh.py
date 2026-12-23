@@ -34,6 +34,8 @@ import shapely.geometry
 import shapely.strtree
 import triangle as _triangle
 
+from pdnsolver.deep_stack import simplify
+
 from dataclasses import dataclass, field
 from typing import Optional, Protocol, TypeVar, Generic
 from collections.abc import Iterator
@@ -1052,9 +1054,7 @@ def repair_polygon_for_triangulation(
         if repaired is not None and not repaired.is_empty:
             poly = repaired
     try:
-        simplified = poly.simplify(
-            _MESH_VERTEX_SIMPLIFY_TOL_MM, preserve_topology=True,
-        )
+        simplified = simplify(poly, _MESH_VERTEX_SIMPLIFY_TOL_MM)
     except Exception:
         simplified = None
     if (simplified is not None

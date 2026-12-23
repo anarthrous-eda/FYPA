@@ -364,6 +364,8 @@ A `.fyheat` is a zip (deflate) holding:
 
   `Kind` is `load`, `regulator`, `series` or `diode`; `Note` is free text.
   FYPA's supplies themselves are not listed (their power leaves the board).
+  A name that a spreadsheet would run as a formula (a leading `=` or `@`, or
+  `+` or `-` with `(`, `|` or `!` later on) has a `'` in front.
 * `copper.npz`, when `contents.copper` (numpy `savez_compressed`): for the
   copper layer at index *k* of `layers` (only those with heat),
   `layer<k>_tri_xy` float32 (M, 3, 2), each solved triangle's corners in mm,

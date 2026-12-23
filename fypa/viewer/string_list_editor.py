@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from fypa.viewer.theme import _T
+from fypa.viewer.plain_text import plain
 
 # Width of the clickable × area at the right of each row (px).
 _X_W = 22
@@ -161,7 +162,7 @@ class StringListEditor(QWidget):
 
     def _append(self, text: str) -> None:
         item = QListWidgetItem(text)
-        item.setToolTip(f"{text}\nDrag to change priority; × or Delete removes it.")
+        item.setToolTip(plain(f"{text}\nDrag to change priority; × or Delete removes it."))
         item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled)
         self.list.addItem(item)
 

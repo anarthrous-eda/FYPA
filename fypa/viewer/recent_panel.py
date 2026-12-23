@@ -55,6 +55,7 @@ from fypa.viewer.prefs import (
 )
 from fypa.viewer.theme import _T
 from fypa.viewer.widgets import SidebarToggleButton
+from fypa.viewer.plain_text import plain
 
 
 # Pastel chip per entry kind: (label, background). The chip text is always
@@ -307,7 +308,7 @@ class RecentPanel(QWidget):
             chip_text, chip_bg = _KIND_CHIPS.get(chip_kind,
                                                  (chip_kind or "?", "#dddddd"))
 
-            chip = QLabel(chip_text)
+            chip = QLabel(plain(chip_text))
             chip.setAlignment(Qt.AlignCenter)
             chip.setStyleSheet(
                 f"background-color:{chip_bg}; color:{_CHIP_FG};"
@@ -333,7 +334,7 @@ class RecentPanel(QWidget):
                 item.setFont(f)
                 item.setForeground(QColor(t["fg_dim"]))
                 tip += "\n\nNot found - opening it removes it from the list."
-            item.setToolTip(tip)
+            item.setToolTip(plain(tip))
             table.setItem(row, _COL_NAME, item)
 
             if kind == "altium":
@@ -363,7 +364,7 @@ class RecentPanel(QWidget):
         btn.setIcon(icon)
         btn.setIconSize(QSize(16, 16))
         btn.setAutoRaise(True)
-        btn.setToolTip(tip)
+        btn.setToolTip(plain(tip))
         btn.setCursor(Qt.PointingHandCursor)
         btn.clicked.connect(lambda _c=False, r=row, cl=clean: self._open_row(r, clean=cl))
         holder = QWidget()

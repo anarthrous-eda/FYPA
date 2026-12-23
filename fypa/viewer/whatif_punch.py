@@ -41,6 +41,8 @@ from PySide6.QtWidgets import (
 from fypa import whatif as W
 from fypa import whatif_vias as WV
 from fypa.viewer.chevrons import ChevronToolButton
+from fypa.viewer.plain_text import plain
+from fypa.viewer.prefs import load_table_export_excel_text
 
 
 class _WhatIfPunchMixin:
@@ -68,7 +70,7 @@ class _WhatIfPunchMixin:
         row = QHBoxLayout()
         btn = QPushButton("Punch vias")
         btn.setCheckable(True)
-        btn.setToolTip(self._PUNCH_TIP)
+        btn.setToolTip(plain(self._PUNCH_TIP))
         btn.toggled.connect(self._set_whatif_punch_armed)
         self._whatif_punch_btn = btn
         row.addWidget(btn)
@@ -358,7 +360,7 @@ class _WhatIfPunchMixin:
                      "-" if cur is None else f"{cur:.4g}"]
             for col, text in enumerate(cells):
                 item = QTableWidgetItem(text)
-                item.setToolTip(props)
+                item.setToolTip(plain(props))
                 flags = item.flags() & ~Qt.ItemIsEditable
                 if col in (self._PUNCH_COL_X, self._PUNCH_COL_Y):
                     flags |= Qt.ItemIsEditable
@@ -435,7 +437,8 @@ class _WhatIfPunchMixin:
         board = self._whatif_punch_board()
         return WV.export_text(list(s.added_vias) if s else [],
                               board["enabled"], board["names"], sep,
-                              y_sign=self._whatif_punch_y_sign())
+                              y_sign=self._whatif_punch_y_sign(),
+                              excel=load_table_export_excel_text())
 
     def _on_whatif_punch_copy(self) -> None:
         s = self._whatif_selected()
@@ -552,7 +555,7 @@ class _WhatIfPunchMixin:
             sample = t.template(sp).make(0.0, 0.0, "-")
             text = ("Drill / pad " + WV.via_props_text(
                 sample, board["enabled"], board["names"]))
-        self._whatif_punch_type_info.setText(text)
+        self._whatif_punch_type_info.setText(plain(text))
 
     def _whatif_punch_template(self, board: dict, net: str, x: float,
                                y: float) -> WV.ViaTemplate:
@@ -585,8 +588,8 @@ class _WhatIfPunchMixin:
         if blocker and self._whatif_punch_armed:
             self._set_whatif_punch_armed(False)
         btn.setEnabled(not blocker)
-        btn.setToolTip(self._PUNCH_TIP if not blocker
-                       else f"{self._PUNCH_TIP}\n\n{blocker}")
+        btn.setToolTip(plain(self._PUNCH_TIP if not blocker
+                       else f"{self._PUNCH_TIP}\n\n{blocker}"))
         s = self._whatif_selected()
         n = len(s.added_vias) if s is not None else 0
         self._whatif_punch_clear_btn.setEnabled(n > 0 and not blocker)

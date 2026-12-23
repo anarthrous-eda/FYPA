@@ -5,6 +5,7 @@ import logging
 from contextlib import contextmanager
 
 from fypa import log_buffer
+from fypa.viewer.plain_text import plain
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
@@ -373,7 +374,7 @@ class _MessagesTabMixin:
         # Cell only shows the glyph; full level name lives in the tooltip
         # so users on a screen reader or hovering for clarity still get
         # the textual label.
-        level_item.setToolTip(rec.level_name)
+        level_item.setToolTip(plain(rec.level_name))
         level_item.setTextAlignment(Qt.AlignCenter)
         if rec.level >= logging.ERROR:
             level_item.setForeground(QBrush(QColor(_t["err"])))
@@ -384,7 +385,7 @@ class _MessagesTabMixin:
         self.messages_table.setItem(row, 1, level_item)
 
         source_item = QTableWidgetItem(rec.name)
-        source_item.setToolTip(rec.name)
+        source_item.setToolTip(plain(rec.name))
         self.messages_table.setItem(row, 2, source_item)
 
         # Strip embedded newlines from the message so long multi-line
@@ -392,7 +393,7 @@ class _MessagesTabMixin:
         # row in the table. The full text is preserved in the tooltip.
         oneline = rec.message.replace("\r\n", " | ").replace("\n", " | ")
         msg_item = QTableWidgetItem(oneline)
-        msg_item.setToolTip(rec.message)
+        msg_item.setToolTip(plain(rec.message))
         self.messages_table.setItem(row, 3, msg_item)
 
     def _messages_allowed_levels(self) -> set[int]:

@@ -25,6 +25,7 @@ from fypa.viewer.display import _VOLTAGE_DROP_MODE, from_bottom
 from fypa.viewer.mesh_geometry import _FastTriSampler
 from fypa.viewer.numeric import _numeric_validator
 from fypa.viewer.overlays import _EDITOR_SCHDOC
+from fypa.viewer.plain_text import plain
 from fypa.viewer.theme import _T, current_theme_mode
 from fypa.viewer.widgets import (
     _esc,
@@ -400,7 +401,7 @@ class _ProbeMixin:
         """Show ``x … y … mm`` then the non-empty ``bits`` in the probe bar."""
         head = f"x {world_x:.3f}  y {world_y:.3f} mm"
         self.probe_label_widget.setText(
-            self._PROBE_SEP.join([head, *(b for b in bits if b)]))
+            plain(self._PROBE_SEP.join([head, *(b for b in bits if b)])))
 
     def _on_gl_mouse_hovered(self, world_x: float, world_y: float,
                              inside: bool) -> None:
@@ -799,7 +800,7 @@ class _ProbeMixin:
             self._hide_cursor_tooltip()
             return
         label = self._ensure_cursor_tooltip_label()
-        label.setText("\n".join(lines))
+        label.setText(plain("\n".join(lines)))
         label.adjustSize()
         _move_tooltip_to_cursor(label)
         if not label.isVisible():
@@ -2224,7 +2225,7 @@ class _ProbeMixin:
                              "geometry isn't supported in v1, so the "
                              "thickness override has no effect on the "
                              "FEM until plane support lands.")
-            edit.setToolTip(tooltip)
+            edit.setToolTip(plain(tooltip))
             edit.textChanged.connect(self._on_settings_field_changed)
 
             self._stackup_thickness_edits[lid] = (edit, thk_mm)
@@ -2250,12 +2251,12 @@ class _ProbeMixin:
             rho_edit.setMinimumWidth(100)
             rho_edit.setMaximumWidth(130)
             rho_edit.setToolTip(
-                f"Resistivity of layer {lid} ({name}) at 20 °C, in µΩ·cm. "
+                plain(f"Resistivity of layer {lid} ({name}) at 20 °C, in µΩ·cm. "
                 "Blank = the board-wide copper resistivity "
                 f"({_board_rho:g} µΩ·cm). Temperature-corrected with the "
                 "board's coefficient. Affects this layer's sheet conductance "
                 "and current density only, not via barrels. Press Re-run "
-                "Solver to commit."
+                "Solver to commit.")
             )
             rho_edit.textChanged.connect(self._on_settings_field_changed)
             self._stackup_resistivity_edits[lid] = rho_edit
@@ -2280,11 +2281,11 @@ class _ProbeMixin:
             row_widget = QWidget()
             row_widget.setLayout(row_layout)
 
-            label_widget = QLabel(f"L{lid}  {name}")
+            label_widget = QLabel(plain(f"L{lid}  {name}"))
             label_widget.setStyleSheet(
                 f"QLabel {{ color: {_t['fg']}; font-weight: 600; }}"
             )
-            label_widget.setToolTip(tooltip)
+            label_widget.setToolTip(plain(tooltip))
             form.addRow(label_widget, row_widget)
 
             # Dielectric below this copper layer (between this layer and
@@ -2439,7 +2440,7 @@ class _ProbeMixin:
         except ValueError:
             self._via_check_status_label().setText(
                 f"<span style='color:{_T()['warn_fg']};'>Via current warning "
-                f"level: not a number ({text!r})</span>"
+                f"level: not a number ({_esc(repr(text))})</span>"
             )
             return
         if new_warn < 0:
