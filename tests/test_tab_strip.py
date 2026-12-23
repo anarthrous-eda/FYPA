@@ -195,6 +195,13 @@ def test_capacitors_unchecked_until_its_rows_are_built(qapp):
     assert icon.pixmap(14,14).toImage() == tab_icon("Capacitors").pixmap(14,14).toImage()
 
 
+def test_every_tab_has_an_icon(qapp):
+    from fypa.viewer.ui_build import _TAB_SPECS
+    from fypa.viewer.viewer_icons import tab_icon
+    titles = ["Board", *(spec.title for spec in _TAB_SPECS)]
+    assert [title for title in titles if tab_icon(title).isNull()] == []
+
+
 def test_reloading_the_design_brings_the_pending_icon_back(qapp):
     """A load drops the rows without rebuilding them - the old count no
     longer stands until the tab is opened again."""

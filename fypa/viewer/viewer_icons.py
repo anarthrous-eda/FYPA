@@ -137,6 +137,7 @@ TAB_ICONS = {
     "Fixes": "fixes",
     "Capacitors": "caps",
     "Impedance": "imp",
+    "Scenarios": "compare",
     "Messages": "chat",
     "Settings": "tune",
     "Help": "help",
