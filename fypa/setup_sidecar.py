@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from fypa.atomic_write import write_text
 from fypa.project_file import CopperName, EditorDirective
 
 log = logging.getLogger(__name__)
@@ -330,9 +331,7 @@ def save_setup(prjpcb_path: Path, pcbdoc_path: Path | None,
     for i, path in enumerate(targets):
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(path.name + ".tmp")
-            tmp.write_text(text, encoding="utf-8")
-            tmp.replace(path)
+            write_text(path, text)
         except OSError as e:
             log.info("Couldn't write the setup sidecar to %s (%s)%s.", path, e,
                      "; trying the per-user copy" if i + 1 < len(targets) else "")
@@ -936,9 +935,15 @@ def _score(anchor: dict[str, Any], now: dict[str, Any]
     elif d is not None and d < _NEAR_MM:
         score += 2
         why.append(f"{d:.1f} mm away")
+    same_spot = (fp_eq and (cm_eq or not (a_cm or n_cm)) and same_side
+                 and d is not None and d < _SAME_SPOT_MM)
+    if not same_spot and score + 3 < _MIN_SCORE:
+        # The same pins would not make it a candidate either.
+        return score, ", ".join(why) or "nothing in common", False
     old_pins = anchor.get("pins") or {}
     new_pins = now.get("pins") or {}
-    if old_pins:
+    # A part has far fewer pins than that: the saved ones are not this part's.
+    if old_pins and len(old_pins) <= 100 + 4 * len(new_pins):
         same = sum(1 for p, n in old_pins.items() if n and new_pins.get(p) == n)
         frac = same / len(old_pins)
         score += 3 * frac
@@ -946,8 +951,6 @@ def _score(anchor: dict[str, Any], now: dict[str, Any]
             why.append("same pin nets")
         elif frac > 0:
             why.append(f"{same} of {len(old_pins)} pin nets the same")
-    same_spot = (fp_eq and (cm_eq or not (a_cm or n_cm)) and same_side
-                 and d is not None and d < _SAME_SPOT_MM)
     return score, ", ".join(why) or "nothing in common", same_spot
 
 
@@ -1211,7 +1214,7 @@ def load_setup_file(path: Path) -> SavedSetup | str:
             setup = _from_doc(doc, path)
         elif "editor_directives" in doc:
             from fypa.project_file import ProjectFile
-            proj = ProjectFile.load(path)
+            proj = ProjectFile.load(path, allow_shares=True)   # paths unused
             setup = SavedSetup(directives=list(proj.editor_directives),
                                design=Path(proj.pcbdoc_path or path).name,
                                path=path)

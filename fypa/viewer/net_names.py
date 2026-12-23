@@ -63,7 +63,7 @@ def _looks_like_supply_net(name: str) -> bool:
            for g in ("GND", "VSS", "AGND", "DGND", "PGND")):
         return False
     # 3V3 / 1V8 / 12V style, or an explicit supply prefix.
-    if re.search(r"\d+V\d*", squashed):
+    if re.search(r"\dV", squashed):
         return True
     return bool(re.match(r"^(VCC|VDD|VBAT|VBUS|VIN|VOUT|VREF|VVDD|PWR|\+)",
                          raw.replace(" ", "")))

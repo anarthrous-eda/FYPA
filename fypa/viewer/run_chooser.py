@@ -46,6 +46,7 @@ from PySide6.QtWidgets import (
     QTreeWidgetItem,
     QVBoxLayout,
 )
+from fypa.viewer.plain_text import plain
 
 log = logging.getLogger(__name__)
 
@@ -477,7 +478,7 @@ class RunChooserDialog(QDialog):
                  "Tick Output copper on every regulator: every rail with a "
                  "ticked load is solved.")):
             b = QPushButton(text)
-            b.setToolTip(tip)
+            b.setToolTip(plain(tip))
             b.clicked.connect(fn)
             btns.addWidget(b)
         if self._sens_on:
@@ -531,14 +532,14 @@ class RunChooserDialog(QDialog):
             text += f"  · {n} load{'s' if n != 1 else ''}"
         it = QTreeWidgetItem([text, "", "", ""])
         it.setData(_COL_NAME, _ROLE_KIND, node.kind)
-        it.setToolTip(_COL_NAME, {
+        it.setToolTip(_COL_NAME, plain({
             "rail": "A rail. Unticking it unticks every load on it and "
                     "beyond it.",
             "regulator": "A regulator fed from the rail above. Unticking it "
                          "unticks every load on its output.",
             "series": "A series part (ferrite, sense resistor) to the net "
                       "beyond. Unticking it unticks every load past it.",
-        }.get(node.kind, ""))
+        }.get(node.kind, "")))
         it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
         for child in node.children:
             it.addChild(self._make_item(child))
@@ -701,10 +702,10 @@ class RunChooserDialog(QDialog):
                            f"lumped), so no Copper ROI")
                 else:
                     tip = ""
-                it.setToolTip(_COL_ROI, tip)
+                it.setToolTip(_COL_ROI, plain(tip))
                 it.setToolTip(_COL_NAME, (
-                    f"Not meshed: {lumped_by} above draws its current as a "
-                    f"lumped load." if lumped_by and on else ""))
+                    plain(f"Not meshed: {lumped_by} above draws its current as a "
+                    f"lumped load." if lumped_by and on else "")))
                 if on:
                     counts["solved"] += 1
                     if not lumped_by and it.checkState(_COL_ROI) == Qt.Checked:
@@ -722,8 +723,8 @@ class RunChooserDialog(QDialog):
             if reg is None:
                 return inner
             if lumped_by:
-                it.setToolTip(_COL_COPPER, f"Not meshed: {lumped_by} above "
-                              f"is lumped.")
+                it.setToolTip(_COL_COPPER, plain(f"Not meshed: {lumped_by} above "
+                              f"is lumped."))
             gain, quiescent = it.data(_COL_NAME, _ROLE_GAIN) or (None, 0.0)
             if inner is None or gain is None:
                 draw: float | None = None
@@ -758,7 +759,7 @@ class RunChooserDialog(QDialog):
             text += f"; {counts['roi']} load(s) with Copper ROI"
         if not solved:
             text += " - nothing to run."
-        self._summary.setText(text)
+        self._summary.setText(plain(text))
         self._run_btn.setEnabled(solved > 0)
         self._run_btn.setToolTip("" if solved else
                                  "No load is ticked, so there is nothing to run.")

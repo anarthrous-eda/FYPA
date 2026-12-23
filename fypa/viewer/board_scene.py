@@ -17,6 +17,7 @@ from fypa.viewer.features import load_or_build_features
 from fypa.viewer.lit_surface import SurfaceDraw
 from fypa.viewer.models_panel import ModelsPanel
 from fypa.viewer.component_models import Cancelled, component_meshes
+from fypa.viewer.plain_text import plain
 from fypa.viewer.realistic import RealisticBoard, _tris, look_from_dict
 from fypa.viewer.sections import section
 
@@ -429,7 +430,7 @@ class BoardScene(QObject):
         ):
             if active:
                 notes.append(f"Loading {key}…" if key in self.pending else self.notes.get(key, ""))
-        w._scene_status.setText(" ".join(filter(None, notes)))
+        w._scene_status.setText(plain(" ".join(filter(None, notes))))
         w._scene_status.setVisible(bool(w._scene_status.text()))
         w._model_toggle.setVisible(bool(three and models and bodies))
         w._models_body.setVisible(

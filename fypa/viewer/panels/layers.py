@@ -4,6 +4,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QIcon
 from fypa.viewer import prefs, viewer_icons
+from fypa.viewer.plain_text import plain
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QListWidgetItem, QToolButton, QWidget
 
 from fypa.viewer.theme import _T
@@ -129,7 +130,7 @@ class _LayerPanelMixin:
             swatch.setAutoRaise(True)
             swatch.setIcon(QIcon(viewer_icons.swatch(swatch_color)))
             swatch.setFixedSize(19, 19)
-            swatch.setToolTip(f"Change {label_text} copper colour")
+            swatch.setToolTip(plain(f"Change {label_text} copper colour"))
             def choose_colour():
                 from PySide6.QtWidgets import QColorDialog
                 colour = QColorDialog.getColor(QColor(self._layer_color_for(label_text)), self)
@@ -145,7 +146,7 @@ class _LayerPanelMixin:
             spacer = QLabel()
             spacer.setFixedSize(14, 14)
             layout.addWidget(spacer)
-        name = QLabel(label_text)
+        name = QLabel(plain(label_text))
         _fg = _T()["fg"]
         name.setStyleSheet(
             f"QLabel {{ color: {_fg}; font-weight: bold; }}"
@@ -239,7 +240,7 @@ class _LayerPanelMixin:
         btn.setAutoRaise(True)
         btn.setFocusPolicy(Qt.NoFocus)
         btn.setCursor(Qt.PointingHandCursor)
-        btn.setToolTip(tip)
+        btn.setToolTip(plain(tip))
         btn.toggled.connect(on_toggled)
         return btn
 
@@ -263,7 +264,7 @@ class _LayerPanelMixin:
         name_spacer = QLabel()
         name_spacer.setFixedSize(14, 14)
         layout.addWidget(name_spacer)
-        name = QLabel(label_text)
+        name = QLabel(plain(label_text))
         _fg = _T()["fg"]
         name.setStyleSheet(
             f"QLabel {{ color: {_fg}; font-weight: bold; }}"
@@ -510,8 +511,8 @@ class _LayerPanelMixin:
                 # it. Before any solve the eyes keep their state for after.
                 if not unsolved and eye.isVisibleState():
                     eye.setVisibleState(False, emit=False)
-                eye.setToolTip(self._UNSOLVED_RAIL_TIP if unsolved
-                               else self._LEFT_OUT_RAIL_TIP)
+                eye.setToolTip(plain(self._UNSOLVED_RAIL_TIP if unsolved
+                               else self._LEFT_OUT_RAIL_TIP))
             elif eye.toolTip() in (self._UNSOLVED_RAIL_TIP,
                                    self._LEFT_OUT_RAIL_TIP):
                 # Back to the eye's own show / hide tooltip.
@@ -614,7 +615,7 @@ class _LayerPanelMixin:
                 )
             else:
                 tip = f"Subnet of rail {rail} - joined via a SERIES bridge"
-            subnet_row.setToolTip(tip)
+            subnet_row.setToolTip(plain(tip))
             item = QListWidgetItem()
             item.setFlags(Qt.ItemIsEnabled)
             self.rail_list.insertItem(row_idx, item)

@@ -67,6 +67,9 @@ from fypa.design_issues import (
     issues_by_designator,
     summary_text,
 )
+from fypa.spreadsheet import excel_text
+from fypa.viewer.plain_text import plain
+from fypa.viewer.prefs import load_table_export_excel_text
 from fypa.viewer.theme import _T
 
 STRIP_HEIGHT_PX = 28
@@ -270,12 +273,12 @@ class DesignIssuesPanel(QWidget):
         for r, issue in enumerate(self._rows):
             icon = QTableWidgetItem()
             icon.setIcon(severity_icon(issue.severity))
-            icon.setToolTip(_SEVERITY_WORD.get(issue.severity, ""))
+            icon.setToolTip(plain(_SEVERITY_WORD.get(issue.severity, "")))
             kind = QTableWidgetItem(issue.label)
             kind.setForeground(QBrush(QColor(severity_color(issue.severity))))
             where = QTableWidgetItem(issue.where)
             if issue.designators or issue.nets:
-                where.setToolTip(", ".join(issue.designators + issue.nets))
+                where.setToolTip(plain(", ".join(issue.designators + issue.nets)))
             text = QTableWidgetItem(issue.message)
             for item in (icon, kind, where, text):
                 item.setTextAlignment(Qt.AlignLeft | Qt.AlignTop)
@@ -348,8 +351,10 @@ class DesignIssuesPanel(QWidget):
         the text."""
         chosen = self._selected()
         if whole_rows:
-            lines = ["\t".join((_SEVERITY_WORD.get(i.severity, ""), i.label,
-                                i.where, i.message)) for i in chosen]
+            keep = excel_text if load_table_export_excel_text() else str
+            lines = ["\t".join(keep(" ".join(cell.split())) for cell in (
+                _SEVERITY_WORD.get(i.severity, ""), i.label, i.where, i.message))
+                for i in chosen]
         else:
             lines = [i.message for i in chosen]
         text = "\n".join(lines)
@@ -467,8 +472,8 @@ def build_issue_summary_box(window, issues):
     box.setIcon(QMessageBox.Icon.Critical if counts[ERROR]
                 else QMessageBox.Icon.Warning)
     box.setWindowTitle("Design issues")
-    box.setText(headline)
-    box.setInformativeText(detail)
+    box.setText(plain(headline))
+    box.setInformativeText(plain(detail))
     show = box.addButton("Show Issues", QMessageBox.ButtonRole.AcceptRole)
     box.addButton(QMessageBox.StandardButton.Close)
     box.setDefaultButton(show)

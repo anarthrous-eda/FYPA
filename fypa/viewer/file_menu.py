@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from fypa.viewer.assets import _force_native_window_icon, _set_window_aumid
+from fypa.viewer.plain_text import plain
 from fypa.viewer.prefs import _record_recent_altium_from_metadata, load_auto_solve_on_import
 from fypa.viewer.session import (
     _any_gerber_import_running,
@@ -101,8 +102,8 @@ def _ask_reload_unchanged(parent, project_name: str) -> bool:
     box = QMessageBox(parent)
     box.setIcon(QMessageBox.Icon.Question)
     box.setWindowTitle("Reload Design")
-    box.setText(f"No changes found in {project_name} or its schematic and "
-                "board files since FYPA read them.")
+    box.setText(plain(f"No changes found in {project_name} or its schematic and "
+                "board files since FYPA read them."))
     box.setInformativeText(
         "Reloading reads the design again and solves it, which gives the "
         "result already on screen. If you changed the design in Altium or "
@@ -595,8 +596,8 @@ class _FileMenuMixin:
             log.exception("Failed to open viewer after Gerber import")
             QMessageBox.critical(
                 self, "Couldn't open viewer",
-                "Gerber import succeeded but the viewer failed to "
-                f"open:\n\n{type(e).__name__}: {e}",
+                plain("Gerber import succeeded but the viewer failed to "
+                f"open:\n\n{type(e).__name__}: {e}"),
             )
             return
         record_recent_gerber(result, pseudo)
@@ -650,7 +651,7 @@ class _FileMenuMixin:
         if e is not None:
             QMessageBox.critical(
                 self, "Couldn't save solution",
-                f"Failed to write {path_str}:\n\n{type(e).__name__}: {e}",
+                plain(f"Failed to write {path_str}:\n\n{type(e).__name__}: {e}"),
             )
             return
         label = getattr(self, "_settings_status_label", None)
@@ -733,8 +734,8 @@ class _FileMenuMixin:
             f"Exported {n_files} ParaView VTU file(s) to {out_dir_str}", 5000)
         QMessageBox.information(
             self, "Export Successful",
-            f"Export Successful - wrote {n_files} VTU file(s) to:\n\n"
-            f"{out_dir_str}",
+            plain(f"Export Successful - wrote {n_files} VTU file(s) to:\n\n"
+            f"{out_dir_str}"),
         )
 
     def _on_menu_export_fyta_heat(self) -> None:
@@ -770,8 +771,8 @@ class _FileMenuMixin:
         def _fail(exc_type: str, message: str) -> None:
             QMessageBox.critical(
                 self, "Export Failed",
-                f"Couldn't work out the heat for FYTA:\n\n{exc_type}: {message}"
-                "\n\nSee the Messages tab for details.")
+                plain(f"Couldn't work out the heat for FYTA:\n\n{exc_type}: {message}"
+                "\n\nSee the Messages tab for details."))
 
         def _chosen(export) -> None:
             dlg = FytaHeatDialog(self, export)
@@ -972,13 +973,14 @@ class _FileMenuMixin:
                 "%s: %s: %s", title, target, err)
             QMessageBox.critical(
                 self, title,
-                f"Failed to write {target}:\n\n{type(err).__name__}: {err}",
+                plain(f"Failed to write {target}:\n\n{type(err).__name__}: {err}"),
             )
             return False
         self._project_path = path
         self._project_dirty = False
         self._display_dirty = False
         self._whatif_adopt_saved_paths(saved_whatifs)
+        self._whatif_drop_deleted_results(path)
         self.statusBar().showMessage(f"Saved project to {path}", 5000)
         return True
 
@@ -1013,10 +1015,25 @@ class _FileMenuMixin:
             metadata = self.metadata
         di_cache, sv_cache = caches
 
+        from fypa.cli import _CACHE_DIR
+        from fypa.safe_paths import is_inside
+        own_folders = [path.parent, _CACHE_DIR]
+        if getattr(self, "_project_path", None):
+            own_folders.append(Path(self._project_path).parent)
+
         def _adopt(current: str | None, cache: str | None,
                    suffix: str, label: str) -> str | None:
             target = path.with_name(path.stem + suffix)
             src = None
+            if label == "design info" and current and not is_inside(
+                    current, *own_folders):
+                # The project file can name any file on this PC, and unlike
+                # the solution this one was not read when the project opened.
+                # Only FYPA's own go into a folder that may be shared.
+                logging.getLogger(__name__).warning(
+                    "Not copying %s (%s): it is outside the project folder "
+                    "and FYPA's cache", current, label)
+                current = None
             if current and Path(current).exists():
                 src = Path(current)
             elif cache and Path(cache).exists():
@@ -1398,7 +1415,7 @@ class _FileMenuMixin:
                            "and mesh density.")
         # Indeterminate (min == max == 0) - the C++ Triangle mesher doesn't
         # expose a progress hook, so we show a spinning barber-pole.
-        dlg = QProgressDialog(dialog_width_text or dialog_text, "Cancel",
+        dlg = QProgressDialog(plain(dialog_width_text or dialog_text), "Cancel",
                               0, 0, self)
         dlg.setWindowTitle(dialog_title)
         dlg.setWindowModality(Qt.ApplicationModal)
@@ -1419,7 +1436,7 @@ class _FileMenuMixin:
         _sz = dlg.size()
         dlg.setFixedSize(int(_sz.width() * dialog_width_scale), _sz.height())
         if dialog_width_text:
-            dlg.setLabelText(dialog_text)
+            dlg.setLabelText(plain(dialog_text))
 
         # Stash refs on ``self`` so the QThread + dialog survive past this
         # handler returning - Qt + Python both need them alive until the
@@ -1584,10 +1601,10 @@ class _FileMenuMixin:
         box.setWindowTitle("Solve failed")
         lines = message.splitlines()
         if len(lines) > 10 or len(message) > 500:
-            box.setText(lines[0] if lines else "Solve failed")
+            box.setText(plain(lines[0] if lines else "Solve failed"))
             box.setDetailedText(message)
         else:
-            box.setText(message)
+            box.setText(plain(message))
         box.exec()
 
     def _on_solve_finished(

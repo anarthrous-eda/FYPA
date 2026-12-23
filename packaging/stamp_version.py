@@ -19,6 +19,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 CLI = REPO / "fypa" / "cli.py"
+VERSION = re.compile(r"[0-9A-Za-z.+_-]+( \(built [0-9: -]+\))?")
 LINE = re.compile(rb"^__version__ = [^\r\n]*", re.MULTILINE)
 
 
@@ -43,6 +44,9 @@ def stamp(path: Path, version: str) -> None:
     text = path.read_bytes()
     if len(LINE.findall(text)) != 1:
         raise ValueError(f"expected exactly one __version__ line in {path}")
+    if not VERSION.fullmatch(version):
+        # It goes into the program as code, and a tag can hold anything.
+        raise ValueError(f"not a version: {version!r}")
     stamped = f'__version__ = "{version}"'.encode()
     path.write_bytes(LINE.sub(lambda _m: stamped, text))
 

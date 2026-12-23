@@ -20,6 +20,7 @@ from fypa.viewer.view_cube import ViewCube
 from fypa.viewer.viewer_icons import MODE_ICONS, icon
 from fypa.viewer.board_results import BoardResults
 from fypa.viewer.board_scene import BoardScene
+from fypa.viewer.plain_text import plain
 
 
 class CanvasControls(QObject):
@@ -295,7 +296,7 @@ class CanvasControls(QObject):
         prefix = {"swipe": f"Swipe against {against} · ",
                   "diff": f"Change from {against} · "}.get(w._whatif_view, "")
         self.mode.setText(mode + ((" · " + str(w._roi_key)) if w._roi_value_map else ""))
-        self.mode.setToolTip(prefix + self.mode.text() + "  (M / Shift+M)")
+        self.mode.setToolTip(plain(prefix + self.mode.text() + "  (M / Shift+M)"))
         self.mode.setAccessibleName("Board mode, " + prefix + self.mode.text())
         self.mode.setIcon(icon(MODE_ICONS[mode], t["accent"]))
         marker = COMPARISON_ICONS.get(w._whatif_view)
@@ -309,7 +310,7 @@ class CanvasControls(QObject):
             b.setVisible(bool(visible))
             b.setText(name)
             b.setAccessibleName(name)
-            b.setToolTip(tip or name)
+            b.setToolTip(plain(tip or name))
             b.setCheckable(checked is not None)
             b.setChecked(bool(checked))
             b.setIcon(icon(glyph, t["accent" if checked else "fg_muted"]))

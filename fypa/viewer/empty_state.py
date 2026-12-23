@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 
 from fypa.viewer.setup_chooser import ROUTE_AUTO, ROUTE_BOARD, ROUTE_MANUAL
 from fypa.viewer.theme import _T
+from fypa.viewer.plain_text import plain
 
 ACTION_SETUP = "setup"
 ACTION_SOLVE = "solve"
@@ -122,9 +123,9 @@ class EmptyStatePanel(QWidget):
         setup action, ``has_schematic`` False (Gerber) leaves only the board
         among the route links - the other routes need a netlist."""
         self._title_text, self._body_text, self.action = title, body, action
-        self._title.setText(title)
+        self._title.setText(plain(title))
         self._title.setVisible(bool(title))
-        self._body.setText(body)
+        self._body.setText(plain(body))
         self._body.setVisible(bool(body))
         if action == ACTION_SETUP:
             self.button.setText("Set up sources and sinks…")

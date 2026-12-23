@@ -8,9 +8,18 @@ its sibling modules. This small shim stays at the repository root so that
 keep working unchanged while the modules themselves are tidied away under
 ``fypa/``.
 """
+import os
 import sys
 
 if __name__ == "__main__":
+    # Worker processes start in the user's current folder, which can be that of
+    # a design. Do not let them import modules from it.
+    # A FYPA started from this one gets the setting too, so name this folder.
+    os.environ["PYTHONSAFEPATH"] = "1"
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+
     from fypa.startup import keep_matplotlib_cache, load_behind_splash, opens_a_window
 
     # Before freeze_support(), so solver worker processes get it too.

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from fypa.atomic_write import write_bytes, write_text
 from fypa.report.collect import build_report
 from fypa.report.model import Report, ReportSettings, report_to_json
 
@@ -24,15 +25,15 @@ def write_report(report: Report, path: str | Path, fmt: str | None = None,
     fmt = (fmt or path.suffix.lstrip(".") or "html").lower()
     if fmt == "html":
         from fypa.report.html import render_html
-        path.write_text(render_html(report), encoding="utf-8")
+        write_text(path, render_html(report))
     elif fmt == "pdf":
         from fypa.report.pdf import render_pdf
-        path.write_bytes(render_pdf(report))
+        write_bytes(path, render_pdf(report))
     else:
         raise ValueError(f"Unknown report format {fmt!r} (use html or pdf)")
     written = [path]
     if json_sidecar:
         jpath = path.with_suffix(".json")
-        jpath.write_text(report_to_json(report), encoding="utf-8")
+        write_text(jpath, report_to_json(report))
         written.append(jpath)
     return written

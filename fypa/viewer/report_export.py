@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 from fypa.report.model import DETAIL_LEVELS, SECTIONS, ReportSettings
+from fypa.viewer.plain_text import plain
 from fypa.viewer.session import _run_background_load
 from fypa.viewer.theme import _T, _file_dialog_options
 from fypa.viewer.widgets import _esc
@@ -166,7 +167,7 @@ class ReportDialog(QDialog):
             j = _parse(self.j_edit.text(), "Current density limit",
                        optional=True)
         except ValueError as e:
-            QMessageBox.warning(self, "Invalid value", str(e))
+            QMessageBox.warning(self, "Invalid value", plain(str(e)))
             return
         if via is None or via <= 0:
             QMessageBox.warning(self, "Invalid value",
@@ -410,7 +411,7 @@ class _ReportExportMixin:
         from fypa import log_buffer
         from fypa.report import build_report, write_report
 
-        messages = [(m.level_name, m.message) for m in log_buffer.records()
+        messages = [(m.level_name, m.message) for m in log_buffer.design_records()
                     if m.level >= _MESSAGE_LEVEL][-_MAX_MESSAGES:]
         from fypa.project_file import with_marker_names
 
@@ -459,8 +460,8 @@ class _ReportExportMixin:
                       message)
             QMessageBox.critical(
                 self, "Report Failed",
-                f"Couldn't write the report:\n\n{exc_type}: {message}\n\n"
-                "See the Messages tab for details.")
+                plain(f"Couldn't write the report:\n\n{exc_type}: {message}\n\n"
+                "See the Messages tab for details."))
 
         _run_background_load(
             self, _work, _ok, _fail, title="Generate Report",

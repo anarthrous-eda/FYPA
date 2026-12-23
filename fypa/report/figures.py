@@ -39,6 +39,15 @@ def _png(fig: Figure) -> bytes:
     return buf.getvalue()
 
 
+def _text(value: object, limit: int = 60) -> str:
+    """A name from the design as one short line of plain text: a very long one
+    makes a very large picture, and matplotlib reads $...$ as a formula."""
+    s = " ".join(str(value)[:1000].split())
+    if len(s) > limit:
+        s = s[:limit - 1] + "…"
+    return s.replace("$", r"\$")
+
+
 def _fmt_v(v: float | None) -> str:
     return "-" if v is None else f"{v:.3f} V"
 
@@ -67,9 +76,9 @@ def power_path_png(source_label: str, source_sub: str, load_a: float | None,
     ax.add_patch(FancyBboxPatch(
         (0.1, mid - 0.42), 2.5, 0.84, boxstyle="round,pad=0.02,rounding_size=0.08",
         facecolor="white", edgecolor=INK, linewidth=1.2))
-    ax.text(1.35, mid + 0.12, source_label, ha="center", va="center",
+    ax.text(1.35, mid + 0.12, _text(source_label), ha="center", va="center",
             fontsize=9, fontweight="bold", color=INK)
-    ax.text(1.35, mid - 0.18, source_sub, ha="center", va="center",
+    ax.text(1.35, mid - 0.18, _text(source_sub), ha="center", va="center",
             fontsize=7.5, color=MUTED)
 
     bus_x = 4.1
@@ -92,7 +101,7 @@ def power_path_png(source_label: str, source_sub: str, load_a: float | None,
                 (4.45, y - 0.15), 1.2, 0.3,
                 boxstyle="round,pad=0.01,rounding_size=0.04",
                 facecolor="white", edgecolor=INK, linewidth=0.9))
-            ax.text(5.05, y, via, ha="center", va="center", fontsize=7,
+            ax.text(5.05, y, _text(via, 24), ha="center", va="center", fontsize=7,
                     color=INK)
         ax.add_patch(FancyBboxPatch(
             (6.0, y - 0.24), 3.9, 0.48,
@@ -100,9 +109,9 @@ def power_path_png(source_label: str, source_sub: str, load_a: float | None,
             facecolor=bg, edgecolor=fg, linewidth=1.0))
         word = {"FAIL": "FAIL", "WARN": "WARN", "PASS": "OK",
                 "UNCHECKED": "no limit"}.get(load.get("status"), "")
-        ax.text(6.12, y, load["label"], ha="left", va="center", fontsize=8,
+        ax.text(6.12, y, _text(load["label"]), ha="left", va="center", fontsize=8,
                 color=fg, fontweight="bold")
-        ax.text(9.8, y, f"{load.get('value', '')}  {word}", ha="right",
+        ax.text(9.8, y, _text(f"{load.get('value', '')}  {word}"), ha="right",
                 va="center", fontsize=7.5, color=fg)
     if extra:
         ax.text(6.1, ys[len(shown)], f"+ {extra} more (see the load table)",
@@ -167,17 +176,17 @@ def mesh_map_png(parts: list[tuple[np.ndarray, np.ndarray, np.ndarray]],
                 markeredgecolor=INK, markeredgewidth=1.8, linestyle="none")
         ax.plot(mx, my, marker="o", markersize=15, markerfacecolor="none",
                 markeredgecolor="white", markeredgewidth=0.8, linestyle="none")
-        ax.annotate(text, (mx, my), xytext=(10, 10),
+        ax.annotate(_text(text), (mx, my), xytext=(10, 10),
                     textcoords="offset points", fontsize=10, color=INK,
                     bbox={"boxstyle": "round,pad=0.25", "fc": "white",
                           "ec": BORDER, "lw": 0.8})
     cax = fig.add_axes((0.2, 0.07, 0.6, 0.035))
     cb = fig.colorbar(coll, cax=cax, orientation="horizontal")
-    cb.set_label(unit_label, fontsize=10, color=MUTED)
+    cb.set_label(_text(unit_label), fontsize=10, color=MUTED)
     cb.ax.tick_params(labelsize=9, colors=MUTED)
     for spine in cb.ax.spines.values():
         spine.set_edgecolor(BORDER)
-    ax.set_title(title, fontsize=11, color=INK, loc="left")
+    ax.set_title(_text(title, 90), fontsize=11, color=INK, loc="left")
     return _png(fig)
 
 
@@ -199,12 +208,12 @@ def impedance_probes_png(freqs_hz: np.ndarray,
     for k, (name, z, mask) in enumerate(curves[:6]):
         col = _PROBE_COLORS[k % len(_PROBE_COLORS)]
         z = np.asarray(z, dtype=np.float64)
-        ax.loglog(f, z * 1e3, color=col, linewidth=1.5, label=f"|Z| {name}")
+        ax.loglog(f, z * 1e3, color=col, linewidth=1.5, label=f"|Z| {_text(name, 40)}")
         m = np.asarray(mask, dtype=np.float64)
         if np.isfinite(m).any():
             ax.loglog(f, np.where(np.isfinite(m), m * 1e3, np.nan),
                       color=col, linestyle="--", linewidth=1.0,
-                      label=f"target {name}")
+                      label=f"target {_text(name, 40)}")
             fm = m[np.isfinite(m)]
             lo, hi = min(lo, float(fm.min()) * 1e3), max(hi, float(fm.max())
                                                          * 1e3)
@@ -216,7 +225,7 @@ def impedance_probes_png(freqs_hz: np.ndarray,
         ax.set_ylim(max(lo / 3, 1e-4), hi * 3)
     ax.set_xlim(f[0], f[-1])
     if title:
-        ax.set_title(title, fontsize=8, color=MUTED)
+        ax.set_title(_text(title, 90), fontsize=8, color=MUTED)
     ax.set_xlabel("Frequency (Hz)", fontsize=8, color=MUTED)
     ax.set_ylabel("|Z| (mΩ)", fontsize=8, color=MUTED)
     ax.tick_params(labelsize=7, colors=MUTED)

@@ -28,6 +28,7 @@ from fypa.viewer.overlays import (
     _N_NET_MARKER_EDGE,
 )
 from fypa.viewer.pin_picker import PinPicker
+from fypa.viewer.plain_text import plain
 from fypa.viewer.theme import _T
 from fypa.viewer.vias import _centroid3
 from fypa.viewer.widgets import _esc
@@ -314,8 +315,8 @@ class _EditorFormMixin:
                 combo.blockSignals(False)
             combo.setEnabled(inside)
             combo.setToolTip(
-                "" if inside else
-                f"On another rail - exit Global Focus ({rail}) to change it.")
+                plain("" if inside else
+                f"On another rail - exit Global Focus ({rail}) to change it."))
 
     def _form_p_nets(self, sel: dict) -> list[str]:
         """Candidate P-net names for the form's P picker, given the
@@ -643,7 +644,7 @@ class _EditorFormMixin:
             self._ef_layer_combo = combo
             form.addRow("Layer", combo)
         else:
-            layer_lbl = QLabel(_esc(directive.layer or "?"))
+            layer_lbl = QLabel(plain(directive.layer or "?"))
             layer_lbl.setToolTip(
                 "This net only exists on one copper layer at this location.")
             layer_lbl.setStyleSheet(f"color: {t['fg_muted']};")
@@ -730,7 +731,7 @@ class _EditorFormMixin:
 
         info = QFormLayout()
         info.setContentsMargins(0, 0, 0, 0)
-        layer_lbl = QLabel(_esc(phys or "?"))
+        layer_lbl = QLabel(plain(phys or "?"))
         layer_lbl.setStyleSheet(f"color: {t['fg_muted']};")
         info.addRow("Layer", layer_lbl)
         loc_lbl = QLabel(f"({float(ax):.4f}, {float(ay):.4f}) mm")
@@ -883,7 +884,7 @@ class _EditorFormMixin:
             title = f"Component <b>{_esc(sel.get('designator') or '?')}</b>"
         else:
             title = "<b>Free marker</b>"
-        lay.addWidget(QLabel(title))
+        lay.addWidget(QLabel(plain(title)))
 
         # Free markers are moveable - a fixed-layer label, editable X / Y
         # boxes, and dedicated move undo / redo. Attributes are reset here
@@ -1853,7 +1854,7 @@ class _EditorFormMixin:
             reg_fields, reg_err = self._regulator_form_fields(value, p_net, n_net)
             if reg_err:
                 self._ef_status.setText(
-                    f"<span style='color:{_T()['err']};'>{reg_err}</span>")
+                    f"<span style='color:{_T()['err']};'>{_esc(reg_err)}</span>")
                 return
         if role == "SERIES" and not n_net:
             self._ef_status.setText(
@@ -1880,7 +1881,7 @@ class _EditorFormMixin:
         limit_fields, limit_err = self._limit_form_fields(role, value)
         if limit_err:
             self._ef_status.setText(
-                f"<span style='color:{_T()['err']};'>{limit_err}</span>")
+                f"<span style='color:{_T()['err']};'>{_esc(limit_err)}</span>")
             return
         if (min_v is not None and limit_fields["max_voltage"] is not None
                 and limit_fields["max_voltage"] < min_v):
@@ -1915,7 +1916,7 @@ class _EditorFormMixin:
                         break
             if pin_err:
                 self._ef_status.setText(
-                    f"<span style='color:{_T()['err']};'>{pin_err}</span>")
+                    f"<span style='color:{_T()['err']};'>{_esc(pin_err)}</span>")
                 return
 
         existing = self._directive_for_selection()
@@ -1924,7 +1925,7 @@ class _EditorFormMixin:
                 and not getattr(self, "_ef_loaded_regulator", False)):
             self._ef_status.setText(
                 f"<span style='color:{_T()['err']};'>A regulator joins two "
-                f"rails - exit Global Focus ({focus}) to add one.</span>")
+                f"rails - exit Global Focus ({_esc(focus)}) to add one.</span>")
             return
         if role == "SINK" and single:
             stranded = self._ideal_return_stranded(existing, sel, p_net, value)
@@ -1932,10 +1933,10 @@ class _EditorFormMixin:
                 hint = (f"pick {' or '.join(stranded)} as its N net"
                         if stranded else "pick its N net")
                 self._ef_status.setText(
-                    f"<span style='color:{_T()['err']};'>{p_net} is supplied "
+                    f"<span style='color:{_T()['err']};'>{_esc(p_net)} is supplied "
                     "through copper, so a sink with an ideal return there has "
                     f"no way back for its current - switch to two nets and "
-                    f"{hint}.</span>")
+                    f"{_esc(hint)}.</span>")
                 return
         d = existing if existing is not None else EditorDirective()
         d.role = role
@@ -2657,12 +2658,12 @@ class _EditorFormMixin:
             try:
                 QMessageBox.warning(
                     self, "Location not on same-net copper",
-                    f"({nx:g}, {ny:g}) mm is not on copper of net "
+                    plain(f"({nx:g}, {ny:g}) mm is not on copper of net "
                     f"{net_label!s} on layer {d.layer or '?'}.\n\n"
                     "A free marker can only be moved to copper of the "
                     "same net (disjoint copper of that net is fine).\n\n"
                     "The free marker location is being reverted back to "
-                    f"({old_xy[0]:g}, {old_xy[1]:g}) mm.",
+                    f"({old_xy[0]:g}, {old_xy[1]:g}) mm."),
                 )
             finally:
                 self._suppress_coord_check = False

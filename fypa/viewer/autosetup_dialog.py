@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
 )
 
 from fypa.autosetup.classify import AutoSetupResult, Suggestion
+from fypa.viewer.plain_text import plain
 from fypa.viewer.theme import _file_dialog_options, _T
 from fypa.viewer.widgets import _esc
 
@@ -344,7 +345,7 @@ class AutoSetupWizard(QDialog):
 
     def _on_progress(self, frac: float, msg: str) -> None:
         self._progress.setValue(int(max(0.0, min(1.0, frac)) * 1000))
-        self._progress_label.setText(msg)
+        self._progress_label.setText(plain(msg))
 
     def _on_failed(self, msg: str) -> None:
         self._stack.setCurrentIndex(0)
@@ -419,7 +420,7 @@ class AutoSetupWizard(QDialog):
         check.setFlags(flags)
         check.setCheckState(Qt.Checked if (s.accepted and s.complete) else Qt.Unchecked)
         if not s.complete:
-            check.setToolTip("Missing: " + ", ".join(s.missing()))
+            check.setToolTip(plain("Missing: " + ", ".join(s.missing())))
         self._table.setItem(r, C_CHECK, check)
 
         role = QTableWidgetItem(s.role)

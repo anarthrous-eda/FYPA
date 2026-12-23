@@ -45,9 +45,12 @@ from __future__ import annotations
 import logging
 import math
 import re
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 
+from fypa.limits import MAX_NET_NUMBER, MAX_SLOT_STAMPS
+from fypa.safe_paths import on_other_share
 from fypa.altium.extract import (
     NO_NET,
     NO_POLYGON,
@@ -237,13 +240,17 @@ def _arc_from_three_points(
     return center, radius, math.degrees(a_start), math.degrees(a_end)
 
 
+_MAX_STITCH_LOOKS = 5_000_000
+
+
 def _stitch_outline(segments: list[tuple[Pt2D, Pt2D]]) -> tuple[Pt2D, ...]:
     """Greedily chain unordered edge segments into a single ordered polyline.
 
     Returns the ordered vertices of the largest chain found (endpoints matched
     within :data:`_OUTLINE_STITCH_TOL_MM`); an empty tuple when there are no
     segments. Robust to arbitrary segment order; good enough for the common
-    single closed outline.
+    single closed outline. Ends are looked up in a grid of the tolerance's
+    size, so an outline of many segments in any order stays quick.
     """
     if not segments:
         return ()
@@ -252,25 +259,45 @@ def _stitch_outline(segments: list[tuple[Pt2D, Pt2D]]) -> tuple[Pt2D, ...]:
     def close(p: Pt2D, q: Pt2D) -> bool:
         return (p.x - q.x) ** 2 + (p.y - q.y) ** 2 <= tol2
 
-    remaining = list(segments)
-    chain: list[Pt2D] = list(remaining.pop(0))
-    progressed = True
-    while remaining and progressed:
-        progressed = False
-        for i, (p, q) in enumerate(remaining):
+    def cell(p: Pt2D) -> tuple[int, int]:
+        return (math.floor(p.x / _OUTLINE_STITCH_TOL_MM),
+                math.floor(p.y / _OUTLINE_STITCH_TOL_MM))
+
+    grid: dict[tuple[int, int], dict[int, None]] = {}
+    for i, seg in enumerate(segments[1:], 1):
+        for end in seg:
+            grid.setdefault(cell(end), {})[i] = None
+
+    looked = 0
+    chain: deque[Pt2D] = deque(segments[0])
+    while looked < _MAX_STITCH_LOOKS:
+        near: set[int] = set()
+        for end in (chain[-1], chain[0]):
+            cx, cy = cell(end)
+            for x in (cx - 1, cx, cx + 1):
+                for y in (cy - 1, cy, cy + 1):
+                    near.update(grid.get((x, y), ()))
+        looked += len(near) + 1
+        for i in sorted(near):          # the first in file order wins
+            p, q = segments[i]
             if close(chain[-1], p):
                 chain.append(q)
             elif close(chain[-1], q):
                 chain.append(p)
             elif close(chain[0], q):
-                chain.insert(0, p)
+                chain.appendleft(p)
             elif close(chain[0], p):
-                chain.insert(0, q)
+                chain.appendleft(q)
             else:
                 continue
-            remaining.pop(i)
-            progressed = True
+            for end in (p, q):
+                grid[cell(end)].pop(i, None)
             break
+        else:
+            break
+    else:
+        log.warning("The board outline has too many overlapping edges; only "
+                    "part of it is used")
     return tuple(chain)
 
 
@@ -292,6 +319,11 @@ def _slot_stamp_centers(
     x2, y2 = center.x + ux * half, center.y + uy * half
     step = max(bore_mm / 2.0, 1e-3)
     n = max(2, int(math.ceil((2.0 * half) / step)) + 1)
+    if n > MAX_SLOT_STAMPS:
+        log.warning("Drill slot at (%.3f, %.3f) is %.4g mm long and %.4g mm "
+                    "wide; only part of it is drawn", center.x, center.y,
+                    major_mm, bore_mm)
+        n = MAX_SLOT_STAMPS
     out: list[Pt2D] = []
     for i in range(n):
         t = i / (n - 1)
@@ -342,6 +374,9 @@ class _NetTable:
             names[num] = n.atom(1, "") or ""
         self.numbered = bool(names)
         top = max(names) if names else 0
+        if top > MAX_NET_NUMBER:
+            raise ValueError(f"The board numbers a net {top}; the most FYPA "
+                             f"reads is {MAX_NET_NUMBER}")
         self._names: list[str] = [names.get(k, "") for k in range(top + 1)]
         self._by_name: dict[str, int] = {}
         for i, nm in enumerate(self._names):
@@ -531,6 +566,8 @@ def _unconnected_via_layers(vias: list, modes: list, stackup, tracks, arcs,
         return vias
     from dataclasses import replace
 
+    import numpy as np
+    from scipy.spatial import cKDTree
     from shapely.geometry import Point, Polygon
     from shapely.prepared import prep
     from fypa._pour_repair import is_valid
@@ -545,17 +582,28 @@ def _unconnected_via_layers(vias: list, modes: list, stackup, tracks, arcs,
                 poly = poly.buffer(0)
             zones.setdefault((r.layer_id, r.net_index), []).append(prep(poly))
 
-    def ends(layer: int, net: int):
-        for t in tracks:
-            if t.layer_id == layer and t.net_index == net:
-                yield t.a
-                yield t.b
-        for a in arcs:
-            if a.layer_id == layer and a.net_index == net:
-                for ang in (a.start_angle_deg, a.end_angle_deg):
-                    r = math.radians(ang)
-                    yield Pt2D(a.center.x + a.radius_mm * math.cos(r),
-                               a.center.y + a.radius_mm * math.sin(r))
+    # Grouped once, so that each via only looks at its own net's copper.
+    end_points: dict[tuple[int, int], list[tuple[float, float]]] = {}
+    for t in tracks:
+        end_points.setdefault((t.layer_id, t.net_index), []).extend(
+            ((t.a.x, t.a.y), (t.b.x, t.b.y)))
+    for a in arcs:
+        for ang in (a.start_angle_deg, a.end_angle_deg):
+            r = math.radians(ang)
+            end_points.setdefault((a.layer_id, a.net_index), []).append(
+                (a.center.x + a.radius_mm * math.cos(r),
+                 a.center.y + a.radius_mm * math.sin(r)))
+    end_trees = {key: cKDTree(pts) for key, pts in end_points.items()}
+    pad_rows: dict[tuple[int, int], list[tuple[float, float, float]]] = {}
+    for pd in pads:
+        pad_rows.setdefault((pd.layer_id, pd.net_index), []).append(
+            (pd.center.x, pd.center.y, max(pd.width_mm, pd.height_mm) / 2.0))
+    pad_arrays = {key: np.asarray(rows) for key, rows in pad_rows.items()}
+
+    def on_pad(layer: int, net: int, x: float, y: float) -> bool:
+        rows = pad_arrays.get((layer, net))
+        return rows is not None and bool(
+            (np.hypot(rows[:, 0] - x, rows[:, 1] - y) <= rows[:, 2]).any())
 
     out = []
     for via, (mode, zone_layers) in zip(vias, modes):
@@ -572,14 +620,11 @@ def _unconnected_via_layers(vias: list, modes: list, stackup, tracks, arcs,
             net = _via.net_index
             if net == NO_NET:
                 return False
-            if any(math.hypot(q.x - _c.x, q.y - _c.y) <= _r + 1e-6
-                   for q in ends(layer, net)):
+            tree = end_trees.get((layer, net))
+            if tree is not None and tree.query((_c.x, _c.y))[0] <= _r + 1e-6:
                 return True
-            if any(pd.net_index == net
-                   and pd.layer_id in (layer, MULTI_LAYER_PAD_LAYER_ID)
-                   and math.hypot(pd.center.x - _c.x, pd.center.y - _c.y)
-                   <= max(pd.width_mm, pd.height_mm) / 2.0
-                   for pd in pads):
+            if (on_pad(layer, net, _c.x, _c.y)
+                    or on_pad(MULTI_LAYER_PAD_LAYER_ID, net, _c.x, _c.y)):
                 return True
             if _zl is not None:
                 return name_of.get(layer) in _zl
@@ -1473,8 +1518,12 @@ def _collect_symbols(root: SNode, path: Path,
     for sheet in root.nodes("sheet"):
         for p in sheet.nodes("property"):
             if p.atom(0) in ("Sheetfile", "Sheet file"):
-                sub = path.parent / (p.atom(1, "") or "")
-                if sub.exists():
+                name = p.atom(1, "") or ""
+                if on_other_share(name, path):
+                    log.warning("Skipped the sheet %s: it is on another computer", name)
+                    continue
+                sub = path.parent / name
+                if sub.is_file():
                     try:
                         _collect_symbols(sexpr.parse_file(sub), sub, out, dnp,
                                          seen, root_refs, power)

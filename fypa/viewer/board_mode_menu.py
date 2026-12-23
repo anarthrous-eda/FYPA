@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
 )
 
 from fypa.viewer.chevrons import ChevronComboBox
+from fypa.viewer.plain_text import plain
 from fypa.viewer.theme import _T
 from fypa.viewer.viewer_icons import MODE_ICONS, icon
 
@@ -144,11 +145,11 @@ class ComparisonGrid(QWidget):
             self.reference.addItem("Base design")
             for s in w._board_reference_options():
                 self.reference.addItem(s.name, s.id)
-                self.reference.setItemData(self.reference.count() - 1, s.name, Qt.ToolTipRole)
+                self.reference.setItemData(self.reference.count() - 1, plain(s.name), Qt.ToolTipRole)
             self.reference.setCurrentIndex(self.reference.findData(ref.id) if ref else 0)
             self.reference.setEnabled(self.reference.count() > 1)
-            self.reference.setToolTip(left if self.reference.isEnabled()
-                                      else "Solve another scenario to choose a different reference.")
+            self.reference.setToolTip(plain(left if self.reference.isEnabled()
+                                      else "Solve another scenario to choose a different reference."))
 
         combo = w.mode_combo
         view = w._whatif_view
@@ -175,7 +176,7 @@ class ComparisonGrid(QWidget):
                 tip = f"Swipe · {name} (2D)\nLeft · {left}\nRight · {right}"
             else:
                 tip = f"Change · {name}\n{right} − {left}"
-            button.setToolTip(tip)
+            button.setToolTip(plain(tip))
 
     def _choose(self, row, view):
         self._menu.close()

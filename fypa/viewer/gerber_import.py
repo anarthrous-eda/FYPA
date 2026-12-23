@@ -7,7 +7,9 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import QObject, QThread, Signal
 
+from fypa import log_buffer
 from fypa.viewer.solve_worker import _build_stub_lean_solution_from_loaded
+from fypa.viewer.plain_text import plain
 
 
 class _GerberImportCancelled(Exception):
@@ -58,6 +60,7 @@ class _GerberImportWorker(QThread):
         # ticks even while the import pool is hammering all cores.
         self.setPriority(QThread.LowPriority)
         self.total_stages.emit(self._EXPECTED_STAGES)
+        log_buffer.start_design(self._pseudo)
         try:
             def _cb(stage, substage):
                 if stage is not None:
@@ -233,7 +236,7 @@ def run_gerber_import_with_progress(parent, result, pseudo, on_ok) -> None:
         _cleanup()
         QMessageBox.critical(
             parent, "Gerber import failed",
-            f"Could not finish the Gerber import:\n\n{msg}")
+            plain(f"Could not finish the Gerber import:\n\n{msg}"))
 
     def _on_cancel() -> None:
         run.cancel()
@@ -292,16 +295,22 @@ def _finish_gerber_import(result, pseudo, progress_cb=None,
     # Artwork is for rendering only. Keep it out of the electrical regions.
     from dataclasses import replace
     from fypa.gerber.extract import (_polygon_to_shape_based_region, _polygons_in,
-                                     render_gerber_to_shapely)
+                                     render_artwork)
     artwork = []
     files = dict(result.copper_files)
     exact = []
-    for lid, key in ((33,"silk_top"),(34,"silk_bot"),(37,"mask_top"),(38,"mask_bot")):
-        path = getattr(result,key+"_file",None)
-        if path:
+    films = [(lid, key, path) for lid, key in (
+                 (33,"silk_top"),(34,"silk_bot"),(37,"mask_top"),(38,"mask_bot"))
+             if (path := getattr(result,key+"_file",None))]
+    if films:
+        _progress(stage="Rendering silkscreen and solder mask…", substage="")
+        geoms = render_artwork([path for _lid, _key, path in films])
+        _check_cancel()
+        for (lid, key, path), geom in zip(films, geoms):
             files[lid] = path
             try:
-                geom = render_gerber_to_shapely(path)
+                if isinstance(geom, Exception):
+                    raise geom
                 artwork.extend(_polygon_to_shape_based_region(poly,lid)
                                for poly in _polygons_in(geom) if poly.area > 0)
                 if lid in (37,38):

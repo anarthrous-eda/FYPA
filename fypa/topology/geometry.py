@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from collections import defaultdict
 from dataclasses import dataclass
 
@@ -10,6 +11,9 @@ from fypa.topology.constants import BRIDGE_R, GND_NET, JUNCTION_R, WIRE_EPS
 from fypa.topology.types import TopologyNode, TopologyWire
 
 log = logging.getLogger(__name__)
+
+# Wire pairs compared in one diagram; a real one has some thousands.
+MAX_CROSSING_TESTS = 20_000_000
 
 # Re-export for tests / public API
 __all__ = [
@@ -365,16 +369,27 @@ def find_junctions(segments: list[WireSeg]) -> list[tuple[float, float]]:
         candidates.add((round(s.x2, 1), round(s.y2, 1), s.net))
     horiz = [s for s in segments if s.orient == "H"]
     vert = [s for s in segments if s.orient == "V"]
-    for h in horiz:
-        for v in vert:
-            if h.net != v.net:
-                continue
+    vert_of: dict[str, list[WireSeg]] = defaultdict(list)
+    for v in vert:
+        vert_of[v.net].append(v)
+    for h in horiz if len(horiz) * len(vert) <= MAX_CROSSING_TESTS else ():
+        for v in vert_of[h.net]:
             pt = _hv_intersection(h, v)
             if pt is not None:
                 candidates.add((round(pt[0], 1), round(pt[1], 1), h.net))
+    # Only segments on the point's own row or column can reach it.
+    rows: dict[tuple[str, int], list[WireSeg]] = defaultdict(list)
+    cols: dict[tuple[str, int], list[WireSeg]] = defaultdict(list)
+    for h in horiz:
+        rows[h.net, math.floor(h.y1)].append(h)
+    for v in vert:
+        cols[v.net, math.floor(v.x1)].append(v)
     joints: set[tuple[float, float]] = set()
     for x, y, net in candidates:
-        if _same_net_needs_junction_dot(segments, x, y, net):
+        near = [s for k in (-1, 0, 1)
+                for s in (*rows.get((net, math.floor(y) + k), ()),
+                          *cols.get((net, math.floor(x) + k), ()))]
+        if _same_net_needs_junction_dot(near, x, y, net):
             joints.add((x, y))
     return sorted(joints)
 
@@ -408,6 +423,9 @@ def _bridge_records(
     """
     vert_crossings: dict[int, list[float]] = defaultdict(list)
     bridges: list[BridgeCrossing] = []
+    if len(horizontals) * len(verticals) > MAX_CROSSING_TESTS:
+        log.warning("The power diagram has too many wires to mark where they cross")
+        return vert_crossings, bridges
     for vi, v in enumerate(verticals):
         seen: set[float] = set()
         for h in horizontals:

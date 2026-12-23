@@ -578,6 +578,12 @@ else {
 
 if (-not $BaseBranch) { throw "baseBranch is empty." }
 if (-not $TestBranch) { throw "testBranch is empty." }
+# The shared config can be changed by anyone who can push it, and this branch is
+# rebuilt and force-pushed.
+if (-not $PSBoundParameters.ContainsKey("TestBranch") -and
+    ($TestBranch -notlike "test/*" -or $TestBranch -eq $BaseBranch)) {
+    throw "testBranch '$TestBranch' must start with test/. Use -TestBranch to choose another."
+}
 
 Write-Host "==> Branch source: $Remote tips only (no local-ahead merge)"
 

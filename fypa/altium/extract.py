@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, Any
 
 from fypa.altium._region_holes import PackedHoles, read_pcbdoc
 from fypa.altium._schematic_worker import check_cancelled, schematic_task
+from fypa.limits import MAX_ARC_STEPS, MAX_MODEL_BYTES, MAX_MODELS_BYTES
 
 if TYPE_CHECKING:
     # altium_monkey takes seconds to import; it is loaded where an Altium
@@ -1455,7 +1456,7 @@ def _extract_board_outline(pcb, ox_mm: float, oy_mm: float) -> tuple[Pt2D, ...]:
         if clockwise:
             sweep_rad = -sweep_rad
         # ~0.1 mm chord length, at least 4 samples per arc.
-        steps = max(4, int(abs(sweep_rad) * r_mm / 0.1))
+        steps = min(max(4, int(abs(sweep_rad) * r_mm / 0.1)), MAX_ARC_STEPS)
         for k in range(1, steps):
             t = sweep_rad * (k / steps)
             ang = start_ang + t
@@ -1485,7 +1486,7 @@ def _polygon_ring_mm(verts, ox_mm: float, oy_mm: float) -> tuple[Pt2D, ...]:
         cy = mils_to_mm(v.center_y_mils) - oy_mm
         start_ang = math.atan2(y0 - cy, x0 - cx)
         sweep_rad = math.radians(sweep_deg) * (-1.0 if clockwise else 1.0)
-        steps = max(4, int(abs(sweep_rad) * r_mm / 0.1))
+        steps = min(max(4, int(abs(sweep_rad) * r_mm / 0.1)), MAX_ARC_STEPS)
         for k in range(1, steps):
             ang = start_ang + sweep_rad * (k / steps)
             pts.append(Pt2D(cx + r_mm * math.cos(ang), cy + r_mm * math.sin(ang)))
@@ -2393,7 +2394,20 @@ def list_pcbdoc_paths(prjpcb_path: str | Path) -> list[Path]:
     prjpcb_path = Path(prjpcb_path)
     if not prjpcb_path.exists():
         raise FileNotFoundError(f"PrjPcb not found: {prjpcb_path}")
-    return list(AltiumPrjPcb(prjpcb_path).get_pcbdoc_paths())
+    project = AltiumPrjPcb(prjpcb_path)
+    _refuse_documents_elsewhere(project, prjpcb_path)
+    return list(project.get_pcbdoc_paths())
+
+
+def _refuse_documents_elsewhere(project, prjpcb_path: Path) -> None:
+    """Stop before a board or sheet on another computer is looked for. Uses
+    altium_monkey's own document list, so nothing it would open is missed."""
+    from fypa.safe_paths import refuse_other_share
+
+    for document in project._compile_documents():
+        path = str(document.get("path", ""))
+        if path.lower().endswith((".schdoc", ".pcbdoc")):
+            refuse_other_share(path, prjpcb_path)
 
 
 def _compile_schematic_netlist(
@@ -2585,11 +2599,19 @@ def extract_project(prjpcb_path: str | Path,
     # PcbDoc parse - so it is paused for the extract. No data is affected.
     with paused_gc():
         hint = None if board_only else _cold_board_hint(prjpcb_path, cache_dir, read_cache)
+        if hint is None and not board_only:
+            # A hint means that the project names no network path at all.
+            from altium_monkey.altium_prjpcb import AltiumPrjPcb
+            _refuse_documents_elsewhere(AltiumPrjPcb(prjpcb_path), prjpcb_path)
         if hint is not None:
             with schematic_task(prjpcb_path, hint, need_header=cache_dir is not None) as pending:
                 return _extract_project(prjpcb_path, pcbdoc_selector, cache_dir, read_cache,
                                         early_task=contextlib.nullcontext(pending))
         return _extract_project(prjpcb_path, pcbdoc_selector, cache_dir, read_cache)
+
+
+# A board or sheet whose path may lead to another computer.
+_NETWORK_DOCUMENT = re.compile(rb"(?:[\\/]{2}|[\\/]\?\?[\\/]).*\.(?:sch|pcb)doc", re.IGNORECASE)
 
 
 def _cold_board_hint(project: Path, cache_dir, read_cache: bool) -> Path | None:
@@ -2614,6 +2636,8 @@ def _cold_board_hint(project: Path, cache_dir, read_cache: bool) -> Path | None:
             data = source.read(512 * 1024)
             if source.read(1):
                 return None
+        if b"\0" in data or any(_NETWORK_DOCUMENT.search(line) for line in data.splitlines()):
+            return None             # checked with the parser's own list first
         board = None
         for line in data.splitlines():
             key, _, raw = line.partition(b"=")
@@ -2972,6 +2996,9 @@ def _schematic_source_files(prjpcb_path: Path, design=None) -> set[Path]:
     project's SchDoc / Harness documents, and - when ``design`` is given -
     every SchDoc it actually loaded (device sheets can live outside the
     project folder)."""
+    from fypa.limits import key_values
+    from fypa.safe_paths import on_other_share
+
     prj = Path(prjpcb_path).resolve()
     files = {prj, prj.with_suffix(".PrjPcbStructure"),
              prj.with_suffix(".Annotation")}
@@ -2979,8 +3006,10 @@ def _schematic_source_files(prjpcb_path: Path, design=None) -> set[Path]:
         text = prj.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         text = ""
-    for m in re.finditer(r"^\s*DocumentPath\s*=\s*(.+?)\s*$", text, re.MULTILINE):
-        doc = (prj.parent / m.group(1)).resolve()
+    for name in key_values(text, "DocumentPath"):
+        if on_other_share(name, prj):
+            continue
+        doc = (prj.parent / name).resolve()
         if doc.suffix.lower() in _SCH_SOURCE_SUFFIXES:
             files.add(doc)
     if design is not None:
@@ -2998,13 +3027,13 @@ def _load_sch_extract_cache(path: Path, prjpcb_path: Path) -> dict | None:
     including files a fresh scan of the project would not list - so all of
     them are re-checked, plus any document the project lists now that it did
     not then (a sheet added since)."""
-    import pickle
+    from fypa import safe_pickle
 
     if not path.exists():
         return None
     try:
         with open(path, "rb") as f:
-            header = pickle.load(f)
+            header = safe_pickle.load(f)
             if (not isinstance(header, dict)
                     or header.get("code") != _code_identity()):
                 log.info("Schematic extract cache: extractor changed - "
@@ -3036,12 +3065,12 @@ def _schematic_header(prjpcb_path: Path, design) -> dict:
 
 
 def _load_payload(f, path: Path, label: str):
-    import pickle
+    from fypa import safe_pickle
     import time
 
     t0 = time.monotonic()
     with paused_gc():
-        payload = pickle.load(f)
+        payload = safe_pickle.load(f)
     if not isinstance(payload, dict):
         return None
     log.info("%s cache hit (%.1f MB read in %.2fs).", label,
@@ -3054,13 +3083,13 @@ def _load_two_part_cache(path: Path, fingerprint: dict,
     """The cached payload if ``path`` holds an entry for ``fingerprint``.
     The file is two pickles back to back (fingerprint, then payload), so a
     stale entry costs one tiny read, not unpickling the whole payload."""
-    import pickle
+    from fypa import safe_pickle
 
     if not path.exists():
         return None
     try:
         with open(path, "rb") as f:
-            if pickle.load(f) != fingerprint:
+            if safe_pickle.load(f) != fingerprint:
                 log.info("%s cache: source or extractor changed - "
                          "re-extracting.", label)
                 return None
@@ -3223,6 +3252,23 @@ def embedded_models(pcbdoc_path: str | Path) -> dict[str, bytes]:
     import zlib
 
     out: dict[str, bytes] = {}
+    room = MAX_MODELS_BYTES
+
+    def unpack(data: bytes) -> bytes:
+        """One model's bytes; empty when it is too large to be a part."""
+        nonlocal room
+        limit = min(MAX_MODEL_BYTES, room)
+        try:
+            job = zlib.decompressobj()
+            data = job.decompress(data, limit + 1)
+        except zlib.error:
+            pass                    # stored as it is
+        if len(data) > limit:
+            log.warning("Skipped a 3D model in %s: too large", Path(pcbdoc_path).name)
+            return b""
+        room -= len(data)
+        return data
+
     # Only the model streams: their records (Models/Data) and payloads
     # (Models/<n>), as altium_monkey's own collector pairs them; parsing the
     # whole document for them took about a second on a large board.
@@ -3237,11 +3283,7 @@ def embedded_models(pcbdoc_path: str | Path) -> dict[str, bytes]:
                 for i, model in enumerate(records):
                     if not ole.exists(["Models", str(i)]):
                         continue
-                    data = bytes(ole.openstream(["Models", str(i)]) or b"")
-                    try:
-                        data = zlib.decompress(data)
-                    except zlib.error:
-                        pass
+                    data = unpack(bytes(ole.openstream(["Models", str(i)]) or b""))
                     if model.id and data:
                         out[str(model.id)] = data
                 return out
@@ -3251,11 +3293,7 @@ def embedded_models(pcbdoc_path: str | Path) -> dict[str, bytes]:
 
     pcb = AltiumPcbDoc.from_file(Path(pcbdoc_path))
     for model, payload in pcb.get_embedded_model_entries():
-        data = bytes(payload or b"")
-        try:
-            data = zlib.decompress(data)
-        except zlib.error:
-            pass
+        data = unpack(bytes(payload or b""))
         if model.id and data:
             out[str(model.id)] = data
     return out

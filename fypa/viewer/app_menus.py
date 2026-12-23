@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from fypa.viewer.assets import _load_app_icon, _load_fypa_fangs_pixmap
+from fypa.viewer.plain_text import plain
 from fypa.viewer.theme import _T
 
 
@@ -39,7 +40,7 @@ def open_web_page(parent: QWidget, url: str) -> None:
     if not QDesktopServices.openUrl(QUrl(url)):
         QMessageBox.warning(
             parent, "Open web page",
-            f"Couldn't open the web browser.\n\nThe address is:\n{url}")
+            plain(f"Couldn't open the web browser.\n\nThe address is:\n{url}"))
 
 
 
@@ -56,20 +57,20 @@ def _open_log_file(parent: QWidget) -> None:
         log_path = Path(_LOG_FILE)
     except Exception as e:  # pragma: no cover - defensive
         QMessageBox.warning(parent, "Open Log",
-                            f"Couldn't locate the log file ({e}).")
+                            plain(f"Couldn't locate the log file ({e})."))
         return
     if not log_path.is_file():
         QMessageBox.information(
             parent, "Open Log",
-            "No log file has been written yet.\n\n"
-            f"Expected location:\n{log_path}",
+            plain("No log file has been written yet.\n\n"
+            f"Expected location:\n{log_path}"),
         )
         return
     if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(log_path))):
         QMessageBox.warning(
             parent, "Open Log",
-            "Couldn't open the log file in the default application.\n\n"
-            f"It is located at:\n{log_path}",
+            plain("Couldn't open the log file in the default application.\n\n"
+            f"It is located at:\n{log_path}"),
         )
 
 

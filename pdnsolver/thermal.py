@@ -59,6 +59,11 @@ TARGET_CELLS_PER_LAYER = 40_000
 MAX_UNKNOWNS_PARDISO = 700_000
 MAX_UNKNOWNS_SUPERLU = 150_000
 MIN_CELL_MM = 0.1
+# Cells in the outline's bounding box, on all layers. An L-shaped or frame
+# board has several times more than MAX_UNKNOWNS of them; no board has this many.
+MAX_GRID_CELLS = 20_000_000
+# Pillow's polygon fill compares every edge with every other.
+MAX_RING_POINTS = 50_000
 MAX_CELL_MM = 3.0
 # Supersampling per cell side when rasterising copper coverage.
 _COVERAGE_SUPERSAMPLE = 3
@@ -295,6 +300,47 @@ def forget_board_cache() -> None:
     _cache_lock = threading.Lock()
 
 
+def _thinned(ring, tol_mm: float) -> np.ndarray:
+    """The ring's points without those within ``tol_mm`` of the last one kept.
+    One pass, since simplifying by splitting can take the square of a count
+    this high."""
+    import shapely
+
+    keep: list[tuple[float, float]] = []
+    x0 = y0 = float("inf")
+    for x, y in shapely.get_coordinates(ring).tolist():
+        if not math.hypot(x - x0, y - y0) <= tol_mm:
+            keep.append((x, y))
+            x0, y0 = x, y
+    return np.array(keep)
+
+
+def _drawable(polys: np.ndarray, tol_mm: float) -> np.ndarray:
+    """The polygons, those with very many corners simplified by less than the
+    fill can show. Raises ValueError when that is not enough."""
+    import shapely
+
+    def largest(p) -> int:
+        return int(shapely.get_num_coordinates(shapely.get_rings(p)).max(initial=0))
+
+    big = np.flatnonzero(shapely.get_num_coordinates(polys) > MAX_RING_POINTS)
+    if not len(big):
+        return polys
+    polys = polys.copy()
+    for i in big:
+        if largest(polys[i]) > MAX_RING_POINTS:
+            rings = [_thinned(r, tol_mm) for r in shapely.get_rings(polys[i])]
+            rings = rings[:1] + [r for r in rings[1:] if len(r) >= 3]
+            if len(rings[0]) < 3:
+                polys[i] = shapely.envelope(polys[i])   # smaller than a sample
+                continue
+            polys[i] = shapely.Polygon(rings[0], rings[1:])
+            if largest(polys[i]) > MAX_RING_POINTS:
+                raise ValueError("a copper outline has too many corners for "
+                                 "the board thermal model")
+    return polys
+
+
 def _coverage(copper, x0, y0, dx, nx, ny) -> np.ndarray:
     """Fraction of each cell covered by ``copper`` (rows = y, cols = x),
     rasterised with Pillow at ``_COVERAGE_SUPERSAMPLE``² samples per cell.
@@ -325,6 +371,7 @@ def _coverage(copper, x0, y0, dx, nx, ny) -> np.ndarray:
         # float64 preserves subpixel coordinates up to Pillow's own rounding.
         for start in range(0, len(polys), 512):
             batch = polys[start:start + 512]
+            batch = _drawable(batch, 0.25 / scale)
             rings = shapely.get_rings(batch)
             points = shapely.get_coordinates(rings)
             points -= origin
@@ -399,6 +446,9 @@ def build_thermal_board(
     nx = max(1, int(math.ceil(width / dx)))
     ny = max(1, int(math.ceil(height / dx)))
     n_l = len(layers)
+    if nx * ny * n_l > MAX_GRID_CELLS:
+        raise ValueError(f"the board outline spans {width:.4g} x {height:.4g} mm, "
+                         "too large for the board thermal model")
 
     cx = minx + (np.arange(nx) + 0.5) * dx
     cy = miny + (np.arange(ny) + 0.5) * dx

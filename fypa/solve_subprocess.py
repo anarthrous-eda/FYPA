@@ -54,6 +54,9 @@ import traceback
 from dataclasses import dataclass
 from collections.abc import Callable
 
+# fypa.safe_pickle is imported where it is used: it needs numpy, and the
+# launcher loads this module before numpy.
+
 log = logging.getLogger(__name__)
 
 
@@ -269,17 +272,18 @@ def _materialise_loaded(job: SolveJob) -> None:
     or the rebuilt extract is not the one the parent described."""
     if job.design_ref is None:
         return
+    from fypa import safe_pickle
     from fypa.altium.extract import paused_gc
 
     if not design_cache_ref_is_current(job.design_ref):
         raise _StaleDesign("design-info cache changed since the solve began")
     try:
         with open(job.design_ref[0], "rb") as f:
-            header = pickle.load(f)
+            header = safe_pickle.load(f)
             if not (isinstance(header, dict) and "format" in header):
                 raise _StaleDesign("design-info cache is in the old layout")
             with paused_gc():
-                base = pickle.load(f)
+                base = safe_pickle.load(f)
         extracted = _apply_extracted_delta(
             base.extracted, job.extracted_delta or {})
     except _StaleDesign:
@@ -451,9 +455,10 @@ def _is_inside(path: str, folder: str | None) -> bool:
 
 
 def _read_result(result_path: str) -> tuple[object, object]:
+    from fypa import safe_pickle
     from fypa.altium.extract import paused_gc
     with open(result_path, "rb") as f, paused_gc():
-        lean, metadata = pickle.load(f)
+        lean, metadata = safe_pickle.load(f)
     return lean, metadata
 
 
@@ -744,8 +749,9 @@ def _run_child(job, on_stage, on_substage, is_cancelled, register_process):
                 proc.join(5.0)
                 return msg[1], msg[2]
             elif kind == "ok_bytes":
+                from fypa import safe_pickle
                 proc.join(5.0)
-                lean, metadata = pickle.loads(msg[1])
+                lean, metadata = safe_pickle.loads(msg[1])
                 return lean, metadata
             elif kind == "ok_file":
                 _t_read = time.monotonic()

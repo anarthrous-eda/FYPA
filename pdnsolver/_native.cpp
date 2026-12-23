@@ -679,13 +679,16 @@ PyObject* nearby_xy(PyObject*, PyObject* args) {
     const double scale = 0.125 / tol;
     const double limit = tol * tol;
     bool changed = false, usable = true;
+    // A crafted outline can put every vertex in one cell chain. The caller
+    // then uses a k-d tree, which has no such worst case.
+    long long budget = 1000000 + 64LL * n;
     Py_BEGIN_ALLOW_THREADS
     memset(heads, 0xff, slots * sizeof(Index32));
     for (Index32 i = 0; i < n; ++i) {
         const double* pt = i < nr ? edge + 2*i : seed + 2*(i-nr);
         const double x = pt[0]*scale, y = pt[1]*scale;
         // Also declines NaN and infinities before any integer conversion.
-        if (!(x > -1.e9 && x < 1.e9 && y > -1.e9 && y < 1.e9)) {
+        if (budget < 0 || !(x > -1.e9 && x < 1.e9 && y > -1.e9 && y < 1.e9)) {
             usable = false;
             break;
         }
@@ -700,6 +703,7 @@ PyObject* nearby_xy(PyObject*, PyObject* args) {
                 for (int iy = ymin; iy <= ymax && !matched; ++iy) {
                     const unsigned cell = cell_hash(ix, iy, slots-1);
                     for (Index32 j = heads[cell]; j != -1; j = next[j]) {
+                        --budget;
                         const double* q = j < nr ? edge + 2*j : seed + 2*(j-nr);
                         const double dx = pt[0]-q[0], dy = pt[1]-q[1];
                         const double d2 = dx*dx + dy*dy;

@@ -7,6 +7,7 @@ from PySide6.QtCore import Qt, QThread
 from PySide6.QtWidgets import QDialog, QMainWindow, QMessageBox, QProgressDialog
 
 from fypa.viewer.prefs import _normalize_recent_path, _remove_recent_project_entry
+from fypa.viewer.plain_text import plain
 
 
 def _metadata_has_adaptive_smps(metadata: dict | None) -> bool:
@@ -247,7 +248,7 @@ def _run_background_load(parent, work, on_success, on_error, *,
     check must NOT live here, because :meth:`PdnViewer._ensure_caps_rows`
     relies on its continuation always running (a dropped continuation leaves
     ``_caps_rows_pending`` stuck and the Capacitors tab permanently blank)."""
-    dlg = QProgressDialog(label, "", 0, 0, parent)
+    dlg = QProgressDialog(plain(label), "", 0, 0, parent)
     dlg.setWindowTitle(title)
     dlg.setCancelButton(None)
     dlg.setWindowModality(Qt.ApplicationModal)
@@ -378,7 +379,7 @@ def _confirm_replace_project(
     box.setIcon(QMessageBox.Icon.Warning)
     box.setWindowTitle(title)
     box.setText(
-        f"The current project has unsaved changes.\n{question}"
+        plain(f"The current project has unsaved changes.\n{question}")
     )
     save_btn = box.addButton("Save", QMessageBox.ButtonRole.AcceptRole)
     discard_btn = box.addButton("Discard", QMessageBox.ButtonRole.DestructiveRole)

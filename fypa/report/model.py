@@ -275,6 +275,8 @@ class RailReport:
     # Full appendix listing: every load pin.
     pin_rows: list[dict] = field(default_factory=list)
     peak_j_note: str = ""
+    # Why figures are missing, when they could not be drawn.
+    figures_note: str = ""
     # -1 on a negative rail (an inverting converter's -15 V). Its voltage
     # fields - ``nominal_v``, ``lowest_v``, the source range and every load's
     # ``v_load`` / ``v_low`` / ``v_high`` - then hold *sizes* (distance from

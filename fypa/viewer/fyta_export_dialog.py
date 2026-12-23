@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from fypa.fyta_export import HeatExport
+from fypa.viewer.plain_text import plain
 
 
 def _w(x: float) -> str:
@@ -59,9 +60,9 @@ class FytaHeatDialog(QDialog):
         at = (f"at the {t:g} °C copper temperature this run used" if t is not None
               else "at the copper temperatures this run's electro-thermal loop found")
         self.copper_check.setToolTip(
-            f"The I²R heat in every solved copper triangle and via, {at}. FYTA adds "
+            plain(f"The I²R heat in every solved copper triangle and via, {at}. FYTA adds "
             "it to the board on top of the parts' power." if has_heat else
-            "This run has no copper heat to export: solve the design first.")
+            "This run has no copper heat to export: solve the design first."))
         self.copper_check.setEnabled(has_heat)
         self.copper_check.setChecked(has_heat)
         lay.addWidget(self.copper_check)
@@ -78,7 +79,7 @@ class FytaHeatDialog(QDialog):
         if export.skipped:
             n = len(export.skipped)
             left = QLabel(f"{n} part{'' if n == 1 else 's'} left out.")
-            left.setToolTip("<br>".join(export.skipped))
+            left.setToolTip(plain("\n".join(export.skipped)))
             root.addWidget(left)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Cancel)

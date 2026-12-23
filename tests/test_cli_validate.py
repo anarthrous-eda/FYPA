@@ -109,7 +109,10 @@ def test_log_falls_back_when_the_program_folder_is_read_only(monkeypatch, tmp_pa
     before = list(root.handlers)
     try:
         cli._setup_logging(False)
-        assert cli._LOG_FILE == tmp_path / "FYPA" / "log" / "fypa.log"
+        # In a new folder: others can write in the temp folder itself.
+        assert cli._LOG_FILE.name == "fypa.log"
+        assert cli._LOG_FILE.parent.parent == tmp_path
+        assert cli._LOG_FILE.parent.name.startswith("fypa-log-")
         assert cli._LOG_FILE.is_file()
     finally:
         for h in [h for h in root.handlers if h not in before]:

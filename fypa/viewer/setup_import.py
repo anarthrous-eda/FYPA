@@ -20,6 +20,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtWidgets import QFileDialog, QMessageBox
+from fypa.viewer.plain_text import plain
+from fypa.viewer.widgets import _esc
 
 _FILTER = ("FYPA setup or project (*.fypa-setup.json *.fypa-setup.json.bak "
            "*.fypa);;"
@@ -52,7 +54,7 @@ def import_setup_from_design(window, path: str | Path | None = None) -> None:
         path = path_str
     source = load_setup_file(Path(path))
     if isinstance(source, str):
-        QMessageBox.information(window, "Import setup", source)
+        QMessageBox.information(window, "Import setup", plain(source))
         return
     loaded = window._topology_loaded_for_setup("Import setup")
     if loaded is None:
@@ -98,7 +100,7 @@ def import_setup_from_design(window, path: str | Path | None = None) -> None:
             window, "Setup imported",
             f"Imported {len(accepted)} "
             f"{'entry' if len(accepted) == 1 else 'entries'} from "
-            f"<b>{name}</b>. These were left out:",
+            f"<b>{_esc(name)}</b>. These were left out:",
             [f"{describe(h.directive)} - {h.reason}" for h in left_out],
             "Press Run to include the imported entries.")
 

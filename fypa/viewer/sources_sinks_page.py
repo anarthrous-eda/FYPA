@@ -60,6 +60,7 @@ from fypa.project_file import (
 )
 from fypa.viewer.autosetup_dialog import format_value, parse_value
 from fypa.viewer.pin_picker import PinPicker as _PinPicker
+from fypa.viewer.plain_text import plain
 from fypa.viewer.table_filter import TableColumnFilter
 from fypa.viewer.theme import _T
 from fypa.viewer.widgets import HelpBadge, _esc
@@ -244,8 +245,8 @@ class _Editor(QWidget):
             form.addRow(self.v_range_label, self.v_range)
         self.gnd = QComboBox()
         self.gnd.activated.connect(self._on_gnd)
-        self.gnd.setToolTip(f"The return path. {M.IDEAL_RETURN}: an ideal 0 V "
-                            "return instead of copper (sources and sinks only).")
+        self.gnd.setToolTip(plain(f"The return path. {M.IDEAL_RETURN}: an ideal 0 V "
+                            "return instead of copper (sources and sinks only)."))
         form.addRow("Ground", self.gnd)
         # Supplies: remote sense (PDN_SENSE_DES / _PINS, and the _N_ pair
         # on the ground net) - the part(s) whose pins the supply regulates at.
@@ -264,7 +265,7 @@ class _Editor(QWidget):
             combo = QComboBox()
             combo.setStyle(self._part_style)
             combo.setMaxVisibleItems(20)
-            combo.setToolTip(tip)
+            combo.setToolTip(plain(tip))
             combo.activated.connect(lambda _i, s=side: self._on_sense(s))
             lab = QLabel(label)
             picker = _PinPicker()
@@ -414,7 +415,7 @@ class _Editor(QWidget):
         with QSignalBlocker(self.type):
             self.type.setCurrentText(M.supply_type(d) if self.mode == "supply" else "Source")
         self.net.set_net(d.p_net)
-        self.location.setText(M.free_marker_where(d, layer=True) if free else "")
+        self.location.setText(plain(M.free_marker_where(d, layer=True) if free else ""))
         with QSignalBlocker(self.name):
             self.name.setText((d.name or "") if free else "")
         if free:
@@ -451,7 +452,7 @@ class _Editor(QWidget):
             self._fill_sense(d)
         self._sync_visibility()
         self._filled.setText(
-            f"Filled in from the design: {', '.join(filled)}." if filled else "")
+            plain(f"Filled in from the design: {', '.join(filled)}." if filled else ""))
 
     def _add_bridged_parts(self, d, prefer: str) -> None:
         """After the parts on ``d``'s net, the ones on a net shorted to it
@@ -488,8 +489,8 @@ class _Editor(QWidget):
             i = self.part.count() - 1
             self.part.setItemData(i, color, Qt.ForegroundRole)
             self.part.setItemData(
-                i, f"{des} has no pin on {d.p_net}, but is on {on}, which is "
-                   f"shorted to it. Picking it moves this entry to {on}.",
+                i, plain(f"{des} has no pin on {d.p_net}, but is on {on}, which is "
+                         f"shorted to it. Picking it moves this entry to {on}."),
                 Qt.ToolTipRole)
             self._bridged_on[des.upper()] = on
 
@@ -858,7 +859,7 @@ class _RolePage(QWidget):
         self.table = QTableWidget(0, len(self.columns))
         for i, (name, tip) in enumerate(self.columns):
             item = QTableWidgetItem(name)
-            item.setToolTip(tip)
+            item.setToolTip(plain(tip))
             self.table.setHorizontalHeaderItem(i, item)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -887,7 +888,7 @@ class _RolePage(QWidget):
                                          "same part on another rail)"),
                 ("Remove", self._remove, "Remove the selected FYPA entry")):
             b = QPushButton(text)
-            b.setToolTip(tip)
+            b.setToolTip(plain(tip))
             b.clicked.connect(slot)
             btns.addWidget(b)
             setattr(self, f"_{text.lower()}_btn", b)
@@ -1032,7 +1033,7 @@ class _RolePage(QWidget):
             it.setFlags(flags)
             it.setText(text_)
             it.setData(Qt.UserRole + 1, num)
-            it.setToolTip(text if name == "Issues" and text else tip)
+            it.setToolTip(plain(text if name == "Issues" and text else tip))
             if color is not None:
                 it.setForeground(color)
             else:
@@ -1198,8 +1199,8 @@ class _RolePage(QWidget):
                   if x.directive.designator == des and x.directive.role == "SINK")
         text, ok = QInputDialog.getText(
             self, "Split across nets",
-            f"Total current drawn by {des} (shared over its supply rails by "
-            "supply-pin count):", text=format_value(cur, "current") if cur else "")
+            plain(f"Total current drawn by {des} (shared over its supply rails by "
+            "supply-pin count):"), text=format_value(cur, "current") if cur else "")
         if not ok:
             return
         total = parse_value(text)
@@ -1568,8 +1569,8 @@ class AddEntryPanel(QWidget):
         ok = not self.errors()
         self.add_btn.setEnabled(ok)
         self.add_btn.setToolTip(
-            "Add it to the setup; Solve then updates the results" if ok
-            else "Fix the row first: " + "; ".join(self.errors()))
+            plain("Add it to the setup; Solve then updates the results" if ok
+            else "Fix the row first: " + "; ".join(self.errors())))
         return self.issues
 
     def _on_value_typed(self, text: str) -> None:

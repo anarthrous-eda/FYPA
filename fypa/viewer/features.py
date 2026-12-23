@@ -527,6 +527,8 @@ def load_or_build_features(board: Board, cache_dir, fingerprint: dict | None,
     import pickle
     from pathlib import Path
 
+    from fypa import safe_pickle
+
     log = logging.getLogger(__name__)
     fp = fingerprint if cache_dir is not None else None
     if fp is not None:
@@ -542,8 +544,8 @@ def load_or_build_features(board: Board, cache_dir, fingerprint: dict | None,
     if read_cache and path is not None and path.is_file():
         try:
             with open(path, "rb") as f:
-                if pickle.load(f) == fp:
-                    got = pickle.load(f)
+                if safe_pickle.load(f) == fp:
+                    got = safe_pickle.load(f)
                     if isinstance(got, BoardFeatures):
                         return got
         except Exception as e:  # noqa: BLE001 - a bad cache is rebuilt

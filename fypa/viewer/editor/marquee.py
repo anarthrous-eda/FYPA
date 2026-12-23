@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 
 from fypa.viewer.numeric import _numeric_validator
 from fypa.viewer.overlays import _EDITOR_MARKER_HIT_PX, _EDITOR_SCHDOC
+from fypa.viewer.plain_text import plain
 from fypa.viewer.theme import _T
 from fypa.viewer.widgets import _esc
 
@@ -442,7 +443,7 @@ class _MarqueeMixin:
             breakdown = ", ".join(f"{n} × {r}" for r, n in sorted(
                 tally.items(), key=lambda kv: (-kv[1], kv[0])))
             info = QLabel(
-                f"{count} objects ({_esc(breakdown)}). Properties are only "
+                f"{count} objects ({breakdown}). Properties are only "
                 "editable together when every selected object is a SINK, or "
                 "every one is a SOURCE - drag a box around one kind alone, "
                 "or click one to edit it."
@@ -461,7 +462,7 @@ class _MarqueeMixin:
             MULTI_SINK_FIELDS if is_sink else MULTI_SOURCE_FIELDS)
 
         lay.addWidget(QLabel(f"<b>{count} {role}s selected</b>"))
-        roll = QLabel(_esc(", ".join(e.get("label") or "?" for e in entries)))
+        roll = QLabel(plain(", ".join(e.get("label") or "?" for e in entries)))
         roll.setWordWrap(True)
         roll.setStyleSheet(f"color: {t['fg_muted']}; font-size: 8pt;")
         lay.addWidget(roll)
@@ -862,8 +863,8 @@ class _MarqueeMixin:
                 "will be left alone.")
         if QMessageBox.question(
             self, f"Remove {noun}s",
-            f"Remove {len(pairs)} {noun} directive(s) from the editor?"
-            f"{note}\n\nCtrl+Z undoes this.",
+            plain(f"Remove {len(pairs)} {noun} directive(s) from the editor?"
+            f"{note}\n\nCtrl+Z undoes this."),
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         ) != QMessageBox.Yes:
             return

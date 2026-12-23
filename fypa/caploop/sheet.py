@@ -37,6 +37,8 @@ import scipy.linalg
 import shapely
 import triangle
 
+from pdnsolver.deep_stack import simplify
+
 from fypa.caploop.constants import MU0_H_PER_MM
 from fypa.caploop.partial import (
     Barrel,
@@ -58,6 +60,8 @@ RING = 12
 EDGE_SHARE, EDGE_MAX_MM, INNER = 0.18, 0.15, 1.6
 # More triangles than this take too long; the mesh is made coarser.
 MAX_TRIANGLES = 500
+# An outline too ragged for that is left to the straight strips.
+HARD_MAX_TRIANGLES = 3000
 # Triangles further apart than this times their sizes are points.
 NEAR = 1.5
 MAX_VIAS = 16
@@ -172,6 +176,8 @@ def _solve(shape: shapely.Polygon, barrels: Sequence[Barrel], n_rail: int,
     loop; what the two sides do to each other is shared between them."""
     xy, tris = _mesh(shape, barrels, edge, inner)
     n, count = len(tris), len(barrels)
+    if n > HARD_MAX_TRIANGLES:
+        raise SheetError("the copper needs too many triangles")
     tri = xy[tris]
     e1, e2 = tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]
     area = 0.5 * np.abs(e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0])
@@ -281,7 +287,7 @@ def _loop(pads, runs, body_mm: float, body_width: float, depth: float,
     narrow = min([body_width, *(w for r in runs for _, _, w, _ in r)])
     edge = min(EDGE_SHARE * narrow, EDGE_MAX_MM)
     # No detail finer than the mesh.
-    shape = shapely.simplify(shape, 0.08 * edge)
+    shape = simplify(shape, 0.08 * edge)
     if shape.geom_type == "MultiPolygon":
         # A pad of its own that the part does not feed.
         shape = max(shape.geoms, key=lambda s: s.intersection(part).area)
@@ -317,6 +323,8 @@ def _loop(pads, runs, body_mm: float, body_width: float, depth: float,
         room = max(MAX_TRIANGLES - 2.0 * RING * count, 0.3 * MAX_TRIANGLES)
         k = guess / room
         edge, inner = edge * k ** 0.6, inner * k ** 0.6
+    if shapely.get_num_coordinates(shape) > HARD_MAX_TRIANGLES:
+        raise SheetError("the copper's outline is too ragged")
     esc_rail, esc_ret, vias = _solve(shape, barrels, n_rail, depth, gap,
                                      edge, inner)
     strip = body_mm * microstrip_h_per_mm(body_width + 2.0 * grow, depth)

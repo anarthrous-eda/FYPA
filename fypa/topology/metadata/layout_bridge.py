@@ -135,31 +135,28 @@ def _detect_loop_series_parents(
     back into the parent's P inputs (e.g. J7 relative to U1).
     """
     loop_parent: dict[str, str] = {}
-    spec_by_id = {s["node_id"]: s for s in node_specs}
+    order = {s["node_id"]: i for i, s in enumerate(node_specs)}
+    drivers = {net: set(ids) for net, ids in outputs_by_net.items()}
+    receivers = {net: set(ids) for net, ids in inputs_by_net.items()}
     for s in node_specs:
         if not spec_has_series_role(s):
             continue
         child_id = s["node_id"]
-        for parent_id, parent in spec_by_id.items():
-            if parent_id == child_id:
+        from_parent: set[str] = set()
+        to_parent: set[str] = set()
+        for pname, term in spec_series_terms(s):
+            if not term or is_ideal_return(term):
                 continue
-            from_parent = False
-            to_parent = False
-            for pname, term in spec_series_terms(s):
-                if not term or is_ideal_return(term):
-                    continue
-                flow_net = _column_flow_net(term)
-                if not flow_net:
-                    continue
-                if pname.startswith("P"):
-                    if parent_id in outputs_by_net.get(flow_net, []):
-                        from_parent = True
-                elif pname.startswith("N"):
-                    if parent_id in inputs_by_net.get(flow_net, []):
-                        to_parent = True
-            if from_parent and to_parent:
-                loop_parent[child_id] = parent_id
-                break
+            flow_net = _column_flow_net(term)
+            if not flow_net:
+                continue
+            if pname.startswith("P"):
+                from_parent |= drivers.get(flow_net, set())
+            elif pname.startswith("N"):
+                to_parent |= receivers.get(flow_net, set())
+        parents = [p for p in from_parent & to_parent if p in order and p != child_id]
+        if parents:
+            loop_parent[child_id] = min(parents, key=order.__getitem__)
     source_ids = {
         s["node_id"] for s in node_specs
         if spec_has_role(s, ("SOURCE", "REGULATOR"))

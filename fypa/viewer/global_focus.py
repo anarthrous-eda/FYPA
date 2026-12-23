@@ -64,6 +64,7 @@ from PySide6.QtWidgets import (
 )
 
 from fypa.viewer.theme import _T
+from fypa.viewer.plain_text import plain
 
 log = logging.getLogger(__name__)
 
@@ -287,15 +288,15 @@ class GlobalFocusChip(QWidget):
                   disabled_tip: str = "") -> None:
         self._rail = rail
         active = rail is not None
-        self._rail_label.setText(rail if active else "Off")
+        self._rail_label.setText(plain(rail if active else "Off"))
         self._close.setVisible(active)
         self.setEnabled(enabled)
         if not enabled:
-            self.setToolTip(disabled_tip)
+            self.setToolTip(plain(disabled_tip))
         elif active:
             self.setToolTip(
-                f"Global Focus: every tab shows only {rail}.\n"
-                "Click to switch rail; × shows every rail again.")
+                plain(f"Global Focus: every tab shows only {rail}.\n"
+                "Click to switch rail; × shows every rail again."))
         else:
             self.setToolTip(
                 "Global Focus: pick one rail and every tab shows only that "

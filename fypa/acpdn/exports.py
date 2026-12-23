@@ -8,6 +8,9 @@ from pathlib import Path
 
 import numpy as np
 
+from fypa.atomic_write import write_text
+from fypa.spreadsheet import excel_text
+
 
 def curves_csv(result) -> str:
     """Frequency, then |Z| and phase per probe, plus the mask."""
@@ -28,7 +31,14 @@ def curves_csv(result) -> str:
     return out.getvalue()
 
 
+def _line(text) -> str:
+    """*text* on one line: a rail, probe or case name comes from the project
+    file, and a line break in it would start a new line of the export."""
+    return "".join(c if c.isprintable() else " " for c in str(text))
+
+
 def _q(s: str) -> str:
+    s = excel_text(_line(s))
     return '"' + s.replace('"', '""') + '"' if ("," in s or '"' in s) else s
 
 
@@ -48,12 +58,12 @@ def touchstone_z(result) -> tuple[str, str]:
         zmat = np.zeros((result.freqs_hz.size, n, n), dtype=np.complex128)
         for k, cv in enumerate(probes):
             zmat[:, k, k] = cv.z
-    lines = ["! FYPA PDN impedance - rail " + result.rail,
-             "! level: " + result.level + ", case: " + result.case_name]
+    lines = ["! FYPA PDN impedance - rail " + _line(result.rail),
+             "! level: " + result.level + ", case: " + _line(result.case_name)]
     # The ``! Port[n] = name`` form is the one other tools read port names
     # from (Keysight, Ansys, scikit-rf); FYSA maps ports to parts with it.
     for k, cv in enumerate(probes):
-        lines.append(f"! Port[{k + 1}] = {cv.probe.name or cv.probe.label}")
+        lines.append(f"! Port[{k + 1}] = {_line(cv.probe.name or cv.probe.label)}")
     lines.append("# Hz Z RI R 1")
     for i, f in enumerate(result.freqs_hz):
         vals = []
@@ -114,10 +124,9 @@ def write_touchstone_z(result, path) -> tuple[Path, Path]:
     if path.suffix.lower() != ext:
         path = path.with_suffix(ext)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    write_text(path, text)
     ports = ports_json_path(path)
-    ports.write_text(json.dumps(port_map(result), indent=2) + "\n",
-                     encoding="utf-8")
+    write_text(ports, json.dumps(port_map(result), indent=2) + "\n")
     return path, ports
 
 
@@ -160,4 +169,4 @@ def bom_change(case, caps_by_designator: dict, groups: dict | None = None,
             lines.append("")
     if len(lines) <= 2:
         lines.append("No changes from the layout.")
-    return "\n".join(lines) + "\n"
+    return "\n".join(map(_line, lines)) + "\n"

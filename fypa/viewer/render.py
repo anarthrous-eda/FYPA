@@ -30,7 +30,7 @@ from fypa.viewer.display import (
     _VOLTAGE_DROP_MODE,
 )
 from fypa.viewer.mesh_geometry import _prism_triangles, _shape_outline_segments
-from fypa.viewer.widgets import _qt_widget_alive
+from fypa.viewer.widgets import _esc, _qt_widget_alive
 
 
 class _RenderMixin:
@@ -1947,7 +1947,7 @@ class _RenderMixin:
             if via_vals:
                 arr = np.asarray(via_vals, dtype=np.float64)
                 self.summary_label.setText(
-                    f"<b>{label}</b><br>"
+                    f"<b>{_esc(label)}</b><br>"
                     f"min = {arr.min():.4g} {unit}<br>"
                     f"max = {arr.max():.4g} {unit}<br>"
                     f"mean = {arr.mean():.4g} {unit}<br>"
@@ -1955,14 +1955,14 @@ class _RenderMixin:
                 )
             else:
                 self.summary_label.setText(
-                    f"<b>{label}</b><br>"
+                    f"<b>{_esc(label)}</b><br>"
                     "(no vias on the selected rails)"
                 )
         else:
             vs_used = vs_arr[used_idx] if used_idx.size > 0 else vs_arr
             if diff_live is not None:
                 self.summary_label.setText(
-                    f"<b>{label}</b><br>"
+                    f"<b>{_esc(label)}</b><br>"
                     f"min Δ = {vs_used.min():+.4g} {unit}<br>"
                     f"max Δ = {vs_used.max():+.4g} {unit}<br>"
                     f"mean Δ = {vs_used.mean():+.4g} {unit}<br>"
@@ -1973,7 +1973,7 @@ class _RenderMixin:
                     _prof.append(("TOTAL", time.perf_counter() - _t0))
                 return
             self.summary_label.setText(
-                f"<b>{label}</b><br>"
+                f"<b>{_esc(label)}</b><br>"
                 f"min = {vs_used.min():.4g} {unit}<br>"
                 f"max = {vs_used.max():.4g} {unit}<br>"
                 f"mean = {vs_used.mean():.4g} {unit}<br>"

@@ -106,6 +106,24 @@ class TestParseSiValue:
         assert parse_si_value("10mOhm") == pytest.approx(0.01)
         assert parse_si_value("10mΩ") == pytest.approx(0.01)
 
+    @pytest.mark.parametrize("text, value", [
+        ("10mOhms", 0.01), ("10 mOhms", 0.01), ("1.5mOhms", 0.0015),
+        ("5 Volts", 5.0), ("500mAmps", 0.5), ("12VDC", 12.0), ("2 Watts", 2.0),
+    ])
+    def test_units_written_out(self, text, value):
+        # "10mOhms" was read as 10 ohm: the plural was not known, and what
+        # followed the number was dropped.
+        assert parse_si_value(text) == pytest.approx(value)
+
+    @pytest.mark.parametrize("text", ["10mOhmz", "1.5 mfoo", "10uFX", "5 apples"])
+    def test_an_unknown_unit_is_an_error(self, text):
+        with pytest.raises(ValueError):
+            parse_si_value(text)
+
+    def test_a_very_long_value_is_an_error(self):
+        with pytest.raises(ValueError):
+            parse_si_value("1" * 100_000)
+
     def test_spaced_exponent_not_joined(self):
         with pytest.raises(ValueError):
             parse_si_value("1.5 E-9")

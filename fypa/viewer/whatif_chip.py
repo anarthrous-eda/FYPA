@@ -7,6 +7,7 @@ from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QToolButton, QWidget
 
 from fypa.viewer.chevrons import ChevronToolButton
+from fypa.viewer.plain_text import plain
 from fypa.viewer.viewer_icons import icon
 
 
@@ -60,7 +61,7 @@ class ScenarioIndicator(QFrame):
             action.setData(s.id if s else None)
             action.setCheckable(True)
             action.setChecked(s is selected)
-            action.setToolTip(name + suffix)
+            action.setToolTip(plain(name + suffix))
 
     def set_result(self, available: bool, name: str | None, *, on_board: bool,
                    change: bool = False, swipe: bool = False, pending: str = "",
@@ -116,7 +117,7 @@ class ScenarioIndicator(QFrame):
             self._name, Qt.TextElideMode.ElideRight, 162)
         self.open_button.setText((title + short).replace("&", "&&"))
         self.open_button.setAccessibleName(f"{full}. Switch design or scenario")
-        self.open_button.setToolTip(f"{full}\nSwitch between the base design and scenarios")
+        self.open_button.setToolTip(plain(f"{full}\nSwitch between the base design and scenarios"))
         if reference:
             self._sides = (self._name, reference) if change else (reference, self._name)
             self._prefix, self._separator = ("Δ = ", " − ") if change else ("", "   |   ")
@@ -125,7 +126,7 @@ class ScenarioIndicator(QFrame):
         else:
             caption = self._prefix + self._name + self._suffix
         self.banner.setAccessibleName(caption)
-        self.banner.setToolTip(caption if reference else "")
+        self.banner.setToolTip(plain(caption if reference else ""))
         self.banner.setText(caption)
         self.adjustSize()
 
@@ -150,7 +151,7 @@ class ScenarioIndicator(QFrame):
             width = max(space // 2, space - fm.horizontalAdvance(second))
             first = fm.elidedText(first, Qt.ElideMiddle, width)
             second = fm.elidedText(second, Qt.ElideMiddle, space - fm.horizontalAdvance(first))
-            lab.setText(prefix + first + self._separator + second + suffix)
+            lab.setText(plain(prefix + first + self._separator + second + suffix))
             lab.adjustSize()
             self.swap_button.setGeometry(lab.width() - self._swap_width, 0, self._swap_width, lab.height())
             lab.move(max(left, min(centre - lab.width() // 2, right - lab.width())), top)
@@ -175,7 +176,7 @@ class ScenarioIndicator(QFrame):
         if space <= 12:
             return
         name = fm.elidedText(self._name, Qt.TextElideMode.ElideRight, space)
-        lab.setText(prefix + name + suffix)
+        lab.setText(plain(prefix + name + suffix))
         lab.adjustSize()
         lab.move(max(left, min(centre - lab.width() // 2, right - lab.width())), top)
         lab.raise_()

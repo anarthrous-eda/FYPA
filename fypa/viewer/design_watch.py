@@ -32,6 +32,7 @@ from fypa.viewer.global_focus import (
     menu_bar_chip_right_edge,
     menu_bar_chip_y,
 )
+from fypa.viewer.plain_text import plain
 from fypa.viewer.theme import _T
 
 _log = logging.getLogger(__name__)
@@ -109,8 +110,8 @@ class DesignChangedChip(QWidget):
     def set_files(self, names) -> None:
         """Show the chip for the changed files ``names``, or hide it."""
         self._names = tuple(names)
-        self.setToolTip(design_changed_tooltip(self._names)
-                        if self._names else "")
+        self.setToolTip(plain(design_changed_tooltip(self._names)
+                        if self._names else ""))
         self.restyle()
         self.setVisible(bool(self._names))
 

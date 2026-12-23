@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from fypa.viewer.theme import _T
+from fypa.viewer.plain_text import plain
 
 ROUTE_ALTIUM = "altium"
 ROUTE_BOARD = "board"
@@ -238,7 +239,7 @@ class SetupChooserDialog(QDialog):
         text.setStyleSheet(f"color: {dim if reason else t['fg_label']};")
         lay.addWidget(text)
 
-        note = QLabel(reason or store)
+        note = QLabel(plain(reason or store))
         note.setWordWrap(True)
         note.setStyleSheet(
             f"color: {t['warn'] if reason else t['fg_muted']};"

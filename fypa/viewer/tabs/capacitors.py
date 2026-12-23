@@ -38,12 +38,13 @@ from PySide6.QtWidgets import (
 
 from fypa.viewer.ac_state import _AcStateMixin
 from fypa.viewer.numeric import _parse_capacitance_f
+from fypa.viewer.plain_text import plain
 from fypa.viewer.session import _run_background_load
 from fypa.viewer.solve_worker import _CapLoopWorker
 from fypa.viewer.table_filter import TableColumnFilter
 from fypa.viewer.tabs.messages import _MessagesSortItem
 from fypa.viewer.theme import _T
-from fypa.viewer.widgets import _qt_widget_alive
+from fypa.viewer.widgets import _esc, _qt_widget_alive
 
 
 # Item-data role carrying the Capacitors table's original row index. It can't
@@ -460,7 +461,7 @@ class _CapacitorsTabMixin(_AcStateMixin):
         page = QWidget(self.tabs)
         lay = QVBoxLayout(page)
         lay.addStretch(1)
-        text = QLabel(message)
+        text = QLabel(plain(message))
         text.setWordWrap(True)
         text.setAlignment(Qt.AlignCenter)
         text.setStyleSheet(f"QLabel {{ color: {t['fg_muted']}; }}")
@@ -948,7 +949,7 @@ class _CapacitorsTabMixin(_AcStateMixin):
                     status.setText(
                         f"<span style='color:{_T()['warn_fg']};'>"
                         f"Capacitor check: {f.name} is not a number "
-                        f"({edit.text().strip()!r})</span>")
+                        f"({_esc(repr(edit.text().strip()))})</span>")
                 return
         # Replace onto the *current* settings, not onto fresh defaults: the
         # fields with no Settings-tab editor (the plane-detection knobs) would
@@ -1153,7 +1154,7 @@ class _CapacitorsTabMixin(_AcStateMixin):
                 # library: outlined, bold and given the pencil icon below.
                 user_set = False
                 if col_label == "L1 (nH)":
-                    item.setToolTip(t1_tip)
+                    item.setToolTip(plain(t1_tip))
                     if row.get("l1_is_fallback"):
                         item.setText(f"~{item.text()}")
                 if col_label == "L2 (nH)":
@@ -1167,46 +1168,46 @@ class _CapacitorsTabMixin(_AcStateMixin):
                         # zero because the cap sits on the target's own via.
                         if row.get("l2_reason"):
                             tip += f"\n\n{row['l2_reason']}"
-                    item.setToolTip(tip)
+                    item.setToolTip(plain(tip))
                 if col_label == "L3 (nH)":
                     t3 = row.get("tier3")
                     if t3 is not None:
                         item.setToolTip(
-                            "Full cap→plane→IC loop:\n"
+                            plain("Full cap→plane→IC loop:\n"
                             f"  escape (both pads): {t3.escape_h * 1e9:.3g} nH\n"
                             f"  cap vias: {t3.via_loop_cap_h * 1e9:.3g} nH\n"
                             f"  cavity spreading (FEM): {t3.spread_h * 1e9:.3g} nH\n"
                             f"  IC via pair ×{t3.ic_pairs}: "
                             f"{t3.via_loop_ic_h * 1e9:.3g} nH"
                             + (f"\n\nPartial: {t3.reason} - the total is a "
-                               "lower bound." if t3.is_partial else ""))
+                               "lower bound." if t3.is_partial else "")))
                         if t3.is_partial:
                             item.setText(f"≥{item.text()}")
                     else:
                         # No total without a spreading term. Once a solve has
                         # run, the L2 reason *is* the reason there is no L3.
                         item.setToolTip(
-                            f"No cap→plane→IC total: {row['l2_reason']}"
+                            plain(f"No cap→plane→IC total: {row['l2_reason']}"
                             if row.get("l2_reason") else
                             "Needs a Tier-2 spreading term - "
-                            "press Compute Tier 2/3.")
+                            "press Compute Tier 2/3."))
                 if col_label == "Flags":
-                    item.setToolTip(self._cap_flags_tooltip(row))
+                    item.setToolTip(plain(self._cap_flags_tooltip(row)))
                 if col_label == "Rating":
-                    item.setToolTip(row.get("rating_reason") or "")
+                    item.setToolTip(plain(row.get("rating_reason") or ""))
                     if row.get("rating") in ("Poorly connected", "No model",
                                              "Not on a plane"):
                         item.setForeground(warn_fg)
                 if col_label == "C (µF)":
-                    item.setToolTip(self._cap_value_tooltip(row))
+                    item.setToolTip(plain(self._cap_value_tooltip(row)))
                     if row.get("capacitance_is_override"):
                         item.setForeground(action_fg)
                         user_set = True
                     elif row.get("capacitance_f") is None:
                         item.setForeground(action_fg)
                 if col_label == "Pkg":
-                    item.setToolTip(self._cap_package_tooltip(
-                        row, package_label, footprint_convention))
+                    item.setToolTip(plain(self._cap_package_tooltip(
+                        row, package_label, footprint_convention)))
                     if row.get("package_is_override"):
                         item.setForeground(action_fg)
                         user_set = True
@@ -1217,15 +1218,15 @@ class _CapacitorsTabMixin(_AcStateMixin):
                     what = "inductance" if is_esl else "resistance"
                     if row.get("esl_h" if is_esl else "esr_ohm") is None:
                         item.setToolTip(
-                            f"No equivalent series {what} - the package is "
+                            plain(f"No equivalent series {what} - the package is "
                             "unrecognised. Double-click to set it, or "
                             "double-click the Pkg cell to name the case "
-                            "size and take the library default.")
+                            "size and take the library default."))
                     elif overridden and row.get("package"):
                         item.setToolTip(
-                            f"Per-part override. Double-click to change, or "
+                            plain(f"Per-part override. Double-click to change, or "
                             f"clear the field to fall back to the "
-                            f"{package_label} package default.")
+                            f"{package_label} package default."))
                         item.setForeground(action_fg)
                         user_set = True
                     elif overridden:
@@ -1250,7 +1251,7 @@ class _CapacitorsTabMixin(_AcStateMixin):
                         tip += (" Double-click to override this part, or set "
                                 "a model for its whole group on Capacitor "
                                 "Models.")
-                        item.setToolTip(tip)
+                        item.setToolTip(plain(tip))
                         item.setForeground(muted_fg)
                 if col_label == "Target":
                     item.setToolTip(
@@ -1440,7 +1441,7 @@ class _CapacitorsTabMixin(_AcStateMixin):
             "fall back on.")
         text, ok = QInputDialog.getText(
             self, f"{title} - {data['designator']}",
-            f"{title} ({unit}):\n{default_note}",
+            plain(f"{title} ({unit}):\n{default_note}"),
             text="" if current is None else f"{current / scale:.4g}")
         if not ok:
             return
@@ -1453,11 +1454,11 @@ class _CapacitorsTabMixin(_AcStateMixin):
             value = float(text)
         except ValueError:
             QMessageBox.warning(self, "Not a number",
-                                f"{text!r} is not a number.")
+                                plain(f"{text!r} is not a number."))
             return
         if value < 0.0:
             QMessageBox.warning(self, "Out of range",
-                                f"{title} must be zero or positive.")
+                                plain(f"{title} must be zero or positive."))
             return
         self._set_cap_override(data["designator"], **{key: value * scale})
 
@@ -1473,7 +1474,7 @@ class _CapacitorsTabMixin(_AcStateMixin):
             "it empty keeps the capacitor out of the impedance model.")
         text, ok = QInputDialog.getText(
             self, f"Capacitance - {data['designator']}",
-            f"Capacitance (µF, or a unit suffix such as 100n):\n{note}",
+            plain(f"Capacitance (µF, or a unit suffix such as 100n):\n{note}"),
             text="" if current is None else f"{current * 1e6:.4g}")
         if not ok:
             return
@@ -1487,9 +1488,9 @@ class _CapacitorsTabMixin(_AcStateMixin):
         except ValueError:
             QMessageBox.warning(
                 self, "Not a capacitance",
-                f"{text!r} is not a capacitance. Enter a number in µF "
+                plain(f"{text!r} is not a capacitance. Enter a number in µF "
                 f"(0.1), or a number with a unit (100n, 4.7uF, 220pF). "
-                f"Use a dot decimal separator.")
+                f"Use a dot decimal separator."))
             return
         if value <= 0.0:
             QMessageBox.warning(self, "Out of range",
@@ -1664,10 +1665,10 @@ class _CapacitorsTabMixin(_AcStateMixin):
         if not caps:
             QMessageBox.information(
                 self, "Nothing to compute",
-                "No capacitors are included in the analysis."
+                plain("No capacitors are included in the analysis."
                 if rows else
                 (getattr(self, "_caps_empty_reason", "")
-                 or "No decoupling capacitors were found."))
+                 or "No decoupling capacitors were found.")))
             return
         loaded = getattr(self, "_loaded_project", None)
         extracted = getattr(loaded, "extracted", None)
@@ -1704,8 +1705,8 @@ class _CapacitorsTabMixin(_AcStateMixin):
         # dialog's Cancel sets the worker's flag; run_tier2 checks it between
         # solves and unwinds.
         dlg = QProgressDialog(
-            f"Solving plane-pair spreading inductance for "
-            f"{len(caps)} capacitor(s)…", "Cancel", 0, len(caps), self)
+            plain(f"Solving plane-pair spreading inductance for "
+            f"{len(caps)} capacitor(s)…"), "Cancel", 0, len(caps), self)
         dlg.setWindowTitle("Capacitor loop inductance")
         dlg.setWindowModality(Qt.ApplicationModal)
         dlg.setMinimumDuration(0)
@@ -1717,8 +1718,8 @@ class _CapacitorsTabMixin(_AcStateMixin):
         self._caploop_progress_dlg = dlg
 
         def _on_progress(message: str) -> None:
-            self.caps_progress_label.setText(message)
-            dlg.setLabelText(message)
+            self.caps_progress_label.setText(plain(message))
+            dlg.setLabelText(plain(message))
             # Worker messages read "Cavity solve 3/12: C41" - advance the bar
             # on the cap index rather than inventing a second counter.
             m = re.match(r"Cavity solve (\d+)/", message)
@@ -1801,7 +1802,7 @@ class _CapacitorsTabMixin(_AcStateMixin):
             if len(skip_reasons) > 2:
                 detail += f"; +{len(skip_reasons) - 2} other reason(s)"
             msg += f", {skipped} skipped ({detail})"
-        self.caps_progress_label.setText(msg)
+        self.caps_progress_label.setText(plain(msg))
         self.caps_progress_label.setToolTip(
             "Hover a capacitor's L2 cell for its individual reason."
             if skipped else "")
@@ -1822,8 +1823,8 @@ class _CapacitorsTabMixin(_AcStateMixin):
             return
         QMessageBox.warning(
             self, "Capacitor loop-inductance solve failed",
-            f"The Tier-2/3 solve did not complete:\n\n{message}\n\n"
-            "The Tier-1 estimates in the table are unaffected.")
+            plain(f"The Tier-2/3 solve did not complete:\n\n{message}\n\n"
+            "The Tier-1 estimates in the table are unaffected."))
 
     def _on_cap_tier23_cleanup(self) -> None:
         # QProgressDialog.close() routes through reject() → cancel(), which
@@ -1854,7 +1855,7 @@ class _CapacitorsTabMixin(_AcStateMixin):
         rows = getattr(self, "_caps_rows", [])
         if not rows:
             self.caps_summary_label.setText(
-                getattr(self, "_caps_empty_reason", "") or "")
+                plain(getattr(self, "_caps_empty_reason", "") or ""))
             return
         rail_choice = self._global_focus_rail_choice(
             getattr(self, "caps_rail_combo", None))
@@ -1918,4 +1919,4 @@ class _CapacitorsTabMixin(_AcStateMixin):
             if more:
                 parts.append(f"+{more} more rail(s)")
             text += " · " + " · ".join(parts)
-        self.caps_summary_label.setText(text)
+        self.caps_summary_label.setText(plain(text))

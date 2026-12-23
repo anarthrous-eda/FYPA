@@ -31,6 +31,9 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Any
 
+from fypa.atomic_write import write_text
+from fypa.safe_paths import network_share, refuse_other_share
+
 # Bumped whenever the on-disk schema changes incompatibly. ``load`` tolerates
 # older minor additions (missing keys fall back to defaults); a hard mismatch
 # raises so the user gets a clear error rather than silently-wrong state.
@@ -219,10 +222,13 @@ class EditorDirective:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> EditorDirective:
         anchor = d.get("anchor_xy")
+        role = str(d.get("role", "SINK")).upper()
+        if role not in EDITOR_ROLES:
+            raise ValueError(f"Unknown role in the saved setup: {role[:40]!r}")
         return cls(
             id=str(d.get("id") or uuid.uuid4().hex[:12]),
             kind=str(d.get("kind", "component")),
-            role=str(d.get("role", "SINK")).upper(),
+            role=role,
             designator=d.get("designator"),
             anchor_xy=(float(anchor[0]), float(anchor[1])) if anchor else None,
             layer=d.get("layer"),
@@ -302,6 +308,7 @@ def ensure_marker_names(directives: list[EditorDirective]) -> bool:
     is replaced; a name the user typed is kept. Returns whether anything
     changed."""
     taken = {d.name.upper() for d in directives if d.kind == "free" and d.name}
+    first_try: dict[str, int] = {}      # below it, every number is taken
     changed = False
     for d in directives:
         if d.kind != "free":
@@ -312,9 +319,12 @@ def ensure_marker_names(directives: list[EditorDirective]) -> bool:
             if prefix is None or prefix == want:
                 continue
             taken.discard(d.name.upper())
-        n = 1
+            freed = int(d.name[len(prefix):])
+            first_try[prefix] = min(first_try.get(prefix, 1), freed)
+        n = first_try.get(want, 1)
         while f"{want}{n}" in taken:
             n += 1
+        first_try[want] = n + 1
         d.name = f"{want}{n}"
         taken.add(d.name)
         changed = True
@@ -609,14 +619,16 @@ class ProjectFile:
             "layer_assignments": dict(self.layer_assignments),
             "gerber_stackup": [dict(d) for d in self.gerber_stackup],
         }
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(doc, indent=2), encoding="utf-8")
-        tmp.replace(path)   # atomic-ish: don't leave a half-written .fypa
+        write_text(path, json.dumps(doc, indent=2))
 
     @classmethod
-    def load(cls, path: str | Path) -> ProjectFile:
+    def load(cls, path: str | Path, *, allow_shares: bool = False) -> ProjectFile:
         """Read a ``.fypa`` document; resolve every stored path back to an
-        absolute path relative to the file's own location."""
+        absolute path relative to the file's own location.
+
+        Raises :class:`~fypa.safe_paths.OtherComputerError` when the project
+        links to another computer that the ``.fypa`` itself is not on, unless
+        ``allow_shares`` (the user said they know it)."""
         path = Path(path)
         base = path.parent
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -628,6 +640,10 @@ class ProjectFile:
                 f"(schema {ver}; this build understands {SCHEMA_VERSION}). "
                 "Please update FYPA."
             )
+
+        if not allow_shares:
+            for linked in _linked_paths(doc):
+                refuse_other_share(linked, path)
 
         project = cls(
             prjpcb_path=_abs(doc.get("prjpcb_path"), base),
@@ -879,12 +895,24 @@ def _rel(p: str | None, base: Path) -> str | None:
         return str(ap)
 
 
+def _linked_paths(doc: dict[str, Any]) -> list[str]:
+    """Every file path stored in a ``.fypa`` document, as written."""
+    paths = [doc.get(key) for key in (
+        "prjpcb_path", "pcbdoc_path", "design_info_pickle", "solve_pickle",
+        "pdn_json", "outline_file")]
+    paths += doc.get("gerber_files") or []
+    paths += doc.get("drill_files") or []
+    paths += [w.get("result_pickle") for w in doc.get("what_ifs") or []
+              if isinstance(w, dict)]
+    return [str(p) for p in paths if p]
+
+
 def _abs(p: str | None, base: Path) -> str | None:
     """Resolve a stored (possibly relative) path against ``base``."""
     if not p:
         return None
     pp = Path(p)
-    if pp.is_absolute():
+    if pp.is_absolute() or network_share(p):
         return str(pp)
     return str((base / pp).resolve())
 

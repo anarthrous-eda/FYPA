@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from fypa.viewer import settings_file as sf
+from fypa.viewer.plain_text import plain
 from fypa.viewer.theme import _T, _file_dialog_options
 
 
@@ -40,9 +41,9 @@ class ImportSettingsDialog(QDialog):
         if parsed.app or parsed.exported:
             src += " (" + ", ".join(x for x in (parsed.app, parsed.exported) if x) + ")"
         same = len(parsed.changes) - len(self._changes)
-        head = QLabel(f"From {src}. {len(self._changes)} setting(s) differ from yours"
+        head = QLabel(plain(f"From {src}. {len(self._changes)} setting(s) differ from yours"
                       + (f"; {same} are the same and are left as they are." if same else ".")
-                      + " Untick any you want to keep.")
+                      + " Untick any you want to keep."))
         head.setWordWrap(True)
         lay.addWidget(head)
 
@@ -65,13 +66,13 @@ class ImportSettingsDialog(QDialog):
             for col, value in ((self.C_NOW, c.current), (self.C_FILE, c.incoming)):
                 text = c.setting.show(value)
                 item = QTableWidgetItem(text)
-                item.setToolTip(text)
+                item.setToolTip(plain(text))
                 t.setItem(r, col, item)
         t.itemChanged.connect(self._refresh_ok)
         lay.addWidget(t, 1)
 
         if parsed.notes:
-            notes = QLabel("\n".join(parsed.notes))
+            notes = QLabel(plain("\n".join(parsed.notes)))
             notes.setWordWrap(True)
             notes.setStyleSheet(f"QLabel {{ color: {_T()['fg_muted']}; }}")
             lay.addWidget(notes)
@@ -104,7 +105,7 @@ def export_settings_interactive(parent: QWidget, start_dir: str = "") -> Path | 
         return sf.export_settings(path)
     except OSError as e:
         QMessageBox.warning(parent, "Export Settings",
-                            f"Could not write {Path(path).name}: {e.strerror or e}.")
+                            plain(f"Could not write {Path(path).name}: {e.strerror or e}."))
         return None
 
 
@@ -118,13 +119,13 @@ def import_settings_interactive(parent: QWidget, start_dir: str = "") -> list[st
     try:
         parsed = sf.read_settings_file(path)
     except sf.SettingsFileError as e:
-        QMessageBox.warning(parent, "Import Settings", str(e))
+        QMessageBox.warning(parent, "Import Settings", plain(str(e)))
         return None
     if not parsed.differing:
         extra = ("\n\n" + "\n".join(parsed.notes)) if parsed.notes else ""
         QMessageBox.information(parent, "Import Settings",
-                                f"Every setting in {parsed.path.name} is the same as "
-                                f"yours already; nothing to import.{extra}")
+                                plain(f"Every setting in {parsed.path.name} is the same as "
+                                f"yours already; nothing to import.{extra}"))
         return None
     dlg = ImportSettingsDialog(parsed, parent)
     if dlg.exec() != QDialog.Accepted:

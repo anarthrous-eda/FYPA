@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
 )
 
+from fypa.safe_paths import file_name
+from fypa.viewer.plain_text import plain
 from fypa.viewer.theme import _T
 from fypa.viewer.widgets import (
     _esc,
@@ -153,8 +155,8 @@ class _ImpedanceViewsMixin:
         idx = int(np.argmin(np.abs(entry.log_f - math.log10(event.xdata))))
         label = self._ensure_imp_branch_tooltip()
         label.setText(
-            f"{entry.designator}  |Z|={entry.z[idx] * 1e3:.3g} mΩ @ "
-            f"{entry.freqs[idx] / 1e6:.3g} MHz")
+            plain(f"{entry.designator}  |Z|={entry.z[idx] * 1e3:.3g} mΩ @ "
+            f"{entry.freqs[idx] / 1e6:.3g} MHz"))
         label.adjustSize()
         _move_tooltip_to_cursor(label)
         label.show()
@@ -250,9 +252,9 @@ class _ImpedanceViewsMixin:
             self._imp_lumped = None
         result = self._compute_rail_impedance(rail, lumped=self._imp_lumped)
         self.imp_ztarget_label.setText(
-            "-" if not math.isfinite(result.target.z_target_ohm)
-            else f"{result.target.z_target_ohm * 1e3:.4g} mΩ")
-        self.imp_plane_label.setText(self._rail_plane_capacitance_f(rail)[1])
+            plain("-" if not math.isfinite(result.target.z_target_ohm)
+            else f"{result.target.z_target_ohm * 1e3:.4g} mΩ"))
+        self.imp_plane_label.setText(plain(self._rail_plane_capacitance_f(rail)[1]))
 
         freqs = result.freqs_hz
         unlabelled_branches = 0
@@ -477,8 +479,8 @@ class _ImpedanceViewsMixin:
         if res.curves:
             z_t = res.curves[0].probe.target.z_ohm
             self.imp_ztarget_label.setText(
-                "-" if not math.isfinite(z_t) else f"{z_t * 1e3:.4g} mΩ "
-                f"({res.curves[0].probe.name})")
+                plain("-" if not math.isfinite(z_t) else f"{z_t * 1e3:.4g} mΩ "
+                f"({res.curves[0].probe.name})"))
         self.imp_summary_label.setText(self._imp_distributed_summary(res))
 
     def _imp_distributed_summary(self, res) -> str:
@@ -928,7 +930,7 @@ class _ImpedanceViewsMixin:
             text = exports.bom_change(case, caps, setup.groups,
                                       setup.virtual_caps)
             path, _ = QFileDialog.getSaveFileName(
-                self, "Save BOM change list", f"{case.name}-bom-changes.txt",
+                self, "Save BOM change list", f"{file_name(case.name)}-bom-changes.txt",
                 "Text (*.txt)")
             if path:
                 Path(path).write_text(text, encoding="utf-8")
@@ -942,7 +944,7 @@ class _ImpedanceViewsMixin:
             text, ext = exports.touchstone_z(res)
             filt = f"Touchstone (*{ext})"
         path, _ = QFileDialog.getSaveFileName(
-            self, "Export", f"{res.rail}-impedance{ext}", filt)
+            self, "Export", f"{file_name(res.rail)}-impedance{ext}", filt)
         if path and what == "csv":
             Path(path).write_text(text, encoding="utf-8")
         elif path:

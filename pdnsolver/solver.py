@@ -666,6 +666,11 @@ def _ring_feeds(meshes: list, offsets: np.ndarray, inside: dict[int, np.ndarray]
     return out
 
 
+# Vertices inside one via's drill circle that _ring_feeds solves for, as a
+# dense matrix. A larger hole keeps the one-potential patch.
+_MAX_RING_MEMBERS = 2000
+
+
 def _pad_seed_xy(
     region: shapely.geometry.Polygon,
     cx: float,
@@ -2282,12 +2287,10 @@ def generate_meshes_for_problem(prob: problem.Problem,
     # systematically under-estimate end-to-end resistance because the
     # cotangent Laplacian needs several vertices across the conductor to
     # converge to the continuum solution.
-    switches = [
-        mesher._build_triangle_switches(
-            max_size_override=mesher.config.polygon_size(poly),
-        )
-        for poly in polys_to_mesh
-    ]
+    sizes = [mesher.config.polygon_size(poly) for poly in polys_to_mesh]
+    switches = [mesher._build_triangle_switches(max_size_override=size)
+                for size in sizes]
+    _check_mesh_size(polys_to_mesh, sizes, _adaptive is not None)
     adaptive_pieces = None
     if _adaptive is not None and _cfg.variable_density_min_saving > 0:
         _t_pick = time.monotonic()
@@ -2327,6 +2330,28 @@ def generate_meshes_for_problem(prob: problem.Problem,
         meshes.append(mesh.Mesh.from_triangle_arrays(out_vertices, out_triangles))
 
     return meshes, mesh_index_to_layer_index
+
+
+# Triangles in the finest even mesh a solve is started on. Hundreds of bytes
+# each: no computer that runs FYPA holds this many.
+_MAX_MESH_TRIANGLES = 100_000_000
+
+
+def _check_mesh_size(polys, sizes, adaptive: bool) -> None:
+    """Stop before Triangle uses all the memory, with the piece to blame.
+    ``adaptive`` meshes are coarser away from the edges, so the same estimate
+    stands for fewer triangles."""
+    limit = _MAX_MESH_TRIANGLES * (4 if adaptive else 1)
+    counts = [poly.area / (math.sqrt(3.0) / 4.0 * size ** 2) if size > 0 else 0.0
+              for poly, size in zip(polys, sizes)]
+    total = sum(counts)
+    if total <= limit:
+        return
+    worst = int(np.argmax(counts))
+    raise mesh.MeshingException(
+        f"This design needs a mesh of about {total / 1e6:,.0f} million "
+        f"triangles, more than FYPA can solve. Choose a coarser mesh in "
+        "Settings.").with_context(polys[worst], piece_index=worst)
 
 
 def generate_disconnected_meshes(prob: problem.Problem,
@@ -2701,7 +2726,7 @@ class NodeIndexer:
                     if (not claimed[globals_arr[sel]].any()
                             and d2[mid] < (0.5 * radius) ** 2):
                         within = _goes_round(xy_in, xy[0], xy[1], radius)
-                        if within is not None:
+                        if within is not None and len(within) <= _MAX_RING_MEMBERS:
                             ring_inside[centre] = globals_arr[sel[within]].astype(np.int64)
                             ring_conns.append((conn, centre, globals_arr, kdtree, xy, sel))
                             continue

@@ -76,7 +76,7 @@ def _touchstone_rows(text: str):
     unit, fmt, param, rref = 1e9, "MA", "S", 50.0   # Touchstone defaults
     normalised = True        # Touchstone 1.0: Z and Y data are per R
     nums: list[float] = []
-    for raw in text.splitlines():
+    for number, raw in enumerate(text.splitlines(), 1):
         line = raw.split("!", 1)[0].strip()
         if not line:
             continue
@@ -99,7 +99,10 @@ def _touchstone_rows(text: str):
             if line.lower().startswith("[version]") and                     not line.split("]", 1)[1].strip().startswith("1"):
                 normalised = False
             continue
-        nums.extend(float(x) for x in line.split())
+        try:
+            nums.extend(float(x) for x in line.split())
+        except ValueError:
+            raise ValueError(f"line {number} is not all numbers") from None
     return unit, fmt, param, rref, nums, normalised
 
 
@@ -166,6 +169,11 @@ def from_s1p(text: str, name: str = "") -> ImportedModel:
     return ImportedModel(name, "s1p", f[ok], z[ok], [])
 
 
+# A vendor capacitor model has a few dozen of each.
+MAX_SPICE_NODES = 300
+MAX_SPICE_ELEMENTS = 5000
+
+
 def from_spice(text: str, name: str = "",
                freqs_hz: np.ndarray | None = None) -> ImportedModel:
     """Solve an R-L-C subcircuit between its first two pins."""
@@ -224,6 +232,10 @@ def from_spice(text: str, name: str = "",
     nodes = sorted({n for e in elems for n in e[1:3]} - {b})
     if a not in nodes:
         raise ValueError("the first pin is not connected to any element")
+    if len(nodes) > MAX_SPICE_NODES or len(elems) > MAX_SPICE_ELEMENTS:
+        raise ValueError(
+            f"the subcircuit has {len(nodes)} nodes and {len(elems)} elements; "
+            f"the most FYPA solves is {MAX_SPICE_NODES} and {MAX_SPICE_ELEMENTS}")
     idx = {n: i for i, n in enumerate(nodes)}
     if freqs_hz is None:
         freqs_hz = np.logspace(1, 10, 361)
@@ -265,7 +277,7 @@ def import_file(path: str, text: str) -> ImportedModel:
         return from_s2p(text, name)
     if low.endswith(".s1p"):
         return from_s1p(text, name)
-    if re.search(r"^\s*\.subckt", text, re.IGNORECASE | re.MULTILINE) or \
+    if re.search(r"^[ \t]*\.subckt", text, re.IGNORECASE | re.MULTILINE) or \
             low.endswith((".lib", ".mod", ".cir", ".sp", ".sub", ".txt")):
         return from_spice(text, name)
     raise ValueError("unrecognised model file - expected .s2p, .s1p or a "

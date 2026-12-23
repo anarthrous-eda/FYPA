@@ -30,6 +30,7 @@ All lengths in mm, all results in henries.
 """
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -37,6 +38,8 @@ from dataclasses import dataclass
 import numpy as np
 
 from fypa.caploop.constants import MU0_H_PER_MM
+
+log = logging.getLogger(__name__)
 
 XY = tuple[float, float]
 # x, y, barrel radius
@@ -52,6 +55,7 @@ MIN_OPPOSED_RATIO = 1.02
 # matrix and leaves out the coupling from one part to the next. A part takes
 # at most half this many barrels of each net.
 MAX_GROUP = 1000
+MAX_BRANCHES = 200  # vias to one pad, worked out one by one
 _GAUSS_X, _GAUSS_W = np.polynomial.legendre.leggauss(24)
 
 
@@ -263,6 +267,17 @@ def port_mean_radius_mm(at: Sequence[XY], radius_mm: float) -> float:
     return math.exp(x[-1]) if math.isfinite(x[-1]) else radius_mm
 
 
+def _shortest(side: Sequence[Branch], at: XY) -> Sequence[Branch]:
+    """The branches of one side that carry nearly all its current, when it has
+    more than any real mounting: the matrices below grow with their square."""
+    if len(side) <= MAX_BRANCHES:
+        return side
+    log.warning("A capacitor pad has %d vias; its mounting is worked out with "
+                "the nearest %d", len(side), MAX_BRANCHES)
+    return sorted(side, key=lambda b: math.dist(at, b.entry)
+                  + math.dist(b.entry, b.via[:2]))[:MAX_BRANCHES]
+
+
 def mount_loop_h(rail: Sequence[Branch], ret: Sequence[Branch],
                  body: tuple[XY, XY], body_width_mm: float,
                  depth_mm: float, h_cav_mm: float = 0.0,
@@ -281,6 +296,7 @@ def mount_loop_h(rail: Sequence[Branch], ret: Sequence[Branch],
     which starts at the edge of its port: discs of ``port_radius`` at every
     via of the part. What is added here is what that leaves out, the field
     between the barrels and a port of that size."""
+    rail, ret = _shortest(rail, body[0]), _shortest(ret, body[1])
     branches = [*rail, *ret]
     n, n_rail = len(branches), len(rail)
     depth = max(depth_mm, 0.0)

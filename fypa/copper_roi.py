@@ -616,6 +616,9 @@ def _parallel_regions(solution, metadata, density, copper) -> list[Opportunity]:
     if not slabs or total_area <= 0:
         return []
     cell = float(np.clip(math.sqrt(total_area) / 40.0, 0.5, 5.0))
+    # A few islands far apart must not make a grid as large as the gap.
+    cell = max(cell, max(float(np.ptp(cen, axis=0).max())
+                         for _li, cen, _val in slabs) / 2000.0)
 
     grids = []
     peak = 0.0

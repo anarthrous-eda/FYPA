@@ -275,6 +275,10 @@ def _overlay_ribbon_offsets(polyline, half_w: float, *,
 
 
 
+#: Each pass takes one more vertex off a spur; real ones have a few.
+_MAX_CLEAN_PASSES = 1000
+
+
 def _clean_closed_ring(points, *, tol: float = 1e-4,
                        hairpin_cos: float = -0.999) -> np.ndarray:
     """Drop degenerate vertices from a closed ring before ribbon offsetting.
@@ -294,7 +298,12 @@ def _clean_closed_ring(points, *, tol: float = 1e-4,
         return pts
     if np.linalg.norm(pts[0] - pts[-1]) < tol:
         pts = pts[:-1]
+    passes = 0
     while pts.shape[0] >= 3:
+        passes += 1
+        if passes > _MAX_CLEAN_PASSES:
+            # It folds back on itself along its whole length.
+            return pts[:0]
         edges = np.roll(pts, -1, axis=0) - pts
         elen = np.linalg.norm(edges, axis=1)
         short = elen < tol

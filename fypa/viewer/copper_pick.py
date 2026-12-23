@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from fypa.viewer.display import view_rank
 from fypa.viewer.overlays import _EDITOR_MARKER_HIT_PX
+from fypa.viewer.plain_text import plain
 from fypa.viewer.widgets import _esc
 
 
@@ -78,7 +79,7 @@ class _CopperPickMixin:
             elif kind == "arc":
                 # Match altium_geometry._arc_polyline_points exactly so
                 # the buffered outline matches the copper polygon.
-                from fypa.altium_geometry import ARC_CHORD_TOLERANCE_MM
+                from fypa.altium_geometry import ARC_CHORD_TOLERANCE_MM, MAX_ARC_STEPS
                 sweep_deg = ((prim["end_angle_deg"]
                               - prim["start_angle_deg"]) % 360.0)
                 if sweep_deg == 0.0:
@@ -96,6 +97,7 @@ class _CopperPickMixin:
                         n = max(8, int(round(sweep_deg)))
                     else:
                         n = max(8, int(math.ceil(sweep / max_step_rad)))
+                    n = min(n, MAX_ARC_STEPS)
                     pts = [(cx + r * math.cos(start + sweep * k / n),
                             cy + r * math.sin(start + sweep * k / n))
                            for k in range(n + 1)]
@@ -502,7 +504,7 @@ class _CopperPickMixin:
         form.setSpacing(4)
 
         def add(label: str, value: str) -> None:
-            v = QLabel(value)
+            v = QLabel(plain(value))
             v.setTextInteractionFlags(Qt.TextSelectableByMouse)
             v.setWordWrap(True)
             form.addRow(QLabel(label), v)
@@ -869,7 +871,7 @@ class _CopperPickMixin:
         form.setSpacing(4)
 
         def add(label: str, value: str) -> None:
-            v = QLabel(value)
+            v = QLabel(plain(value))
             v.setTextInteractionFlags(Qt.TextSelectableByMouse)
             v.setWordWrap(True)
             form.addRow(QLabel(label), v)

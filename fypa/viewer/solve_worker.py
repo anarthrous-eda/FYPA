@@ -20,8 +20,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fypa import log_buffer
 from fypa.viewer.prefs import load_solve_in_subprocess
 from fypa.viewer.session import _TERMINATING_SOLVERS, _reset_after_terminate, _retire_thread
+from fypa.viewer.plain_text import plain
 
 if TYPE_CHECKING:
     from fypa.altium._metadata_geometry import ViewerGeometry
@@ -172,7 +174,7 @@ class _SolveProgressUpdater(QObject):
         lines = [first]
         if self._substage_text:
             lines.append(f"Currently: {self._substage_text}")
-        self._dlg.setLabelText(self._fit_lines(lines))
+        self._dlg.setLabelText(plain(self._fit_lines(lines)))
 
     def _fit_lines(self, lines: list[str]) -> str:
         """Elide each line (with "…") to the dialog label's width.
@@ -887,6 +889,7 @@ class _SolveWorker(QThread):
         # thread starves, the QProgressDialog barber-pole pauses, and
         # Windows flags the window "Not Responding" on large boards.
         self.setPriority(QThread.LowPriority)
+        log_buffer.start_design(self._prjpcb_path)
         try:
             from fypa.altium.loader import (
                 clone_loaded_for_edit,
@@ -1960,7 +1963,7 @@ def _choose_pcbdoc(parent: QWidget | None, prjpcb_path: Path,
             from fypa.kicad.extract import resolve_kicad_board
             return True, resolve_kicad_board(prjpcb_path)
         except FileNotFoundError as e:
-            QMessageBox.critical(parent, "KiCad board not found", str(e))
+            QMessageBox.critical(parent, "KiCad board not found", plain(str(e)))
             return False, None
     try:
         from fypa.altium.extract import list_pcbdoc_paths
@@ -1974,8 +1977,8 @@ def _choose_pcbdoc(parent: QWidget | None, prjpcb_path: Path,
     if not paths:
         QMessageBox.critical(
             parent, "No PcbDoc in project",
-            f"{prjpcb_path.name} does not reference any .PcbDoc - FYPA "
-            "needs a PCB document for power analysis.",
+            plain(f"{prjpcb_path.name} does not reference any .PcbDoc - FYPA "
+            "needs a PCB document for power analysis."),
         )
         return False, None
     if len(paths) == 1:
@@ -1990,8 +1993,8 @@ def _choose_pcbdoc(parent: QWidget | None, prjpcb_path: Path,
                 break
     chosen, ok = QInputDialog.getItem(
         parent, "Select PcbDoc",
-        f"{prjpcb_path.name} contains multiple PCB documents.\n"
-        "Choose which one to solve:",
+        plain(f"{prjpcb_path.name} contains multiple PCB documents.\n"
+        "Choose which one to solve:"),
         names, default_idx, False,
     )
     if not ok or not chosen:

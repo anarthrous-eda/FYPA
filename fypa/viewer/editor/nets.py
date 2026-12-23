@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QTableWidgetItem
 
 from fypa.viewer.tabs.messages import _MessagesSortItem
 from fypa.viewer.widgets import _esc, _focus_pixmap
+from fypa.viewer.plain_text import plain
 
 
 # Item-data role carrying the net table's per-row payload ({name, area,
@@ -657,7 +658,7 @@ class _EditorNetsMixin:
                 f" title='Show all copper again'>"
                 f"\u25c9 {_esc(shown)} \u2715</a>"
             )
-        label.setText(head)
+        label.setText(plain(head))
 
     def _on_net_table_selection(self) -> None:
         """Light up the clicked net's copper in the viewport (dim the rest),

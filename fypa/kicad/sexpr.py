@@ -32,6 +32,7 @@ multi-hundred-MB transient token list a naive reader would build.
 """
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -42,8 +43,8 @@ _ESCAPES = {"n": "\n", "t": "\t", "r": "\r", '"': '"', "\\": "\\"}
 # One token: an open/close paren, a double-quoted string (group 1 = its raw
 # contents, escapes intact), or a bare atom (any run without whitespace, parens
 # or a quote). Quoted strings are matched before bare atoms so a leading ``"``
-# always opens a string.
-_TOKEN_RE = re.compile(r'[()]|"((?:[^"\\]|\\.)*)"|[^\s()"]+')
+# always opens a string; a ``"`` on its own is a string that never ends.
+_TOKEN_RE = re.compile(r'[()]|"((?:[^"\\]|\\.)*)"|[^\s()"]+|"')
 _STR_ESCAPE_RE = re.compile(r"\\(.)")
 
 
@@ -124,10 +125,7 @@ class SNode:
         v = self.atom(index)
         if v is None:
             return default
-        try:
-            return float(v)
-        except ValueError:
-            return default
+        return _number(v, default)
 
     def s(self, tag: str, index: int = 0, default: str | None = None) -> str | None:
         """First leaf atom of the child named *tag* (``(tag value ...)``)."""
@@ -139,10 +137,16 @@ class SNode:
         v = self.s(tag, index)
         if v is None:
             return default
-        try:
-            return float(v)
-        except ValueError:
-            return default
+        return _number(v, default)
+
+
+def _number(text: str, default: float) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        return default
+    # "nan" and "1e999" are floats to Python, but no size or position.
+    return value if math.isfinite(value) else default
 
 
 def _tokenize(text: str):
@@ -151,6 +155,8 @@ def _tokenize(text: str):
         tok = m.group(0)
         if tok == "(" or tok == ")":
             yield (tok, None)
+        elif tok == '"':
+            raise ValueError("unterminated string in S-expression")
         elif tok[0] == '"':
             yield ("atom", _unescape(m.group(1)))
         else:

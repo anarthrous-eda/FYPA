@@ -550,6 +550,8 @@ def via_props_text(via: AddedVia, enabled: list[int],
 EXPORT_COLUMNS: tuple[str, ...] = (
     "#", "Net", "X (mm)", "Y (mm)", "X (mil)", "Y (mil)", "Drill (mm)",
     "Pad (mm)", "Start layer", "End layer", "Kind", "Fill")
+# Text that comes from the design.
+_NAME_COLUMNS = ("Net", "Start layer", "End layer", "Fill")
 
 
 def export_rows(vias: list[AddedVia], enabled: list[int],
@@ -580,15 +582,21 @@ def export_rows(vias: list[AddedVia], enabled: list[int],
 
 def export_text(vias: list[AddedVia], enabled: list[int],
                 names: dict[int, str], sep: str = ",",
-                y_sign: float = 1.0) -> str:
+                y_sign: float = 1.0, *, excel: bool = True) -> str:
     """The vias as CSV (``sep=","``) or tab-separated text (pastes into a
-    spreadsheet as columns), with a header row."""
+    spreadsheet as columns), with a header row. ``excel`` as in
+    :mod:`fypa.viewer.table_export`: names that a spreadsheet would change or
+    run are written so that it keeps them."""
     import csv
     import io
+
+    from fypa.spreadsheet import excel_text
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=sep, lineterminator="\n")
     w.writerow(EXPORT_COLUMNS)
-    w.writerows(export_rows(vias, enabled, names, y_sign))
+    named = {EXPORT_COLUMNS.index(c) for c in _NAME_COLUMNS} if excel else ()
+    w.writerows([excel_text(c) if i in named else c for i, c in enumerate(row)]
+                for row in export_rows(vias, enabled, names, y_sign))
     return buf.getvalue()
 
 

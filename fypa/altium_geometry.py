@@ -69,6 +69,7 @@ import shapely.ops
 from fypa import _clipper_fuse
 from fypa._pour_repair import is_valid, repair_pour
 
+from fypa.limits import MAX_ARC_STEPS
 from fypa.altium.extract import (
     ExtractedProject,
     NO_NET,
@@ -290,6 +291,7 @@ def _arc_polyline_points(a: RawArc) -> list[tuple[float, float]]:
         n = max(8, int(round(sweep / 1.0)))
     else:
         n = max(8, int(math.ceil(math.radians(sweep) / max_step_rad)))
+    n = min(n, MAX_ARC_STEPS)
     angles = np.linspace(math.radians(a.start_angle_deg),
                          math.radians(a.start_angle_deg + sweep), n + 1)
     # Vectorised trig over the whole angle array - iterating numpy scalars with
@@ -514,6 +516,7 @@ def _shape_based_outline_points(
             steps = max(8, int(math.ceil(abs(sweep_deg))))
         else:
             steps = max(2, int(math.ceil(abs(sweep_rad) / max_step_rad)))
+        steps = min(steps, MAX_ARC_STEPS)
         # Emit ``steps - 1`` intermediate points; the arc's endpoint is
         # contributed as the next vertex's start position so we don't
         # duplicate it here. Vectorised over k - same float64 values as the

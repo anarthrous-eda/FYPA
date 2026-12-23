@@ -57,6 +57,7 @@ from fypa.worst_case import (
     rail_ranges,
     regulator_input_minimum,
 )
+from fypa.safe_paths import base_name, without_folders
 from fypa.solution_sampling import (
     SolutionSampler,
     compute_via_rows,
@@ -252,6 +253,8 @@ def build_report(
             except Exception:
                 log.warning("Report figures failed for rail %s", name,
                             exc_info=True)
+                rail.figures_note = ("Some figures of this rail are missing: "
+                                     "FYPA could not draw them.")
         rails.append(rail)
 
     order = {s: i for i, s in enumerate(SEVERITY_ORDER)}
@@ -275,8 +278,10 @@ def build_report(
     self_check = self_check_for_report(solution)
     report = Report(
         project_name=str(metadata.get("project_name") or "Untitled"),
-        prjpcb_path=str(metadata.get("prjpcb_path") or ""),
-        pcbdoc_path=str(metadata.get("pcbdoc_path") or ""),
+        # Names only: a report is sent to others, and a full path tells them
+        # the user's name and folders.
+        prjpcb_path=base_name(metadata.get("prjpcb_path")),
+        pcbdoc_path=base_name(metadata.get("pcbdoc_path")),
         generated=_dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
         fypa_version=str(fypa_version),
         settings=settings,
@@ -291,7 +296,7 @@ def build_report(
         quality_note=quality_note(quality, mesher),
         setup_rows=_setup_rows(metadata, solution, settings, solve_stale),
         stackup_rows=_stackup_rows(metadata),
-        messages=list(messages or []),
+        messages=[(level, without_folders(text)) for level, text in messages or []],
     )
     if topology and settings.include_topology:
         report.topology_svg = _topology_svg(metadata)

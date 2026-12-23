@@ -8,6 +8,7 @@ from PySide6.QtGui import QColor, QPainter, QPen, QRegion
 from PySide6.QtWidgets import QAbstractSlider
 
 from fypa.gl_mesh_viewer import GLMeshViewer
+from fypa.viewer.plain_text import plain
 
 
 class SwipeHandle(QAbstractSlider):
@@ -30,8 +31,8 @@ class SwipeHandle(QAbstractSlider):
 
     def set_runs(self, left: str, right: str) -> None:
         self.setAccessibleName(f"{left} on the left, {right} on the right")
-        self.setToolTip(f"Left · {left}\nRight · {right}\nDrag to compare. Double-click to centre. "
-                        "Left and Right move 1%, Shift moves 10%. Home shows the right, End the left.")
+        self.setToolTip(plain(f"Left · {left}\nRight · {right}\nDrag to compare. Double-click to centre. "
+                        "Left and Right move 1%, Shift moves 10%. Home shows the right, End the left."))
 
     @property
     def fraction(self) -> float:

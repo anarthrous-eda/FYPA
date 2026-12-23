@@ -40,6 +40,8 @@ _buffer: deque[MessageRecord] = deque(maxlen=_BUFFER_MAXLEN)
 _lock = threading.Lock()
 _listeners: list[Callable[[MessageRecord], None]] = []
 _installed: bool = False
+_design: str = ""
+_design_since: float = 0.0
 
 
 class _BufferHandler(logging.Handler):
@@ -97,6 +99,21 @@ def records() -> list[MessageRecord]:
     """Snapshot of every buffered record, oldest first."""
     with _lock:
         return list(_buffer)
+
+
+def start_design(path: object) -> None:
+    """Note that the design at *path* is being opened or solved."""
+    global _design, _design_since
+    with _lock:
+        if _design != str(path):
+            _design, _design_since = str(path), time.time()
+
+
+def design_records() -> list[MessageRecord]:
+    """The records since the current design was opened, and none that name an
+    earlier one."""
+    with _lock:
+        return [r for r in _buffer if r.ts >= _design_since]
 
 
 def count() -> int:

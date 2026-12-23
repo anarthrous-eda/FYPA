@@ -10,7 +10,6 @@ No Qt imports: also used by the report and the CLI.
 """
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -197,21 +196,22 @@ def kicad_no_schematic_summary(board_name: str = "") -> str:
             "board and reload to read it.")
 
 
-_DOCUMENT_PATH_RE = re.compile(r"^\s*DocumentPath\s*=\s*(.+?)\s*$",
-                               re.MULTILINE | re.IGNORECASE)
-
-
 def project_lists_board(prjpcb: str | Path, pcbdoc: str | Path) -> bool:
     """True when the ``.PrjPcb`` *prjpcb* lists *pcbdoc* among its
     documents (its ``DocumentPath=`` lines; no Altium parser needed)."""
+    from fypa.limits import key_values
+    from fypa.safe_paths import on_other_share
+
     prjpcb, pcbdoc = Path(prjpcb), Path(pcbdoc)
     try:
         text = prjpcb.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return False
     target = _norm(pcbdoc)
-    for m in _DOCUMENT_PATH_RE.finditer(text):
-        rel = m.group(1).strip().strip('"').replace("\\", "/")
+    for value in key_values(text, "DocumentPath"):
+        rel = value.strip('"').replace("\\", "/")
+        if on_other_share(rel, pcbdoc):
+            continue
         if _norm(prjpcb.parent / rel) == target:
             return True
     return False

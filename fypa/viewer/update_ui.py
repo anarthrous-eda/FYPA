@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 
 from fypa import update_guard, updates
 from fypa.viewer import prefs
+from fypa.viewer.plain_text import plain
 
 log = logging.getLogger(__name__)
 
@@ -367,7 +368,7 @@ class UpdateSession(QObject):
             box = QMessageBox(parent)
             box.setIcon(QMessageBox.Icon.Warning)
             box.setWindowTitle("Can't update yet")
-            box.setText(reason)
+            box.setText(plain(reason))
             retry = box.addButton("Try again", QMessageBox.ButtonRole.AcceptRole)
             box.addButton("Cancel update", QMessageBox.ButtonRole.RejectRole)
             box.exec()
@@ -422,7 +423,7 @@ class UpdateSession(QObject):
 
     def _download(self, parent, update: updates.Update, channel: str) -> bool:
         progress = QProgressDialog(
-            f"Downloading FYPA {update.version}…", "Cancel", 0, 100, parent)
+            plain(f"Downloading FYPA {update.version}…"), "Cancel", 0, 100, parent)
         progress.setWindowTitle("Updating FYPA")
         progress.setWindowModality(Qt.WindowModality.ApplicationModal)
         progress.setAutoClose(False)

@@ -1976,7 +1976,12 @@ def _build_stub_record(piece, layer_id: int, net_name: str) -> dict | None:
     # Keep double precision until after triangulation, just as the FEM does.
     try:
         import triangle as _tri
+        from fypa._pour_repair import is_valid
         verts = np.concatenate(parts) if len(parts) > 1 else parts[0]
+        if len(np.unique(verts, axis=0)) < len(verts) or not is_valid(piece):
+            # Triangle ends the whole program on such copper. The viewer
+            # repairs it before it fills it.
+            raise ValueError("the outline touches itself")
         segs = np.empty((len(verts), 2), dtype=np.int32)
         segs[:, 0] = np.arange(len(verts))
         segs[:, 1] = segs[:, 0] + 1
@@ -2141,15 +2146,21 @@ _BOT_OVERLAY_LAYER_ID = 34
 _OVERLAY_LAYER_IDS = (_TOP_OVERLAY_LAYER_ID, _BOT_OVERLAY_LAYER_ID)
 
 
+def _ccw_sweep(start_deg: float, end_deg: float) -> float:
+    """The CCW turn from one angle to the other in radians, at most a full
+    one; the same angle twice is a full one."""
+    sweep = (end_deg - start_deg) % 360.0
+    if not math.isfinite(sweep):
+        return 0.0
+    return math.radians(sweep if 1e-7 < sweep < 360.0 - 1e-7 else 360.0)
+
+
 def _arc_polyline(arc) -> list[list[float]]:
     """Tessellate a :class:`RawArc` into an origin-corrected ``[x, y]``
     polyline. Altium stores arc angles in degrees and sweeps CCW; a
     non-positive sweep is wrapped by a full turn."""
     start = math.radians(arc.start_angle_deg)
-    end = math.radians(arc.end_angle_deg)
-    sweep = end - start
-    if sweep <= 1e-9:
-        sweep += 2.0 * math.pi
+    sweep = _ccw_sweep(arc.start_angle_deg, arc.end_angle_deg)
     n = max(2, int(abs(sweep) / math.radians(12.0)) + 1)
     cx, cy, r = arc.center.x, arc.center.y, arc.radius_mm
     return [[cx + r * math.cos(start + sweep * k / n),
@@ -2275,6 +2286,10 @@ def _prjpcb_parameters(prjpcb_path) -> dict[str, str]:
     return out
 
 
+_MAX_OVERLAY_TEXT = 4000            # characters a special string expands to
+_MAX_OVERLAY_CHARS = 500_000        # characters drawn on one board
+
+
 def _special_string_resolver(proj: ExtractedProject):
     """Return ``resolve(text, layer_id) -> str`` that expands Altium PCB
     special strings in free overlay text.
@@ -2325,6 +2340,7 @@ def _special_string_resolver(proj: ExtractedProject):
         if s.startswith("="):
             # Tokens: 'quoted literal' or identifier, joined by '+'.
             parts = []
+            size = 0
             for tok in re.findall(r"'[^']*'|\"[^\"]*\"|[^+\s'\"]+", s[1:]):
                 if tok[0] in "'\"":
                     parts.append(tok[1:-1])
@@ -2333,6 +2349,9 @@ def _special_string_resolver(proj: ExtractedProject):
                 if val is None:
                     return text
                 parts.append(val)
+                size += len(val)
+                if size > _MAX_OVERLAY_TEXT:
+                    return text
             return "".join(parts)
         return text
 
@@ -2448,6 +2467,7 @@ def _build_overlay_records(proj: ExtractedProject, net_name_fn) -> dict:
     # Filled overlay shapes (regions / fills) - logos, white-ink blocks.
     silkscreen.extend(_overlay_region_records(proj))
     resolve = _special_string_resolver(proj)
+    room = _MAX_OVERLAY_CHARS
     for t in proj.texts:
         if (t.layer_id not in _OVERLAY_LAYER_IDS or t.is_designator
                 or t.is_comment or not t.text):
@@ -2455,8 +2475,9 @@ def _build_overlay_records(proj: ExtractedProject, net_name_fn) -> dict:
         # Special strings (.ModifiedDate, ='REV ' + Revision, ...) are
         # expanded first so the drawn text matches Altium's.
         text = resolve(t.text, t.layer_id)
-        if not text:
+        if not text or len(text) > room:
             continue
+        room -= len(text)
         # Stroke-font text is laid out into Altium's own single-stroke
         # geometry (same path as designators); TrueType text ships with
         # empty polylines and the viewer falls back to a label.
@@ -4120,10 +4141,7 @@ def _viewer_records(loaded, enabled, _net_name, per_net_layers, stub_pieces_by_p
             if v.is_arc:
                 arc_count += 1
                 start = math.radians(v.start_angle_deg)
-                end = math.radians(v.end_angle_deg)
-                sweep = end - start
-                if sweep <= 1e-9:
-                    sweep += 2.0 * math.pi
+                sweep = _ccw_sweep(v.start_angle_deg, v.end_angle_deg)
                 steps = max(2, int(abs(sweep) / math.radians(12.0)) + 1)
                 # Vectorised over k - same float64 values as the per-point loop.
                 ks = np.arange(1, steps)

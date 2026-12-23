@@ -31,6 +31,7 @@ log = logging.getLogger(__name__)
 
 # (resolved board path, mtime, size) -> result: the variant list is read on
 # every reload check, and re-parsing a large board each time is wasteful.
+_MAX_VARIANTS = 500
 _CACHE: dict[tuple[str, float, int], ProjectVariants] = {}
 
 
@@ -86,6 +87,10 @@ def read_kicad_variants(path: str | Path) -> ProjectVariants:
             if over:
                 fields[name][ref] = over
 
+    if len(names) > _MAX_VARIANTS:
+        log.warning("%s has %d variants; FYPA reads the first %d",
+                    board.name, len(names), _MAX_VARIANTS)
+        names = names[:_MAX_VARIANTS]
     out: dict[str, Variant] = {}
     for name in names:
         flags = dnp[name]
