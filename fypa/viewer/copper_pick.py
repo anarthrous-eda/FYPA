@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QTextEdit,
 )
 
+from fypa.viewer.display import view_rank
 from fypa.viewer.overlays import _EDITOR_MARKER_HIT_PX
 from fypa.viewer.widgets import _esc
 
@@ -186,13 +187,12 @@ class _CopperPickMixin:
                 phys = visible.get(int(lid))
                 if phys is None:
                     continue
-                rank = self._phys_stackup_rank.get(phys, 1 << 30)
+                rank = view_rank(self, phys)
                 if rank < best_rank:
                     best_rank = rank
                     best = {"kind": kind, "record": rec,
                             "layer_id": int(lid),
                             "net": rec.get("net", "") or ""}
-                break
 
         for bucket_kind, bucket in (("via", md.get("vias") or []),
                                      ("pth", md.get("pths") or [])):

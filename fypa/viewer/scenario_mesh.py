@@ -42,6 +42,7 @@ class ReferenceMesh(_RenderMixin):
         self._layer_probes = []
         self._pump_busy_ui = viewer._pump_busy_ui
         self._layer_render_z = viewer._layer_render_z
+        self._gl_viewer = viewer._gl_viewer
         self._focus_blocks_pick = viewer._focus_blocks_pick
         self._COPPER_THICKNESS_MM = viewer._COPPER_THICKNESS_MM
         self.view_3d_box = viewer.view_3d_box

@@ -130,9 +130,16 @@ def test_rails_eye_keeps_layer_driven_behaviour(viewer) -> None:
     assert not {r.key for r in viewer._gl_viewer.legend} & {"VIA", "PTH"}
 
 
-def test_via_dots_carry_highest_visible_span_layer_z(viewer) -> None:
-    """Dots carry a z so copper above them can hide them (markers not
-    always on top): the highest visible layer their span reaches."""
+def test_span_label_tracks_both_caps_without_reversing_layer_numbers(viewer):
+    viewer._phys_stackup_rank = {"Top": 0, "Bottom": 1}
+    viewer._visible_layers = lambda: ["Top", "Bottom"]
+    viewer._gl_viewer.from_bottom = True
+    label, = viewer._build_via_span_labels({"VCC"})
+    assert (label["text"], label["z"], label["bottom_z"]) == ("1:2", 0.0, -1.6)
+
+
+def test_via_dots_carry_nearest_visible_span_layer_z(viewer) -> None:
+    """Through vias and plated holes stay visible from either face."""
     def _zs(v):
         return sorted(float(z) for g in v._gl_viewer.markers
                       if g.zs is not None and g.world_diameters_mm is not None
@@ -141,6 +148,15 @@ def test_via_dots_carry_highest_visible_span_layer_z(viewer) -> None:
     assert _zs(viewer) == [-1.6, -1.6]          # via + PTH, bottom only
     viewer._update_markers_and_legend(["Top", "Bottom"], ["VCC"])
     assert _zs(viewer) == [0.0, 0.0]            # top reached, so top z
+    viewer._gl_viewer.from_bottom = True
+    viewer._update_markers_and_legend(["Top", "Bottom"], ["VCC"])
+    assert _zs(viewer) == [-1.6, -1.6]
+    viewer._update_markers_and_legend(["Top"], ["VCC"])
+    assert _zs(viewer) == [0.0, 0.0]
+    for key in ("vias", "pths"):
+        viewer._overlay_state[key]["both"]["vis"] = "all"
+    viewer._update_markers_and_legend([], [])
+    assert set(_zs(viewer)) == {-1.6}
 
 
 def test_rails_eye_follows_all_copper_eye(viewer) -> None:

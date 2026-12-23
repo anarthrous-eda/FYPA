@@ -9,6 +9,7 @@ import shapely.geometry as _sg
 import shapely.prepared as _sp
 
 from fypa.altium.extract import via_connected_layers
+from fypa.viewer.display import view_rank
 from fypa.viewer.overlays import _EDITOR_OVERLAY_DIM_ALPHA, _EDITOR_OVERLAY_DIM_BG
 
 
@@ -189,8 +190,7 @@ class _EditorSelectionMixin:
             return None
         hi = self._editor_highlight_nets
         parts: list[np.ndarray] = []
-        # layer_probes is top-first; the combined mesh was built
-        # bottom-first, so iterate reversed to match the xs/ys/tris order.
+        # Probes are stored in the reverse of the mesh's vertex order.
         for p in reversed(layer_probes):
             n = int(p.get("n_vertices", 0))
             if n <= 0:
@@ -243,8 +243,7 @@ class _EditorSelectionMixin:
             return None
 
         parts: list[np.ndarray] = []
-        # layer_probes is top-first; the combined mesh was built
-        # bottom-first, so iterate reversed to match the xs/ys/tris order.
+        # Probes are stored in the reverse of the mesh's vertex order.
         for lp in reversed(layer_probes):
             n = int(lp.get("n_vertices", 0))
             if n <= 0:
@@ -881,13 +880,12 @@ class _EditorSelectionMixin:
             return None
         id_to_phys = {v: k for k, v in self._phys_name_to_layer_id.items()}
         pt = _sg.Point(world_x, world_y)
-        # Walk indexed layers top-first (lowest stackup rank) and return the
+        # Walk indexed layers from the viewing side and return the
         # first STRtree hit - the topmost layer wins, so no candidate below it
         # can improve the pick. O(layers × log polys) instead of a full scan.
         for layer_id in sorted(
             indexed,
-            key=lambda lid: self._phys_stackup_rank.get(
-                id_to_phys.get(lid), 1 << 30),
+            key=lambda lid: view_rank(self, id_to_phys.get(lid)),
         ):
             net = self._named_copper_hit_on_layer(layer_id, pt)
             if net is not None:
@@ -939,21 +937,15 @@ class _EditorSelectionMixin:
         indexed = self._layer_strtrees()
         if not indexed:
             return None
-        # A selected layer is painted on top (2D) and is the layer the user
-        # is focused on, so it wins the pick wherever it has copper under the
-        # point - matching what's drawn above the dimmed others. The stackup
-        # rank still orders everything else, and a selected layer with no
-        # copper here falls back to topmost-stackup exactly as before.
+        # Pick the selected layer first, then work from the viewing side.
         sel = self._selected_layer
         pt = _sg.Point(x, y)
-        # Only visible layers that actually have an index, ordered
-        # (selected-first, then topmost stackup) - first STRtree hit wins.
         candidate_ids = [lid for lid in visible if lid in indexed]
         for layer_id in sorted(
             candidate_ids,
             key=lambda lid: (
                 0 if (sel is not None and visible.get(lid) == sel) else 1,
-                self._phys_stackup_rank.get(visible.get(lid), 1 << 30),
+                view_rank(self, visible[lid]),
             ),
         ):
             net = self._named_copper_hit_on_layer(layer_id, pt)
@@ -972,7 +964,7 @@ class _EditorSelectionMixin:
     def _all_copper_at_point_3d(self, x_px: float, y_px: float
                                 ) -> dict | None:
         """3D variant of :meth:`_all_copper_at_point`. Walks visible
-        all-copper layers top-first, unprojects the cursor pixel onto
+        all-copper layers nearest first, unprojects the cursor pixel onto
         each layer's z plane, and returns the first layer whose copper
         covers the projected point."""
         md = self.metadata
@@ -989,14 +981,13 @@ class _EditorSelectionMixin:
             lid = rec.get("layer_id")
             if lid in visible:
                 by_layer.setdefault(lid, []).append(rec)
-        # Selected layer wins the pick wherever it carries copper under the
-        # cursor (mirrors the 2D variant), else fall back to topmost-stackup.
+        # Prefer an explicit layer selection as in 2D.
         sel = self._selected_layer
         ordered = sorted(
             by_layer.items(),
             key=lambda kv: (
                 0 if (sel is not None and visible[kv[0]] == sel) else 1,
-                self._phys_stackup_rank.get(visible[kv[0]], 1 << 30),
+                view_rank(self, visible[kv[0]]),
             ),
         )
         for layer_id, recs in ordered:

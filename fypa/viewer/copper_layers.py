@@ -23,6 +23,7 @@ from PySide6.QtGui import QColor
 from fypa.gl_mesh_viewer import CopperDraw
 from fypa.viewer import copper_tris as _ct
 from fypa.viewer.copper_triangulator import CopperTriangulator, _FillCache
+from fypa.viewer.display import view_rank
 
 log = logging.getLogger(__name__)
 
@@ -518,11 +519,7 @@ class _CopperLayersMixin:
         draws: list[CopperDraw] = []
         keep: set = set()
         waiting: list[str] = []
-        # Bottom-up: ``_layer_eye2_buttons`` is in panel order (topmost
-        # first); sort by stackup rank descending so the topmost layer is
-        # drawn last, mirroring the heatmap mesh's draw order - that matches
-        # the GL_LEQUAL depth test the before-mesh pass uses in 2D (same z →
-        # later draw wins).
+        # Draw from the far face to the near face, like the heatmap.
         #
         # In 2D the selected layer is forced LAST so it paints on top of
         # the dimmed others (painter's order). In 3D the per-layer z + depth
@@ -535,7 +532,7 @@ class _CopperLayersMixin:
             eye2_buttons,
             key=lambda ne: (
                 (0 if ne[0] == sel_layer else 1) if in_2d else 0,
-                self._phys_stackup_rank.get(ne[0], 1 << 30),
+                view_rank(self, ne[0]),
             ),
             reverse=True,
         ):

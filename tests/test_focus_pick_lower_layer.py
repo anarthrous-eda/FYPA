@@ -105,6 +105,14 @@ def test_without_focus_the_top_pour_wins(viewer):
     assert hit["layer_id"] == TOP
 
 
+def test_bottom_view_picks_nearer_copper_and_near_end_of_via(viewer):
+    viewer._gl_viewer.from_bottom = True
+    assert viewer._primitive_at_point(5.0, 5.0)["record"] is V3_TRACK
+    assert viewer._primitive_at_point(3.0, 5.0)["layer_id"] == INNER
+    viewer._selected_layer = "Top"
+    assert viewer._primitive_at_point(5.0, 5.0)["record"] is GND_POUR
+
+
 def test_focus_picks_the_focused_net_on_a_lower_layer(viewer):
     _focus(viewer, "+3V3")
     hit = viewer._primitive_at_point(5.0, 5.0)

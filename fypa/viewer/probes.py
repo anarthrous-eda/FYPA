@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fypa.viewer.display import _VOLTAGE_DROP_MODE
+from fypa.viewer.display import _VOLTAGE_DROP_MODE, from_bottom
 from fypa.viewer.mesh_geometry import _FastTriSampler
 from fypa.viewer.numeric import _numeric_validator
 from fypa.viewer.overlays import _EDITOR_SCHDOC
@@ -411,11 +411,11 @@ class _ProbeMixin:
         so probe values would be meaningless mid-drag anyway).
 
         2D mode: the signal's (world_x, world_y) is the answer - walk the
-        cached probe list top-first and report the first layer whose
+        cached probe list front-to-back and report the first layer whose
         copper covers it. 3D mode: a single screen pixel maps to a whole
         camera ray, so the same pixel hits different (x, y) at each
         layer's z. We re-unproject per layer using the GL viewer's MVP
-        inverse, and report the topmost layer whose copper covers the
+        inverse, and report the nearest layer whose copper covers the
         ray's intersection with that layer's z plane.
         """
         if QApplication.mouseButtons() != Qt.NoButton:
@@ -835,8 +835,8 @@ class _ProbeMixin:
 
     def _probe_at_point(self, x: float, y: float
                         ) -> tuple[float, dict] | None:
-        """Walk :attr:`_layer_probes` top-first, return ``(value, probe)``
-        for the topmost visible layer whose copper covers (x, y). ``None``
+        """Walk :attr:`_layer_probes` front-to-back, return ``(value, probe)``
+        for the nearest visible layer whose copper covers (x, y). ``None``
         if the cursor is on bare substrate (or off-mesh) on every layer.
         """
         if not self._layer_probes:
@@ -883,7 +883,7 @@ class _ProbeMixin:
     def _probe_at_point_3d(self, x_px: float, y_px: float
                             ) -> tuple[float, dict] | None:
         """3D-mode probe: ray-intersect the camera ray with each visible
-        layer's z plane (top-first) and return the first hit whose copper
+        layer's z plane (nearest first) and return the first hit whose copper
         covers the intersection point. Compensates for perspective so the
         cursor lands on the copper the user is actually looking at,
         regardless of camera angle / vertical-exaggeration."""
@@ -893,8 +893,9 @@ class _ProbeMixin:
         gl = self._gl_viewer
         relief_span = gl.relief_z_span()
         if relief_span <= 0.0:
-            # Flat layers: the top-first walk is also nearest-first.
-            for lp in self._layer_probes:
+            # Orbiting can change the near face without rebuilding the mesh.
+            probes = self._layer_probes
+            for lp in reversed(probes) if from_bottom(self) else probes:
                 if lp.get("prepared_shape") is None:
                     continue
                 z = self._layer_z_for(lp.get("physical", ""))
