@@ -114,7 +114,7 @@ def load_in_background(on_loaded: Callable[[], None]) -> None:
     that calls :func:`finish_loading`."""
     global _thread, _on_loaded
     _on_loaded = on_loaded
-    # Not a daemon: Python must not shut down in the middle of an import.
+    # Not a daemon: see the end of show_launcher().
     _thread = threading.Thread(target=_load, name="FYPA start-up import")
     _thread.start()
 
@@ -148,4 +148,10 @@ def show_launcher() -> int:
     """``FYPA`` with no arguments: the empty launcher."""
     open_log(log_file(), False)
     from fypa.viewer.app import main
-    return main(None) or 0
+    try:
+        return main(None) or 0
+    finally:
+        # Closed straight away: an import can't finish once Python has begun
+        # to shut down. The window is already gone, so nobody waits for this.
+        if _thread is not None:
+            _thread.join()

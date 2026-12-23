@@ -62,6 +62,7 @@ from PySide6.QtWidgets import QMessageBox
 for name in ("critical", "warning", "information"):
     setattr(QMessageBox, name, lambda *a, **k: None)
 seen["exit"] = startup.show_launcher()
+seen["load_error"] = repr(startup.load_error)
 print(json.dumps(seen))
 """
 
@@ -77,6 +78,7 @@ def test_launcher_opens_before_the_rest_is_loaded(tmp_path, use):
     seen = json.loads(out.stdout.splitlines()[-1])
     assert seen["exit"] == 0
     assert seen["at_show"] == []
+    assert seen["load_error"] == "None"
     if use != "quit":
         assert seen["after"] == []
         assert seen["settings"]
