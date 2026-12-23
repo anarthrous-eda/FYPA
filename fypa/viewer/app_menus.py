@@ -25,8 +25,21 @@ from fypa.viewer.theme import _T
 # module-level handlers below back its actions so the behaviour is
 # identical from either window.
 
-# Project home page, shown as a clickable link in the About dialog.
+# FYPA's page on the website and its documentation there: the Help
+# menu and (the page) the About dialog.
+WEBSITE_URL: str = "https://anarthrous-eda.github.io/fypa/"
+WEBSITE_DOCS_URL: str = "https://anarthrous-eda.github.io/fypa/docs/"
+
+# The source repository, shown as a clickable link in the About dialog.
 _GITHUB_URL: str = "https://github.com/anarthrous-eda/FYPA"
+
+
+def open_web_page(parent: QWidget, url: str) -> None:
+    """Open *url* in the default browser; show the address if that fails."""
+    if not QDesktopServices.openUrl(QUrl(url)):
+        QMessageBox.warning(
+            parent, "Open web page",
+            f"Couldn't open the web browser.\n\nThe address is:\n{url}")
 
 
 
@@ -63,8 +76,8 @@ def _open_log_file(parent: QWidget) -> None:
 
 
 def _show_about_dialog(parent: QWidget) -> None:
-    """Help > About - a small themed dialog showing the version and a
-    clickable link to the project's GitHub page."""
+    """Help > About - a small themed dialog showing the version and
+    clickable links to the website and the project's GitHub page."""
     try:
         from fypa.cli import display_version
         fypa_version = display_version()
@@ -98,6 +111,9 @@ def _show_about_dialog(parent: QWidget) -> None:
         f"<p style='color:{t['fg_muted']}; margin:2px 0;'>"
         f"altium-monkey {altium_monkey_version()}</p>"
         f"<p style='margin:12px 0 2px 0;'>"
+        f"<a href='{WEBSITE_URL}' style='color:{t['accent']};'>{WEBSITE_URL}</a>"
+        "</p>"
+        f"<p style='margin:2px 0;'>"
         f"<a href='{_GITHUB_URL}' style='color:{t['accent']};'>{_GITHUB_URL}</a>"
         "</p>"
         "</div>"
@@ -195,11 +211,24 @@ def _build_design_menu(window) -> None:
 
 
 def _build_help_menu(window) -> None:
-    """Add a Help menu (Open Log / Check for updates / About) to *window*'s menu bar.
+    """Add a Help menu (FYPA website / Online documentation / Open Log /
+    Check for updates / About) to *window*'s menu bar.
 
     Shared by :class:`LauncherWindow` and :class:`PdnViewer` so both show
     the same Help entries immediately after their File menu."""
     help_menu = window.menuBar().addMenu("&Help")
+
+    website = QAction("FYPA &website", window)
+    website.setStatusTip(f"Open {WEBSITE_URL} in your web browser.")
+    website.triggered.connect(lambda: open_web_page(window, WEBSITE_URL))
+    help_menu.addAction(website)
+
+    web_docs = QAction("Online &documentation", window)
+    web_docs.setStatusTip(f"Open {WEBSITE_DOCS_URL} in your web browser.")
+    web_docs.triggered.connect(lambda: open_web_page(window, WEBSITE_DOCS_URL))
+    help_menu.addAction(web_docs)
+
+    help_menu.addSeparator()
 
     open_log = QAction("Open &Log", window)
     open_log.setStatusTip(
@@ -219,6 +248,6 @@ def _build_help_menu(window) -> None:
     help_menu.addAction(updates)
 
     about = QAction("&About", window)
-    about.setStatusTip("Version information and a link to the project page.")
+    about.setStatusTip("Version information, and links to the website and the source code.")
     about.triggered.connect(lambda: _show_about_dialog(window))
     help_menu.addAction(about)

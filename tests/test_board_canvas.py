@@ -273,9 +273,88 @@ def test_realistic_board_keeps_board_features_and_shows_progress(monkeypatch):
                  for lab in w.overlay_list.itemWidget(w.overlay_list.item(i)).findChildren(QLabel)}
         assert {"Pads", "Overlay", "Solder mask", "Designators"} <= names
         assert not names & {"Components", "Board outline"}
+        assert c.gl._lit.draws[0].nz == 1
+        c.cube.flip.click()
+        assert c.gl._lit.draws[0].nz == -1
+        assert c.gl._lit._camera(c.gl)["back"][2] == -1
         c.toggle_realistic()
         assert not w._overlay_realistic
+        assert c.gl.from_bottom
     finally:
         w._shutdown_copper_layers()
+        w.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+def test_board_turn_button_and_visible_layer_picking(monkeypatch):
+    pytest.importorskip("PySide6")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("FYPA_COPPER_BACKGROUND", "0")
+    from PySide6.QtCore import QCoreApplication, QEvent, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    from fypa.viewer import prefs
+    from fypa.viewer.view_cube import _HOME
+    from fypa.viewer.window import PdnViewer
+    from fypa.lean_solution import LeanLayer
+    from shapely.geometry import Polygon
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(prefs, "view_option", lambda name, default=False: default)
+    monkeypatch.setattr(prefs, "save_view_option", lambda *a: None)
+    xy = np.array([[0., 0.], [50., 0.], [50., 40.], [0., 40.]])
+    faces = np.array([[0, 1, 2], [0, 2, 3]], np.int32)
+    layers, fields, stack = [], [], []
+    for name, lid, voltage in (("Top", 1, 1.0), ("Bottom", 32, 0.8)):
+        layers.append(LeanLayer(name + "|VCC", 10., Polygon(xy), lid))
+        fields.append(LeanLayerSolution([xy], [faces], [np.full(4, voltage)], [np.ones(2)]))
+        stack.append({"name": name, "layer_id": lid, "copper_thickness_mm": 0.035,
+                      "dielectric_thickness_mm": 1.53 if lid == 1 else 0.0,
+                      "copper_thickness_mil": 1.378, "copper_thickness_oz": 1.,
+                      "sheet_conductance_S": 10., "sheet_resistance_milliohm_per_sq": 100.})
+    sol = LeanSolution(LeanProblem(layers), fields, {})
+    md = {"directives": [{"role": "SOURCE", "designator": "J1",
+                          "terminals": {"P": {"requested_net": "VCC", "pins": []}}}],
+          "stackup": stack}
+    w = PdnViewer(sol, metadata=md)
+    try:
+        c = w._canvas
+        gl, cube, turn = c.gl, c.cube, c.cube.flip
+        gl.resize(600, 420)
+        w._render()
+        assert cube.isHidden() and not turn.isHidden()
+        assert turn.size() == _HOME.size().toSize()
+        assert turn.toolTip() == "View from bottom"
+        assert w._probe_at_point(25, 20)[1]["physical"] == "Top"
+        order = w._visible_layers()
+        pos = turn.pos()
+        QTest.mouseClick(turn, Qt.MouseButton.LeftButton)
+        assert turn.isChecked() and turn.toolTip() == "View from top"
+        assert w._visible_layers() == order
+        assert w._probe_at_point(25, 20)[1]["physical"] == "Bottom"
+        w._selected_layer = "Top"
+        w._render()
+        assert w._layer_render_z("Top") < w._layer_render_z("Bottom")
+        assert w._probe_at_point(25, 20)[1]["physical"] == "Top"
+        w._selected_layer = None
+        w.view_3d_box.setChecked(True)
+        assert turn.pos() == pos and not cube.isHidden()
+        assert turn.x() == cube.x() + _HOME.x()
+        assert gl.from_bottom
+        x, y = gl.width() / 2, gl.height() / 2
+        assert w._probe_at_point_3d(x, y)[1]["physical"] == "Bottom"
+        gl.set_standard_view("top", animate=False)
+        assert not turn.isChecked()
+        assert w._probe_at_point_3d(x, y)[1]["physical"] == "Top"
+        turn.click()
+        assert gl.from_bottom
+        w.view_3d_box.setChecked(False)
+        assert turn.pos() == pos and cube.isHidden()
+        assert gl.from_bottom and not turn.isHidden()
+        turn.click()
+        assert not gl.from_bottom
+    finally:
+        w._shutdown_copper_layers()
+        app.removeEventFilter(w)
         w.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)

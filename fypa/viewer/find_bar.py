@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fypa.viewer.display import view_rank
 from fypa.viewer.theme import _T
 from fypa.viewer.widgets import _ClickAbsorbingPanel
 
@@ -518,7 +519,7 @@ class _FindPartMixin:
         the same)."""
         lids = [int(lid) for lid in rec.get("layer_ids") or []]
         visible = self._visible_all_copper_layer_ids()
-        shown = [(self._phys_stackup_rank.get(visible[lid], 1 << 30), lid)
+        shown = [(view_rank(self, visible[lid]), lid)
                  for lid in lids if lid in visible]
         if shown:
             return min(shown)[1]

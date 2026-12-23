@@ -6,7 +6,7 @@ from PySide6.QtGui import QKeySequence, QShortcut
 
 from fypa.via_kinds import BOARD_VIA_KINDS, via_record_kind
 from fypa.viewer.diagnostics import _apply_mesh_failure_highlights
-from fypa.viewer.display import _build_cmap_lut, _VIA_CURRENT_MODE
+from fypa.viewer.display import _build_cmap_lut, _VIA_CURRENT_MODE, from_bottom
 from fypa.viewer.overlays import _rec_slot_tuple
 
 
@@ -227,15 +227,16 @@ class _ViewportMixin:
             # marker dot / cylinder cap, with room for a 2-digit:2-digit
             # label on 10+ layer stacks.
             height_mm = max(0.05, 0.55 * diam)
-            # Anchor at the via's top cap so a buried via (e.g. L2:L7)
-            # still gets its label sitting on the visible cylinder, not
-            # floating above the topmost copper layer.
-            top_phys = start_phys if start_rank <= end_rank else end_phys
-            z_top = self._layer_z_for(top_phys) if top_phys else 0.0
+            # Keep the span text in stack order while its anchor follows
+            # the near end of the cylinder as the camera turns.
+            top_phys, bottom_phys = start_phys, end_phys
+            if start_rank > end_rank:
+                top_phys, bottom_phys = end_phys, start_phys
             labels.append({
                 "x": x,
                 "y": y,
-                "z": z_top,
+                "z": self._layer_z_for(top_phys) if top_phys else 0.0,
+                "bottom_z": self._layer_z_for(bottom_phys) if bottom_phys else 0.0,
                 "text": text,
                 "color": "#ffffff",
                 "height_mm": height_mm,
@@ -597,16 +598,13 @@ class _ViewportMixin:
         rank = self._phys_stackup_rank.get(phys, 0)
         return -rank * self._LAYER_Z_SPACING_MM
 
-    # World-z to bump the selected layer above the topmost physical layer
-    # in 2D. The 2D ortho near/far is ±1e6 mm, so this has miles of
-    # headroom against clipping; one full layer pitch keeps it clearly
-    # above the stack without breaking the user's depth intuition.
+    # Distance in front of the visible face for the selected layer in 2D.
     _SELECTED_LAYER_2D_LIFT_MM: float = 1.0
 
     def _layer_render_z(self, phys: str) -> float:
         """Effective world-z used for GL submission. In 2D mode the
-        selected (active) physical layer is bumped above the topmost
-        layer so the GL_LEQUAL depth test makes it paint above every
+        selected (active) physical layer is brought in front of the stack
+        so the GL_LEQUAL depth test makes it paint above every
         other layer regardless of its real stackup position; everywhere
         else (3D mode, or no selection) this is identical to
         :meth:`_layer_z_for`. Keeping the physical z untouched in 3D is
@@ -615,6 +613,9 @@ class _ViewportMixin:
         if (phys == getattr(self, "_selected_layer", None)
                 and getattr(self, "view_3d_box", None) is not None
                 and not self.view_3d_box.isChecked()):
+            if from_bottom(self):
+                bottom = self._layer_z_for(self._physicals[-1]) if self._physicals else 0.0
+                return bottom - self._SELECTED_LAYER_2D_LIFT_MM
             top_z = (self._layer_z_for(self._physicals[0])
                      if self._physicals else 0.0)
             return top_z + self._SELECTED_LAYER_2D_LIFT_MM

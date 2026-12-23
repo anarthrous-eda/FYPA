@@ -441,6 +441,10 @@ class BoardScene(QObject):
             w.layer_spacing_label.hide()
             w.layer_spacing_slider.hide()
         factor = 1 if board else w.layer_spacing_slider.value()
+        bottom_z = -depth if board else (
+            w._layer_z_for(w._physicals[-1]) if w._physicals else 0.0
+        )
+        gl.set_board_bottom_z(bottom_z)
         if gl._vertical_exaggeration != factor:
             gl.set_vertical_exaggeration(factor)
         keys, draws = [], []
@@ -457,15 +461,10 @@ class BoardScene(QObject):
             gl.clear_board_outline()
             w._overlay_geom_sig = None
             keys = board.push(gl, self.token, depth if three else None)
-            bottom = bool(
-                len(stack) > 1
-                and (w._selected_layer or next(iter(w._visible_layers()), None))
-                == stack[-1]["name"]
-            )
             sides = (
                 [("top", None, 0.0), ("bottom", None, -depth)]
                 if three
-                else [("bottom" if bottom else "top", None, 0.0)]
+                else [("bottom" if gl.from_bottom else "top", None, 0.0)]
             )
             # Board Features' realistic rows say what is drawn and how.
             drills = {(key, kind) for side, _, _ in sides

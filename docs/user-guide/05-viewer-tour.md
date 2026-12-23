@@ -768,6 +768,10 @@ bottom of the window.
   go back to the CPU. See [CUDA setup](../solve-cuda.md) for details.
 - **Help** - built-in cheatsheet of hotkeys and gestures.
 
+The **Help** menu, in the menu bar, opens the [FYPA
+website](https://anarthrous-eda.github.io/fypa/) and its online
+documentation in your web browser.
+
 ## 5.10 The Board tab
 
 The viewport itself lives in a tab called *Board*; after a solve the
