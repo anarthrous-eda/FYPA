@@ -305,15 +305,10 @@ def test_settings_round_trip_drops_unknown_values():
 # --- end to end on Sandbox ---------------------------------------------------------
 
 @pytest.fixture(scope="module")
-def sandbox_solve(tmp_path_factory):
-    pytest.importorskip("altium_monkey")
-    if not PRJPCB.exists():
-        pytest.skip(f"example design not present: {PRJPCB}")
-    from fypa.cli import _load_solution_pickle, main
+def sandbox_solve(sandbox_solution_file):
+    from fypa.cli import _load_solution_pickle
 
-    out = tmp_path_factory.mktemp("report") / "sandbox.pkl"
-    assert main(["solve", str(PRJPCB), str(out)]) == 0
-    return _load_solution_pickle(out)
+    return _load_solution_pickle(sandbox_solution_file)
 
 
 @pytest.fixture(scope="module")

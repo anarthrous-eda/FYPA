@@ -23,6 +23,8 @@ on:
 # publish runs none of it.
 permissions:
   contents: read
+  # Needed to see whether CI already passed on the tagged commit.
+  actions: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -55,13 +57,45 @@ jobs:
         # PyInstaller, the spacemouse extra ships pynavlib in the bundle.
         run: uv sync --group build --extra spacemouse
 
-      # Tag pushes don't trigger ci.yml (it filters on branches), so run the
-      # same lint + test gate here rather than shipping an untested build.
+      # A tag normally sits on a commit that was pushed to main, which ci.yml
+      # has linted and tested, or is still testing: use that result. Without a
+      # pass for this exact commit, run the gate here rather than shipping an
+      # untested build.
+      - name: Look for a CI pass on this commit
+        id: ci
+        timeout-minutes: 45
+        # Any trouble here only means the tests run below.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $url = "repos/$env:GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$env:GITHUB_SHA&event=push&branch=main&per_page=1"
+          while ($true) {
+            $json = gh api $url
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $run = ($json | ConvertFrom-Json).workflow_runs | Select-Object -First 1
+            if (-not $run) { "No CI run for $env:GITHUB_SHA on main: testing here."; break }
+            if ($run.status -eq 'completed') {
+              "CI finished with '$($run.conclusion)': $($run.html_url)"
+              if ($run.conclusion -eq 'success') { "passed=true" >> $env:GITHUB_OUTPUT }
+              break
+            }
+            "CI is still running: $($run.html_url)"
+            Start-Sleep -Seconds 30
+          }
+
       - name: Lint (ruff)
+        if: steps.ci.outputs.passed != 'true'
         run: uv run ruff check .
 
       - name: Test (pytest)
+        if: steps.ci.outputs.passed != 'true'
         run: uv run pytest
+
+      - name: Test what CI skips (SpaceMouse)
+        # CI does not install the spacemouse extra, so it skips these.
+        if: steps.ci.outputs.passed == 'true'
+        run: uv run pytest tests/test_spacemouse_nav.py
 
       - name: Stamp version from tag
         # The built exe reports the release version instead of the source-tree

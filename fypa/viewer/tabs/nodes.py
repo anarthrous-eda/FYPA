@@ -62,6 +62,10 @@ class _NodesTabMixin:
     )
 
     _NODES_HEADER_TOOLTIPS: dict[str, str] = {
+        "Voltage (V)": "Solved voltage, on the same reference as the Board's "
+                       "Voltage heatmap: the net's own source return pin, or "
+                       "the global 0 V point with \"Reference to source "
+                       "return\" off.",
         "Min V (V)": "Lowest voltage the pin accepts: a sink's PDN_MIN_V, or "
                      "the input a regulator needs (its output plus dropout, "
                      "or PDN_VIN_MIN).",
@@ -647,7 +651,10 @@ class _NodesTabMixin:
         """Build one row per directive-terminal node with V / drop / |J| / P.
 
         The sampling lives in :func:`fypa.solution_sampling.compute_node_rows`
-        so the design report reads exactly the numbers this table shows.
+        so the design report reads the same solved pins as this table.
+        While "Reference to source return" is on, the voltages (and the
+        margins worked out from them) take the same per-net offset as the
+        Board's Voltage heatmap, so a pin reads the same in both.
         """
         if self.metadata is None:
             return []
@@ -655,4 +662,21 @@ class _NodesTabMixin:
         return compute_node_rows(
             SolutionSampler(self.solution, self.metadata),
             self._rail_to_members,
+            self._source_return_offsets() if self._source_ref_on() else None,
         )
+
+    def _source_ref_on(self) -> bool:
+        """Whether voltages are shown relative to each net's source return
+        (the "Reference to source return" box, on by default)."""
+        box = getattr(self, "src_ref_box", None)
+        return box is None or box.isChecked()
+
+    def _on_source_ref_toggled(self, _checked: bool) -> None:
+        """Rebuild the node rows on the new voltage reference. The Results
+        bar picks the new rows up in the render that follows."""
+        if getattr(self, "_nodes_rows_cache", None) is None:
+            return                      # never built - the next build is right
+        self._nodes_rows_cache = None
+        self._init_nodes_warn_count()
+        if getattr(self, "_nodes_table_populated", False):
+            self._populate_nodes_table()

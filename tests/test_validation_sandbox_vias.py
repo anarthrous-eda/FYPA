@@ -41,17 +41,12 @@ LOAD_CURRENT_A = 1.0
 
 
 @pytest.fixture(scope="module")
-def solved(tmp_path_factory):
+def solved(sandbox_solution_file):
     """``(via rows, metadata)`` of the Sandbox solved at the default settings."""
-    pytest.importorskip("altium_monkey")
-    if not PRJPCB.exists():
-        pytest.skip(f"example design not present: {PRJPCB}")
-    from fypa.cli import _load_solution_pickle, main
+    from fypa.cli import _load_solution_pickle
     from fypa.solution_sampling import SolutionSampler, compute_via_rows
 
-    out = tmp_path_factory.mktemp("vias") / "sandbox.pkl"
-    assert main(["solve", str(PRJPCB), str(out)]) == 0
-    solution, metadata = _load_solution_pickle(out)
+    solution, metadata = _load_solution_pickle(sandbox_solution_file)
     assert metadata is not None
     return compute_via_rows(SolutionSampler(solution, metadata)), metadata
 

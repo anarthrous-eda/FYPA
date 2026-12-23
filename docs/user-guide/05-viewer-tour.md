@@ -618,7 +618,11 @@ REGULATOR / SERIES directive). Columns:
 
 - **Designator / Pad** - which part, which pad.
 - **Net** - the net this pin connects to.
-- **V** - the solved voltage at this pin.
+- **V** - the solved voltage at this pin, on the same reference as the
+  Board's Voltage heatmap and Results bar. With *Reference to source
+  return* on (the default) that is the return pin of the net's own
+  source; with it off, the board's single global 0 V point. *V low*,
+  *V high*, *Margin* and *Status* follow it. *Drop* is the same either way.
 - **Min V**, **Max V**, **Margin**, **Status** - populated for SINK
   pins that carry a `PDN_MIN_V` or `PDN_MAX_V` value
   (see [Section 1.3](01-sources-and-sinks.md#optional-pdn_min_v--minimum-acceptable-voltage-at-the-sink)),

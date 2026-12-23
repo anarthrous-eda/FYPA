@@ -14,8 +14,9 @@ The workflow fires on any pushed tag matching `v*` and runs on
 | Step | Detail |
 |------|--------|
 | Sync deps | `uv sync --group build --extra spacemouse` - adds PyInstaller, and ships `pynavlib` in the bundle |
-| Lint | `uv run ruff check .` |
-| Test | `uv run pytest` |
+| Look for a CI pass | Asks GitHub whether `ci.yml` passed on this exact commit after its push to `main`, and waits if it is still running |
+| Lint | `uv run ruff check .` - skipped after a CI pass |
+| Test | `uv run pytest` - after a CI pass, only the SpaceMouse tests, which CI skips because it doesn't install `pynavlib` |
 | Stamp the version | `packaging/release_version.py tag` rewrites `__version__` in `fypa/cli.py` to the tag, **in the runner only** - nothing is committed back. It stops on a tag that is not a version |
 | Build | `uv run pyinstaller packaging/FYPA.spec`, which also copies the example designs listed in `fypa/examples.py` into `dist/FYPA/ExampleDesigns` and fails if one is missing |
 | Stage the README | Copies `README.md` into `dist/FYPA/` so it travels with the bundle |
@@ -26,9 +27,10 @@ The workflow fires on any pushed tag matching `v*` and runs on
 The last two run in a second job. It is the only one that may write to the
 repository, and it runs none of the repository's code.
 
-Tag pushes do **not** trigger `ci.yml` (it filters on branches), which is why
-the release workflow re-runs the lint + test gate itself rather than shipping
-an untested build.
+Tag pushes do **not** trigger `ci.yml` (it filters on branches). A tag on a
+commit that passed CI on `main` uses that result. For any other commit, or when
+CI failed or GitHub can't be asked, the release workflow runs the lint + test
+gate itself rather than shipping an untested build.
 
 ## 1. Pre-flight
 
