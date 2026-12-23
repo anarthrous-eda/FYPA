@@ -417,9 +417,10 @@ class LitSurfacePass:
             x0, x1, y0, y1 = viewer.view_range()
             dist = 1.5 * max(x1 - x0, y1 - y0, 1e-3)
             target = np.array([(x0 + x1) / 2, (y0 + y1) / 2, 0.0])
-            back = np.array([0.0, 0.0, 1.0])
+            sign = -1.0 if viewer.from_bottom else 1.0
+            back = np.array([0.0, 0.0, sign])
             up = np.array([0.0, 1.0, 0.0])
-            right = np.array([1.0, 0.0, 0.0])
+            right = np.array([sign, 0.0, 0.0])
             eye = target + back * dist
             ortho = True
         # A headlight, a little up and to the left: whichever face is toward

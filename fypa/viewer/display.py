@@ -12,6 +12,19 @@ from fypa.lean_solution import current_density_power
 from fypa.viewer.display_defaults import _DISPLAY_PERCENTILE_HIGH, _VIA_CURRENT_WARN_A  # noqa: F401 - re-exported
 
 
+def from_bottom(viewer) -> bool:
+    """Headless views without a camera keep the physical stack order."""
+    return getattr(getattr(viewer, "_gl_viewer", None), "from_bottom", False)
+
+
+def view_rank(viewer, physical: str | None) -> int:
+    """Nearest layer first, leaving the physical stack and layer IDs intact."""
+    rank = viewer._phys_stackup_rank.get(physical)
+    if rank is None:
+        return 1 << 30
+    return -rank if from_bottom(viewer) else rank
+
+
 # Modes the viewer offers. Each is (label, unit, derive_fn). The derive_fn
 # takes (tris, potentials, power_density, conductance, n_verts, sigma) and
 # returns a numpy array of values per vertex.

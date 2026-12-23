@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor
 
 from fypa.viewer import copper_tris as _copper_tris
 from fypa.viewer.display import (
+    from_bottom,
     _build_cmap_lut,
     _build_neutral_cmap_lut,
     _VIA_CURRENT_MODE,
@@ -750,10 +751,8 @@ class _MarkerOverlayMixin:
                 z, extrude_sign = _z_for_bar(phys1, phys2)
             else:
                 z, extrude_sign = 0.0, 1.0
-            # Route this bar's triangles to the right batch. In 2D the
-            # bottom-side bar must draw under the mesh so the bottom
-            # copper covers it; all others go over the mesh as usual.
-            if not in_3d and _bar_is_on_bottom(phys1, phys2):
+            # Only bars on the far face sit behind the 2D copper.
+            if not in_3d and _bar_is_on_bottom(phys1, phys2) != from_bottom(self):
                 pos_chunks = under_pos_chunks
                 col_chunks = under_col_chunks
             else:

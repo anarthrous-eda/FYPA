@@ -261,6 +261,10 @@ no one set of properties applies across roles.</p>
   <li><b>Show cursor tooltip</b> - a small tooltip follows the
     mouse, showing the value of the current mode at that point along
     with the net and layer. Same info as the probe bar under the plot.</li>
+  <li><b>Flip board</b> - click the curved arrow over the board in the
+    bottom-right corner to look from the other side. It turns blue when
+    you are looking from below. In 3D it sits below Home. The same side
+    stays in view when you switch between 2D and 3D.</li>
   <li><b>3D view</b> - perspective view of the stacked layers
     with via cylinders. A <i>3D view</i> tag in the bottom-right corner
     of the plot shows while it is on, since 3D opens looking straight

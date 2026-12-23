@@ -122,10 +122,14 @@ def test_3d_blocks_cover_both_faces_and_reuse_the_prism():
     block_tris = tris[b["t0"]:b["t0"] + b["n_tris"]]
     assert np.array_equal(b["used"] + b["v0"], np.unique(block_tris))
     cached = dict(stub._prism_tris_cache)
-    # A selection change rebuilds the batch (draw order changes) but not
-    # the per-layer prism topology.
+    # In 3D neither selecting a layer nor turning the camera reorders the
+    # uploaded geometry.
+    from types import SimpleNamespace
     stub._selected_layer = "L2"
-    _build(stub, ["L1", "L2", "L3"])
+    stub._gl_viewer = SimpleNamespace(from_bottom=True)
+    xs2, _, _, _, tris2, probes, _ = _build(stub, ["L1", "L2", "L3"])
+    assert xs2 is xs and tris2 is tris
+    assert [p["physical"] for p in probes] == ["L1", "L2", "L3"]
     assert all(stub._prism_tris_cache[k] is v for k, v in cached.items())
 
 

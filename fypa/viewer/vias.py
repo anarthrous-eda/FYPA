@@ -7,7 +7,9 @@ import numpy as np
 from fypa.gl_mesh_viewer import LegendRow, MarkerGroup
 from fypa.via_kinds import via_layer_span, via_record_kind
 
-from fypa.viewer.display import _build_cmap_lut, _VIA_CURRENT_MODE, _VOLTAGE_DROP_MODE
+from fypa.viewer.display import (
+    _build_cmap_lut, _VIA_CURRENT_MODE, _VOLTAGE_DROP_MODE, from_bottom,
+)
 from fypa.viewer.mesh_geometry import (
     _apply_alpha,
     _generate_disk_cap,
@@ -137,17 +139,14 @@ class _ViaRenderMixin:
         return out
 
     def _via_span_layer_ids(self, key: str) -> set[int]:
-        """The distinct top-of-span layer ids of ``metadata[key]`` (``"vias"``
-        / ``"pths"``). Asking the per-layer position collectors once per id
-        with the rail filter off visits every site, since each site's span
-        holds its own top layer - that is how a row's show-everywhere eye
-        reaches every via / PTH regardless of the layer eyes."""
+        """Layer ids at the near ends of the spans for the show-all eye."""
+        near_end = max if from_bottom(self) else min
         out: set[int] = set()
         for rec in (self.metadata or {}).get(key) or []:
             ls = rec.get("layer_start")
             le = rec.get("layer_end")
             if ls is not None and le is not None:
-                out.add(min(ls, le))
+                out.add(near_end(ls, le))
         return out
 
     def _push_via_cylinders(self, phys_list: list[str],
@@ -979,8 +978,9 @@ class _ViaRenderMixin:
         if vmax <= vmin:
             vmax = vmin + 1e-12
         n_buckets = max(2, int(self._VIA_CURRENT_BUCKETS))
-        # Drawn z per visible layer: a dot's z (for marker occlusion) is the
-        # highest visible layer of its span, else its span top.
+        # The nearest visible layer of the span, else its near end.
+        bottom = from_bottom(self)
+        near_z = min if bottom else max
         id_to_phys = {v: k for k, v in self._phys_name_to_layer_id.items()}
         lid_z = {lid: self._layer_render_z(p) for lid, p in id_to_phys.items()}
         # bucket -> list of (x, y, diameter_mm, z)
@@ -1028,7 +1028,7 @@ class _ViaRenderMixin:
             )
             span_z = [lid_z[lid] for lid in target_layer_ids
                       if lo <= lid <= hi and lid in lid_z]
-            z = max(span_z) if span_z else lid_z.get(lo, 0.0)
+            z = near_z(span_z) if span_z else lid_z.get(hi if bottom else lo, 0.0)
             buckets.setdefault(bucket, []).append((x, y, diameter_mm, z))
         groups: list[MarkerGroup] = []
         lut_max = lut.shape[0] - 1
@@ -1378,13 +1378,10 @@ class _ViaRenderMixin:
                 # to the real footprint. The GL viewer floors the drawn
                 # size at _VIA_MARKER_MIN_PX so vias stay visible when
                 # zoomed out.
-                # Each dot's z (for marker occlusion) is the drawn z of the
-                # highest layer it was collected on: with the layer eyes
-                # that is the highest visible layer of its span, so copper
-                # hides it only above every layer it reaches. The
-                # show-everywhere eye collects at the span top, then any
-                # drawn layer in the span raises it (the 2D selected-layer
-                # lift included).
+                # Keep the nearest drawn z of each via or plated hole. Only
+                # copper in front of its span can obscure it on either face.
+                bottom = from_bottom(self)
+                near_z = min if bottom else max
                 drawn_ids = target_layer_ids | copper_layer_ids
                 lid_z = {lid: self._layer_render_z(id_to_phys[lid])
                          for lid in (drawn_ids
@@ -1400,7 +1397,7 @@ class _ViaRenderMixin:
                         if cur is None:
                             if not raise_only:
                                 pts[(x_, y_)] = (val, z)
-                        elif z > cur[1]:
+                        elif (z < cur[1] if bottom else z > cur[1]):
                             pts[(x_, y_)] = (cur[0], z)
 
                 def _add_via_markers(via_pts, via_rgb, *, swipe_side=None):
@@ -1492,7 +1489,7 @@ class _ViaRenderMixin:
                                 show = set(span) & (drawn_ids if via.net in rail_members else copper_layer_ids)
                                 if g_vis != "all" and not show:
                                     continue
-                                z = max((lid_z.get(lid, 0.) for lid in show), default=0.)
+                                z = near_z((lid_z.get(lid, 0.) for lid in show or span), default=0.)
                                 left[via.x_mm, via.y_mm] = self._via_marker_diameter_mm(rec), z
                             _add_via_markers(left, via_rgb, swipe_side="left")
                     _add_via_markers(via_pts, via_rgb)

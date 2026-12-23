@@ -14,6 +14,7 @@ from matplotlib.tri import Triangulation
 
 from fypa.viewer.diagnostics import _apply_mesh_failure_highlights
 from fypa.viewer.display import (
+    view_rank,
     BOARD_MODES, temperature_values,
     _build_cmap_lut,
     _COPPER_ROI_MODE,
@@ -440,9 +441,8 @@ class _RenderMixin:
         the GPU, and ALSO build per-(physical_layer, net) CPU-side
         interpolators for the hover probe and Voltage Drop reference.
 
-        Drawing order is BOTTOM-to-TOP of the stackup, so the topmost
-        checked layer is rendered last and sits visually on top of any
-        lower layers it overlaps with.
+        The face nearest the viewer is drawn last. The panel and the
+        physical stack keep their original order.
 
         Returns ``(xs, ys, zs, vs, triangles, layer_probes)``. ``zs`` is
         per-vertex z (pre-exaggeration mm; the GLMeshViewer applies its
@@ -451,22 +451,21 @@ class _RenderMixin:
         ``layer_probes`` is a list of dicts (one per visible (phys, net))
         with keys ``physical``, ``net``, ``layer_id``, ``triangulation``,
         ``interpolator``, ``values`` (numpy float64), ``prepared_shape``.
-        The list is in TOP-FIRST order so the probe can walk it and
-        report the topmost layer whose copper sits under the cursor.
+        The list is in front-to-back order for picking in 2D.
         """
         members = self._effective_rail_members(rail_names)
-        # BOTTOM-first for GPU draw order (topmost rendered last → on top).
-        # A "selected" physical layer is forced to the very end of the
-        # batch so it paints above every other layer regardless of stackup
-        # rank - that's the whole point of the layer-row selection.
-        #
+        # In 2D draw the selected layer last. Keep the 3D buffer in fixed
+        # bottom-to-top order so orbiting can reverse the draw runs without
+        # rebuilding or uploading the mesh.
+        three = self.view_3d_box.isChecked()
+        sel = None if three else self._selected_layer
+
         # The batch holds EVERY physical layer of the selected rails, not
         # just the visible ones: a hidden layer's vertices stay uploaded and
         # its triangles are simply left out of the draw (see
         # ``_mesh_blocks`` / GLMeshViewer.set_mesh_draw_ranges). Toggling a
         # layer's eye then changes neither the geometry nor this cache's
         # signature, so nothing is rebuilt or re-uploaded.
-        sel = self._selected_layer
         visible = set(phys_list)
         all_phys = [name for name, _eye in
                     getattr(self, "_layer_eye_buttons", [])]
@@ -475,7 +474,7 @@ class _RenderMixin:
             all_phys,
             key=lambda p: (
                 0 if p == sel else 1,
-                self._phys_stackup_rank.get(p, 1 << 30),
+                self._phys_stackup_rank.get(p, 1 << 30) if three else view_rank(self, p),
             ),
             reverse=True,
         )
@@ -488,14 +487,11 @@ class _RenderMixin:
         # mesh shader's neutral attribute so the "Grey no current copper"
         # toggle can grey dead-end islands. Each piece is mesh-uniform.
         nc_parts: list[np.ndarray] = []
-        # layer_probes is ordered TOP-FIRST so the hover probe naturally
-        # reports the visually-topmost layer when copper overlaps.
         layer_probes: list[dict] = []
         # In 3D mode extrude each layer's flat mesh into a thin prism so
         # the copper has visible thickness from oblique angles. 2D mode
         # keeps the flat mesh as-is (no perf hit on the common path).
-        extrude_3d = (self.view_3d_box.isChecked()
-                      and self._COPPER_THICKNESS_MM > 0.0)
+        extrude_3d = three and self._COPPER_THICKNESS_MM > 0.0
         # Shorted sections switched off in the Rails control (HS_SNS within
         # +12V): their triangles are dropped from the merged net's mesh.
         hidden_sections = self._merged_hidden_sections()
@@ -650,7 +646,7 @@ class _RenderMixin:
                     "tri_keep": tri_keep,
                 })
         self._mesh_blocks = blocks
-        # Reverse to put topmost layer first in the probe walk order.
+        # Front first in 2D, physical top first in 3D.
         layer_probes.reverse()
 
         # Values are always freshly concatenated (they track the active mode).
@@ -1797,22 +1793,25 @@ class _RenderMixin:
                                       data_bounds=self._data_bounds,
                                       zs=zs.astype(np.float32))
             self._last_mesh_upload = (xs_arr, ys_arr, tris_arr, zs)
-        # Which layers of the uploaded batch to draw: one index run per
-        # visible block, neighbours merged. This - not a re-upload - is all
-        # a layer eye changes.
+        # Keep layer boundaries in 3D so transparent layers can blend in
+        # either direction as the camera orbits. Merge adjacent runs in 2D.
+        three = self.view_3d_box.isChecked()
         firsts: list[int] = []
         counts: list[int] = []
         split = None
+        previous_layer = None
         for b in vis_blocks:
             first, count = 3 * b["t0"], 3 * b["n_tris"]
             boundary = swipe and split is None and b.get("scenario")
             if boundary:
                 split = len(firsts)
-            if not boundary and firsts and firsts[-1] + counts[-1] == first:
+            same_layer = not three or previous_layer == b["physical"]
+            if same_layer and not boundary and firsts and firsts[-1] + counts[-1] == first:
                 counts[-1] += count
             else:
                 firsts.append(first)
                 counts.append(count)
+            previous_layer = b["physical"]
         if getattr(self, "_canvas", None):
             self._canvas.set_field(vis_blocks, vs_arr, unit)
         self._gl_viewer.set_mesh_draw_ranges(firsts, counts)

@@ -7,7 +7,7 @@ Clicking a face turns the camera to look at that face (the standard views:
 Top, Bottom, Front, Back, Left, Right). Clicking near an edge looks along
 the edge's diagonal, and near a corner from that corner (Top Front Right is
 the isometric view). The house at its top right is the default view (as 0). Shown
-in 3D only.
+in 3D only. Board turn sits below Home and stays in place in 2D.
 
 The cube is drawn with the camera's own rotation, orthographic, so its
 faces line up with the board's: +Z is Top, -Y Front, +X Right. Its edges
@@ -22,9 +22,9 @@ import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF, QTransform
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QToolButton, QWidget
 
-from fypa.viewer.theme import _T
+from fypa.viewer.theme import _T, current_theme_mode
 
 #: The widget's size, px, and the gap above the readout box: room round
 #: the cube for the X, Y and Z letters.
@@ -38,6 +38,7 @@ _HALF = 30.0
 _BAND = 0.24
 #: The house (default view) button's rect, top right, clear of the cube.
 _HOME = QRectF(SIZE - 26, 2, 24, 24)
+_TURN = _HOME.translated(0, SIZE - _HOME.bottom() - _HOME.top())
 
 _FACE_FILL = QColor(226, 230, 237)
 _FACE_TEXT = QColor(43, 47, 54)
@@ -132,8 +133,84 @@ def _cell(t: float) -> int:
     return 0 if t < _BAND else 2 if t > 1.0 - _BAND else 1
 
 
+def _icon_pen(colour: str) -> QPen:
+    """Home and Board turn share a rounded stroke at every display scale."""
+    pen = QPen(QColor(colour), 1.7)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    return pen
+
+
+class BoardTurnButton(QToolButton):
+    """A sibling of the cube so only the button covers the 2D canvas."""
+
+    def __init__(self, window) -> None:
+        super().__init__(window._gl_viewer)
+        self.win = window
+        self._icon = self._board_path()
+        self.setFixedSize(_TURN.size().toSize())
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCheckable(True)
+        self.clicked.connect(self._turn)
+        window._gl_viewer.viewChanged.connect(self.sync)
+        self.sync()
+        self.show()
+
+    def _turn(self) -> None:
+        gl = self.win._gl_viewer
+        gl.flip_board()
+        if gl.view_mode() == "2d":
+            # The layer batches and picks are ordered from the viewing side.
+            self.win._render_with_busy_popup()
+
+    def sync(self) -> None:
+        bottom = self.win._gl_viewer.from_bottom
+        self.setChecked(bottom)
+        action = "View from top" if bottom else "View from bottom"
+        if action != self.toolTip():
+            self.setToolTip(action)
+            self.setAccessibleName(action)
+
+    @staticmethod
+    def _board_path() -> QPainterPath:
+        """A curved arrow over a board in Home's 14 px drawing area."""
+        path = QPainterPath()
+        path.moveTo(5.5, 8.3)
+        path.cubicTo(8, 3.9, 16, 3.9, 18.5, 8.3)
+        path.moveTo(18.5, 5)
+        path.lineTo(18.5, 8.3)
+        path.lineTo(15.2, 8.3)
+        path.moveTo(7.25, 11.25)
+        path.lineTo(16.75, 11.25)
+        path.lineTo(19, 16.4)
+        path.lineTo(5, 16.4)
+        path.closeSubpath()
+        path.moveTo(5, 16.4)
+        path.lineTo(5, 19)
+        path.lineTo(19, 19)
+        path.lineTo(19, 16.4)
+        path.moveTo(9, 13.8)
+        path.lineTo(10, 13.8)
+        return path
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        t = _T()
+        colour = t["fg_strong" if self.underMouse() else "fg"]
+        if self.isChecked():
+            colour = t["accent"]
+            if current_theme_mode() == "dark" and not self.underMouse():
+                colour = "#9ac6ff"
+        with QPainter(self) as p:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            if self.isChecked():
+                p.translate(self.width(), 0)
+                p.scale(-1, 1)
+            p.strokePath(self._icon, _icon_pen(colour))
+
+
 class ViewCube(QWidget):
-    """The view cube over the board view of *window* (a :class:`FytaWindow`)."""
+    """The view cube and its independent Board turn control."""
 
     def __init__(self, window) -> None:
         super().__init__(window._gl_viewer)
@@ -144,6 +221,7 @@ class ViewCube(QWidget):
         self.setFixedSize(SIZE, SIZE)
         self._hover = None            # a target (tuple) or "home"
         self._pressed = None
+        self.flip = BoardTurnButton(window)
         self.viewer.viewChanged.connect(self.update)
         window.view_3d_box.toggled.connect(lambda _on: self.sync())
         self.sync()
@@ -234,6 +312,9 @@ class ViewCube(QWidget):
             bottom = v.height() - _MARGIN - hint
         self.move(int(round(right - SIZE)), max(0, int(round(bottom - SIZE))))
         self.raise_()
+        self.flip.move(self.pos() + _TURN.topLeft().toPoint())
+        self.flip.raise_()
+        self.flip.update()
 
     # --- events ---------------------------------------------------------------
 
@@ -480,10 +561,7 @@ class ViewCube(QWidget):
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(_HOVER.red(), _HOVER.green(), _HOVER.blue(), 90))
             p.drawRoundedRect(r, 5, 5)
-        pen = QPen(QColor(_T()["fg"]), 1.7)
-        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        p.setPen(pen)
+        p.setPen(_icon_pen(_T()["fg"]))
         p.setBrush(Qt.BrushStyle.NoBrush)
         x, y = r.x(), r.y()
         p.drawPolyline(QPolygonF([QPointF(x + 5, y + 12), QPointF(x + 12, y + 5),

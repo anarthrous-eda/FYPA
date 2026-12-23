@@ -1,4 +1,4 @@
-"""2D layer order with see-through layers.
+"""Layer order with see-through layers and when turning the board.
 
 In 2D the selected layer is lifted above the stack and drawn on top. A layer
 the Physical layers control has made see-through must not paint over a layer
@@ -79,6 +79,62 @@ def _rgb(qapp, v, x: float, y: float = 0.0) -> tuple[int, int, int]:
     dpr = img.devicePixelRatio()
     c = img.pixelColor(int(sx * dpr), int(sy * dpr))
     return c.red(), c.green(), c.blue()
+
+
+def test_board_turn_mirrors_copper_and_reverses_depth(qapp, viewer):
+    """The bottom copper covers just the board's positive-X half."""
+    v = viewer
+    _bounds_only(v)
+    v.set_board_bottom_z(_LOW_Z)
+    v.set_copper_draws([_copper(v, "bottom", _HALF, _LOW_Z, (0.0, 0.0, 1.0, 1.0)),
+                        _copper(v, "top", _WIDE, 0.0, (1.0, 0.0, 0.0, 1.0))])
+    v.fit_to_data()
+    assert _rgb(qapp, v, 15.0)[0] > 220
+    v.flip_board()
+    assert v.world_to_screen(15.0, 0.0)[0] < v.width() / 2
+    assert _rgb(qapp, v, 15.0)[2] > 220
+    assert _rgb(qapp, v, -15.0)[0] > 220
+    v.flip_board()
+    assert _rgb(qapp, v, 15.0)[0] > 220
+
+
+def test_board_turn_hides_transparent_copper_on_the_far_side(qapp, viewer):
+    v = viewer
+    _bounds_only(v)
+    v.set_copper_draws([_copper(v, "bottom", _WIDE, _LOW_Z, (1.0, 0.0, 0.0, 1.0)),
+                        _copper(v, "top", _HALF, 0.0, (0.0, 0.0, 1.0, 0.5))])
+    v.fit_to_data()
+    assert _rgb(qapp, v, 15.0)[2] > 90
+    v.flip_board()
+    assert _rgb(qapp, v, 15.0) == _rgb(qapp, v, -15.0)
+
+
+@pytest.mark.parametrize("kind", ["rail", "copper"])
+def test_board_turn_blends_3d_layers_back_to_front(qapp, viewer, kind):
+    """A translucent blue bottom layer should reveal the opaque red top."""
+    v = viewer
+    v.set_board_bottom_z(_LOW_Z)
+    if kind == "rail":
+        verts = np.tile(_WIDE, (2, 1))
+        v.set_mesh(*verts.T, np.arange(12, dtype=np.int32).reshape(-1, 3),
+                   zs=np.repeat([_LOW_Z, 0.0], 6).astype(np.float32))
+        v.set_mesh_draw_ranges([0, 6], [6, 6])
+        v.set_values(np.repeat([0., 1.], 6).astype(np.float32))
+        v.set_levels(0., 1.)
+        v.set_colormap(np.repeat([[0, 0, 255, 255], [255, 0, 0, 255]], 128, axis=0))
+        v.set_vertex_alpha(np.repeat([0.5, 1.0], 6).astype(np.float32))
+    else:
+        _bounds_only(v)
+        blue = _copper(v, "bottom", _WIDE, _LOW_Z, (0.0, 0.0, 1.0, 0.5))
+        red = _copper(v, "top", _WIDE, 0.0, (1.0, 0.0, 0.0, 1.0))
+        red.under = False  # 3D draws all copper after the mesh.
+        v.set_copper_draws([blue, red])
+    v.set_view_mode("3d")
+    v.set_view_angles(30, 55, animate=False)
+    assert _rgb(qapp, v, 0.0)[0] > 220
+    v.flip_board()
+    r, _g, b = _rgb(qapp, v, 0.0)
+    assert 90 < r < 170 and 90 < b < 170
 
 
 def test_see_through_lower_copper_is_hidden_by_the_selected_layer(qapp, viewer):

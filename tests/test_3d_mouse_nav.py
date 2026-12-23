@@ -172,10 +172,10 @@ def test_off_board_press_falls_back_to_the_target_depth(qapp):
     assert _screen_of(g, p) == pytest.approx((250.0, 150.0), abs=PX_TOL)
 
 
-@pytest.fixture(params=["cube", "swipe"])
+@pytest.fixture(params=["cube", "turn", "swipe"])
 def overlay(gl, request):
     """A control drawn over the board view, and a point on it (viewer px):
-    the view cube in 3D, the comparison divider in 2D."""
+    the view cube and Board turn in 3D, the comparison divider in 2D."""
     from types import SimpleNamespace
 
     from PySide6.QtCore import QPoint
@@ -185,11 +185,14 @@ def overlay(gl, request):
     from fypa.viewer.view_cube import ViewCube
 
     gl.show()
-    if request.param == "cube":
+    if request.param in ("cube", "turn"):
         action = QAction(gl, checkable=True, checked=True)
         w = ViewCube(SimpleNamespace(_gl_viewer=gl, view_3d_box=action))
         at = w._centre().toPoint()
         assert w.target_at(w._centre()) is not None
+        if request.param == "turn":
+            w = w.flip
+            at = w.rect().center()
     else:
         gl.set_view_mode("2d")
         w = SwipeHandle(gl)
@@ -239,3 +242,71 @@ def test_a_drag_begun_on_an_overlay_moves_the_view_and_ends(gl, overlay, button,
 def _qt():
     from PySide6.QtCore import Qt
     return Qt
+
+
+def test_board_turn_preserves_oblique_close_up_and_is_reversible(gl):
+    gl.set_board_bottom_z(-1.6)
+    z = -1.6 * gl.vertical_exaggeration()
+    target, distance, angles = gl._cam_target, gl._cam_distance, gl.view_angles()
+    gl.flip_board()
+    assert gl.from_bottom
+    assert gl.view_angles() == pytest.approx((200, -50))
+    assert gl._cam_target == pytest.approx((*target[:2], z))
+    assert gl._cam_distance == distance
+    assert gl._pick_point_3d(200, 150) == pytest.approx(gl._cam_target)
+    gl.flip_board()
+    assert not gl.from_bottom
+    assert gl.view_angles() == pytest.approx(angles)
+    assert gl._cam_target == pytest.approx(target)
+    assert gl._cam_distance == distance
+
+
+def test_turn_from_edge_and_switch_during_cube_animation(gl):
+    gl.set_standard_view("front", animate=False)
+    gl.flip_board()
+    assert gl.view_angles() == gl.STANDARD_VIEWS["bottom"]
+    gl.set_standard_view("top")
+    gl.set_view_mode("2d")
+    assert gl._view_anim is None
+    assert gl.from_bottom
+    gl.set_view_mode_preserving("3d")
+    assert gl.from_bottom
+    gl.fit_3d_view()
+    assert gl.from_bottom
+    gl.set_standard_view("top", animate=False)
+    assert not gl.from_bottom
+
+
+def test_2d_board_turn_projection_picking_pan_and_zoom(qapp):
+    import numpy as np
+    from PySide6.QtGui import QVector3D
+    from fypa.gl_mesh_viewer import GLMeshViewer
+
+    gl = GLMeshViewer()
+    gl.resize(400, 300)
+    gl.set_view_center_scale(36, 20, 0.1)
+    world = (42.0, 16.0)
+    assert gl.world_to_screen(*world) == pytest.approx((260, 190))
+    gl.flip_board()
+    assert gl.view_center_scale() == (36, 20, 0.1)
+    pixel = (140, 190)
+    assert gl.world_to_screen(*world) == pytest.approx(pixel)
+    assert gl.screen_to_world(*pixel) == pytest.approx(world)
+    assert gl.screen_to_world_at_z(*pixel, -1.6) == pytest.approx(world)
+    xs, ys = gl._project_points_screen(np.array([42., 30.]), np.array([16., 20.]))
+    np.testing.assert_allclose(xs, [140, 260])
+    np.testing.assert_allclose(ys, [190, 150])
+    mvp = gl._current_mvp()
+    top = mvp.map(QVector3D(*world, 0))
+    bottom = mvp.map(QVector3D(*world, -1.6))
+    assert bottom.z() < top.z()
+    assert ((1 + top.x()) * 200, (1 - top.y()) * 150) == pytest.approx(pixel)
+    assert gl.navlib_camera_matrix()[0][0] == pytest.approx(-1)
+    _wheel(gl, pixel, 120)
+    assert gl.world_to_screen(*world) == pytest.approx(pixel)
+    _drag(gl, _qt().MiddleButton, pixel, (140, 120))
+    assert gl.world_to_screen(*world) == pytest.approx(pixel)
+    _drag(gl, _qt().RightButton, pixel, (190, 170))
+    assert gl.world_to_screen(*world) == pytest.approx((190, 170))
+    gl.flip_board()
+    assert gl.world_to_screen(*world) == pytest.approx((210, 170))

@@ -31,6 +31,7 @@ from fypa.viewer.diagnostics import (
     _mesh_failure_marker_xy,
     _MESH_FAILURE_RING_RADIUS_MM,
 )
+from fypa.viewer.display import from_bottom
 from fypa.viewer.overlays import (
     _overlay_box_ring,
     _overlay_circle_ring,
@@ -957,6 +958,7 @@ class _OverlayPanelMixin:
         span = max(log_hi - log_lo, 1e-6)
         cmap = matplotlib.colormaps["inferno"]
 
+        near_side = "bottom" if from_bottom(self) else "top"
         for row, value in zip(rows, values):
             cap = row["cap"]
             t = (math.log10(max(value, 1e-4)) - log_lo) / span
@@ -978,7 +980,7 @@ class _OverlayPanelMixin:
                         continue
                     ring = np.asarray(part.exterior.coords, dtype=np.float64)
                     _emit(_overlay_fan_tris(ring), z, rgb,
-                          top=in_2d and side == "top", alpha=0.85)
+                          top=in_2d and side == near_side, alpha=0.85)
             labels.append({
                 "x": cap.center_xy[0],
                 "y": cap.center_xy[1],
@@ -1029,6 +1031,7 @@ class _OverlayPanelMixin:
                 _freeze(self._overlay_bottom_colors))
         return (
             in_2d,
+            in_2d and from_bottom(self),
             rail_members,
             bool(self._editor_mode),
             frozenset(self._editor_highlight_nets),
@@ -1120,14 +1123,8 @@ class _OverlayPanelMixin:
         feature_z = {"top": side_z["top"] + lift,
                      "bottom": side_z["bottom"] - lift}
 
-        # Triangles split into three batches: ``under_*`` draw BEFORE the
-        # heatmap mesh (2D only - bottom-side board features sit behind the
-        # bottom copper), ``over_*`` draw after the mesh (vias, the per-
-        # layer all-copper overlay), and ``top_*`` draw last (2D only -
-        # top-side board features sit in front of all top copper / rails,
-        # the all-copper overlay, and every other overlay batch). In 3D the
-        # per-side feature z + depth test handle ordering, so everything
-        # goes to ``over_*``.
+        # In 2D draw far-side features under the copper and near-side
+        # features last, above the vias. In 3D the depth test sorts them.
         in_2d = not self.view_3d_box.isChecked()
         under_tri: list[np.ndarray] = []
         under_col: list[np.ndarray] = []
@@ -1162,15 +1159,15 @@ class _OverlayPanelMixin:
             rgba[:, 3] = float(alpha)
             col.append(rgba)
 
-        # In 2D the top-side board features are routed to ``top_*`` so they
-        # paint on top of the mesh AND the all-copper overlay. In 3D the
-        # depth test handles ordering, so they stay in ``over_*``.
+        # In 2D paint the near face last, even above the all-copper overlay.
+        near_side = "bottom" if from_bottom(self) else "top"
+
         def _side_buckets(side: str) -> dict[str, bool]:
             if not in_2d:
                 return {}
-            if side == "top":
+            if side == near_side:
                 return {"top": True}
-            if side == "bottom":
+            if side in ("top", "bottom"):
                 return {"under": True}
             return {}
 
@@ -1429,12 +1426,7 @@ class _OverlayPanelMixin:
         # own scalar field or its ScaleController.
         self._emit_cap_inductance_overlay(_emit, labels, in_2d, feature_z)
 
-        # Concatenate under-mesh chunks first so the GL viewer can draw
-        # that leading slice before the heatmap mesh.
-        # ``under_*`` (drawn before the mesh, 2D only): bottom-side board
-        # features. ``over_*`` (drawn after the mesh): vias and, in 3D,
-        # every feature (depth test handles ordering there). ``top_*`` (2D
-        # only): top-side board features so they sit on top of all copper.
+        # The GL viewer draws the leading slice before the heatmap mesh.
         all_tri = under_tri + over_tri + top_tri
         if all_tri:
             under_count = sum(c.shape[0] for c in under_tri)
