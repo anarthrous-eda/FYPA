@@ -14,6 +14,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 
 from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtWidgets import (
@@ -48,6 +49,10 @@ _NOTES_LIMIT = 20_000
 _SPEED_WINDOW_S = 5.0
 _SPEED_TEXT_S = 0.5
 _CHECK_THREAD = "FYPA update check"
+#: How many of the processes that hold an update back are listed, and how much
+#: of a window's title.
+_LISTED = 5
+_TITLE_LIMIT = 100
 
 UPDATE, LATER, SKIP = "update", "later", "skip"
 
@@ -198,6 +203,71 @@ def _own_work() -> bool:
     return bool(sys._current_frames().keys() - idle)
 
 
+class _HeldBack(str):
+    """Why FYPA can't be updated, with the window to show for it, if any."""
+
+    window: update_guard.Window | None = None
+
+
+def _describe(process: update_guard.Process, titles: list[str] | None,
+              now: datetime) -> str:
+    """One process that holds the update back, so that the user can find it.
+    *titles* are those of its windows, ``None`` when they couldn't be read."""
+    start = process.start_time()
+    when = ""
+    if start is not None:
+        when = f" at {start:%H:%M}"
+        if start.date() != now.date():
+            when = f" on {start.day} {start:%B %Y}{when}"
+    if titles:
+        # A title is another program's text: one line of it, and not too long.
+        names = []
+        for title in dict.fromkeys(" ".join(t.split()) for t in titles):
+            if len(title) > _TITLE_LIMIT:
+                title = title[:_TITLE_LIMIT] + "…"
+            names.append(f'"{title}"' if title else "a window without a title")
+        text = ", ".join(names)
+        if names == ['"FYPA"']:
+            text += " (a window with no design open)"
+        return text + (f", opened{when}" if when else "")
+    command = process.subcommand()
+    text = f'{process.name}, command "{command}"' if command else process.name
+    if titles is not None:
+        text += ", running in the background with no window"
+    if when:
+        text += f", started{when}"
+    return f"{text} (process ID {process.pid} in Task Manager)"
+
+
+def _others_text(others: list[update_guard.Process]) -> _HeldBack:
+    """What the user is told about the processes in *others*."""
+    windows: list[update_guard.Window] | None
+    try:
+        windows = update_guard.windows_of(p.pid for p in others)
+    except OSError as exc:
+        log.warning("Could not list the open windows: %s", exc)
+        windows = None
+    now = datetime.now()
+    lines = [
+        "- " + _describe(p, None if windows is None else
+                         [w.title for w in windows if w.pid == p.pid], now)
+        for p in others[:_LISTED]]
+    if len(others) > _LISTED:
+        lines.append(f"- and {len(others) - _LISTED} more")
+    n = len(others)
+    what = ("Another FYPA window or command is" if n == 1
+            else f"{n} other FYPA windows or commands are")
+    it = "it" if n == 1 else "them"
+    text = _HeldBack(
+        f"{what} running:\n\n" + "\n".join(lines) + "\n\n"
+        f"Updating would close {it} and lose any solve or unsaved changes. "
+        f"Finish there and close {it}, then try again.")
+    # The first one listed that has a window.
+    text.window = next((w for p in others for w in windows or ()
+                        if w.pid == p.pid), None)
+    return text
+
+
 def blockers() -> str:
     """Why FYPA can't be updated right now, or ``""``. An empty answer covers
     every process of this install, but not unsaved changes in this one."""
@@ -216,13 +286,7 @@ def blockers() -> str:
                 "the others, then try again.")
     if others:
         log.info("Update held back by %s", [(p.pid, p.name) for p in others])
-        n = len(others)
-        what = ("Another FYPA window or command is" if n == 1
-                else f"{n} other FYPA windows or commands are")
-        return (f"{what} running. Updating would close "
-                f"{'it' if n == 1 else 'them'} and lose any solve or unsaved "
-                f"changes. Finish there and close "
-                f"{'it' if n == 1 else 'them'}, then try again.")
+        return _others_text(others)
     return ""
 
 
@@ -389,6 +453,8 @@ class UpdateSession(QObject):
             box.setTextFormat(Qt.TextFormat.RichText)
             text += (f"<br><br>All versions: <a href='{updates.RELEASES_PAGE}'>"
                      f"{updates.RELEASES_PAGE}</a>")
+        else:
+            text = plain(text)
         box.setText(text)
         if detail:
             box.setDetailedText(detail)
@@ -413,17 +479,42 @@ class UpdateSession(QObject):
     def _clear(self, parent) -> bool:
         """Wait for the user to deal with what blocks the update; ``False``
         when they give up."""
+        checked = ""
         while reason := blockers():
             box = QMessageBox(parent)
             box.setIcon(QMessageBox.Icon.Warning)
             box.setWindowTitle("Can't update yet")
-            box.setText(plain(reason))
+            box.setText(plain(checked + reason))
             retry = box.addButton("Try again", QMessageBox.ButtonRole.AcceptRole)
+            window = getattr(reason, "window", None)
+            if window is not None:
+                self._add_show_button(box, window)
             box.addButton("Cancel update", QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(retry)
             box.exec()
-            if box.clickedButton() is not retry:
+            again = box.clickedButton() is retry
+            box.deleteLater()
+            if not again:
                 return False
+            # Without this, the same answer looks like a button that does nothing.
+            checked = (f"Checked again at {datetime.now():%H:%M:%S}. "
+                       "FYPA still can't update.\n\n")
         return True
+
+    @staticmethod
+    def _add_show_button(box: QMessageBox, window: update_guard.Window) -> None:
+        """A button that brings *window* in front of *box*, which stays open."""
+        show = box.addButton("Show that window", QMessageBox.ButtonRole.ActionRole)
+        show.clicked.disconnect()       # any button of a message box closes it
+
+        def clicked() -> None:
+            box.setInformativeText(
+                "" if update_guard.show_window(window) else
+                "FYPA couldn't show that window. It may have been closed or "
+                "have stopped responding. Click Try again, or look for it on "
+                "the taskbar.")
+
+        show.clicked.connect(clicked)
 
     def _save_work(self) -> bool:
         """Offer to save each window's unsaved changes; ``False`` when the

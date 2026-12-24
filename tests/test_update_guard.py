@@ -2,11 +2,19 @@
 import os
 import subprocess
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from fypa.update_guard import Process, blocking, running_processes
+from fypa.update_guard import (
+    Process,
+    Window,
+    blocking,
+    running_processes,
+    show_window,
+    windows_of,
+)
 
 ROOT = Path(r"C:\Users\x\AppData\Local\Anarthrous.FYPA")
 EXE = str(ROOT) + r"\current\FYPA.exe"
@@ -67,3 +75,47 @@ def test_real_processes_are_read():
         assert "marker-argument" in it.command
     finally:
         child.communicate(b"\n")
+
+
+@pytest.mark.parametrize("command, name", [
+    (r'"C:\my solve dir\FYPA.exe" solve "C:\a b\x.PrjPcb" out.pkl', "solve"),
+    (r"C:\FYPA\FYPA.exe --debug export-z x.pkl", "export-z"),
+    (r'"C:\FYPA\FYPA.exe" ', ""),
+    (r'"C:\FYPA\FYPA.exe" C:\boards\x.PrjPcb', ""),
+    (None, "")])
+def test_subcommand(command, name):
+    assert P(20, command=command).subcommand() == name
+
+
+def test_start_time():
+    when = datetime(2026, 12, 24, 8, 36, 24)
+    ticks = round((when.timestamp() + 11_644_473_600) * 1e7)
+    assert abs(P(20, started=ticks).start_time() - when) < timedelta(seconds=1)
+    assert Process(20, 1, "FYPA.exe").start_time() is None
+    assert P(20, started=2 ** 63).start_time() is None
+
+
+def test_no_windows_to_look_for():
+    assert windows_of([]) == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows only")
+def test_a_real_window_is_found_and_one_that_is_gone_is_not_shown():
+    # Minimised and never activated, so that a test run steals no focus.
+    code = ("import tkinter as t; r = t.Tk(); r.title('marker <b>'); r.iconify();"
+            "r.update(); print('up', flush=True); input()")
+    child = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        if child.stdout.readline().strip() != b"up":
+            pytest.skip("no tkinter window here")
+        me = {p.pid: p for p in running_processes()}
+        # A virtual environment's python.exe runs the real one as its child.
+        ours = {p.pid for p in me.values() if child.pid in (p.pid, p.parent)}
+        found = windows_of(ours)
+        assert [w.title for w in found] == ["marker <b>"]
+        # The window of another process than the one it was listed for.
+        assert not show_window(Window(found[0].handle, os.getpid(), ""))
+    finally:
+        child.communicate(b"\n")
+    assert not show_window(found[0])

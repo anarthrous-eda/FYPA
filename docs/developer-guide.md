@@ -184,7 +184,7 @@ An installed copy updates itself through Velopack:
 | File | Role |
 |------|------|
 | `fypa/updates.py` | The channels, the check, the download and the hand-over to Velopack. `REPOSITORY` is the only source; no setting, argument or environment variable changes it |
-| `fypa/update_guard.py` | Finds every other process of this install |
+| `fypa/update_guard.py` | Finds every other process of this install, and the windows to name in the message about them |
 | `fypa/viewer/update_ui.py` | The automatic check, *Help > Check for updates*, the prompt and *Settings > Updates* |
 | `packaging/release_version.py` | Version numbers for release and latest-commit builds |
 

@@ -67,6 +67,8 @@ off and picks the channel:
 After you move to a channel whose newest version is older than yours, *Check
 for updates* offers to go back to it. FYPA doesn't update while a solve is
 running or another FYPA window is open, and asks about unsaved changes first.
+If another window or command is in the way, the message says which one and when
+it started, and *Show that window* brings its window to the front.
 
 **Without installing.** `FYPA_v<version>.zip` on the same page is the same
 program: extract it somewhere permanent and double-click `FYPA.exe`. Keep

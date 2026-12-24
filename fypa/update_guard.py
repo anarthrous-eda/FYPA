@@ -5,7 +5,8 @@ it: a solve in another window, or one started from the command line, would be
 lost. So an update is applied only when no other process of this install is
 left. What another process is doing is deliberately not asked: one that can't
 answer (busy, hung, an older version) could only be guessed at, and the user
-has to close an idle one too.
+has to close an idle one too. What the user is told about the ones found (their
+windows, start times) never changes which ones count.
 
 Windows only; standard library only.
 """
@@ -14,6 +15,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 
@@ -32,7 +34,32 @@ class Process:
     #: Start time, in Windows' own units.
     started: int | None = None
 
+    def start_time(self) -> datetime | None:
+        """When it started, in local time; ``None`` when that isn't known."""
+        if not self.started:
+            return None
+        try:        # Windows counts 100 ns steps from the start of 1601.
+            return datetime.fromtimestamp(self.started / 1e7 - 11_644_473_600)
+        except (OSError, OverflowError, ValueError):
+            return None
 
+    def subcommand(self) -> str:
+        """The FYPA command it was started with, such as ``solve``, or ``""``."""
+        found = _SUBCOMMAND.match(self.command or "")
+        return found[1] if found else ""
+
+
+@dataclass(frozen=True)
+class Window:
+    """A window on the screen, or minimised, of the process *pid*."""
+    handle: int
+    pid: int
+    title: str
+
+
+#: The first word after the program and its options. Never a path.
+_SUBCOMMAND = re.compile(r'.*?\.exe"?\s+(?:-\S+\s+)*"?([a-z][a-z-]*)"?(?:\s|$)',
+                         re.IGNORECASE)
 _WORKER = re.compile(r'--multiprocessing-fork.*?\bparent_pid=(\d+)')
 
 
@@ -163,3 +190,86 @@ def running_processes() -> list[Process]:
     if not found:
         raise ProcessesUnknown("Windows listed no running programs.")
     return found
+
+
+def _user32():
+    import ctypes
+    from ctypes import wintypes
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    user.GetWindowThreadProcessId.argtypes = [
+        wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user.GetWindowThreadProcessId.restype = wintypes.DWORD
+    for ask in (user.IsWindowVisible, user.IsIconic, user.IsHungAppWindow,
+                user.SetForegroundWindow):
+        ask.argtypes = [wintypes.HWND]
+        ask.restype = wintypes.BOOL
+    user.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+    user.GetWindow.restype = wintypes.HWND
+    user.GetLastActivePopup.argtypes = [wintypes.HWND]
+    user.GetLastActivePopup.restype = wintypes.HWND
+    user.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user.GetWindowTextW.restype = ctypes.c_int
+    user.ShowWindowAsync.argtypes = [wintypes.HWND, ctypes.c_int]
+    user.ShowWindowAsync.restype = wintypes.BOOL
+    return user
+
+
+def _window_pid(user, handle: int) -> int:
+    import ctypes
+    from ctypes import wintypes
+    pid = wintypes.DWORD()
+    user.GetWindowThreadProcessId(handle, ctypes.byref(pid))
+    return pid.value
+
+
+def windows_of(pids: Iterable[int]) -> list[Window]:
+    """The main windows of the processes *pids*, front one first. Raises
+    ``OSError`` when Windows won't list them.
+
+    Asks nothing of the processes themselves, so one that hangs can't hold
+    this up: Windows keeps the titles.
+    """
+    import ctypes
+    import sys
+    wanted = set(pids)
+    if sys.platform != "win32" or not wanted:
+        return []
+    from ctypes import wintypes
+    user = _user32()
+    found: list[Window] = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def look(handle, _):
+        pid = _window_pid(user, handle)
+        # A window with an owner (GW_OWNER) is a dialog of another one.
+        if (pid in wanted and user.IsWindowVisible(handle)
+                and not user.GetWindow(handle, 4)):
+            text = ctypes.create_unicode_buffer(512)
+            user.GetWindowTextW(handle, text, len(text))
+            found.append(Window(handle, pid, text.value))
+        return True
+
+    user.EnumWindows.argtypes = [type(look), wintypes.LPARAM]
+    user.EnumWindows.restype = wintypes.BOOL
+    if not user.EnumWindows(look, 0):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return found
+
+
+def show_window(window: Window) -> bool:
+    """Bring *window* to the front, restored if minimised. ``False`` when it
+    is gone or hangs, or Windows refuses."""
+    import sys
+    if sys.platform != "win32":
+        return False
+    user = _user32()
+    # Windows reuses window handles too.
+    if _window_pid(user, window.handle) != window.pid:
+        return False
+    if user.IsIconic(window.handle):
+        user.ShowWindowAsync(window.handle, 9)      # SW_RESTORE, without waiting
+    # The dialog open on it, if any: the window itself takes no input then.
+    front = user.GetLastActivePopup(window.handle) or window.handle
+    shown = bool(user.SetForegroundWindow(front))
+    # Windows accepts this for a window that hangs, but it may stay behind.
+    return shown and not user.IsHungAppWindow(front)
