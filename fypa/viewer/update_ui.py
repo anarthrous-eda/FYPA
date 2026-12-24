@@ -41,7 +41,9 @@ log = logging.getLogger(__name__)
 
 _FIRST_CHECK_MS = 8_000
 _RETRY_PROMPT_MS = 5_000
-_CHECK_INTERVAL_S = 24 * 3600
+#: How long an update that was offered, and not taken, stays quiet. Only the
+#: offer waits: a version released since is found at the next start.
+_REMIND_AFTER_S = 24 * 3600
 _POLL_MS = 100
 _NOTES_LIMIT = 20_000
 #: The download speed is the average over this long, and the text under the bar
@@ -314,29 +316,34 @@ class UpdateSession(QObject):
     # --- checking -------------------------------------------------------------
 
     def start_automatic(self) -> None:
-        """Look for an update shortly after start-up, at most once a day.
+        """Look for an update shortly after every start.
         Only an installed copy ever does; a failure is only logged."""
         if updates.is_installed() and prefs.load_update_auto_check():
             QTimer.singleShot(_FIRST_CHECK_MS, self._automatic_check)
 
     def _automatic_check(self) -> None:
-        now = time.time()
-        last = prefs.load_update_last_check()
-        # A time in the future means the clock was changed: look again.
-        if (self._busy or not prefs.load_update_auto_check()
-                or 0 <= now - last < _CHECK_INTERVAL_S):
+        if self._busy or not prefs.load_update_auto_check():
             return
-        prefs.save_update_last_check(now)
         channel = prefs.load_update_channel()
 
         def finished(update, error) -> None:
             if error is not None:
                 log.info("The automatic update check failed: %s", error)
-            elif (update is not None and not update.is_downgrade
-                    and update.version != prefs.load_skipped_update()):
+            elif update is not None and self._worth_offering(update):
                 self._prompt_when_idle(update, channel)
 
         self._check(channel, finished)
+
+    @staticmethod
+    def _worth_offering(update: updates.Update) -> bool:
+        """Whether to offer *update* without being asked: not an older version,
+        a skipped one, or one that was offered less than a day ago."""
+        if update.is_downgrade or update.version == prefs.load_skipped_update():
+            return False
+        version, when = prefs.load_offered_update()
+        # A time in the future means the clock was changed: offer it again.
+        return (version != update.version
+                or not 0 <= time.time() - when < _REMIND_AFTER_S)
 
     def _check(self, channel: str, finished: Callable) -> Callable[[], None]:
         """Run :func:`fypa.updates.check` off the GUI thread, then call
@@ -392,8 +399,11 @@ class UpdateSession(QObject):
                     and not self._busy and not _own_work())
 
         def show() -> None:
-            if ready():
-                self._stop(task)
+            if not ready():
+                return
+            self._stop(task)
+            # Another FYPA, or Check for updates, may have offered it meanwhile.
+            if self._worth_offering(update):
                 self._offer(QApplication.activeWindow(), update, channel)
 
         task = self._poll(show, _RETRY_PROMPT_MS)
@@ -464,6 +474,7 @@ class UpdateSession(QObject):
 
     def _offer(self, parent, update: updates.Update, channel: str) -> None:
         self._busy = True
+        prefs.save_offered_update(update.version, time.time())
         try:
             prompt = UpdatePrompt(parent, update, updates.CHANNELS[channel])
             prompt.exec()
@@ -683,7 +694,7 @@ def build_update_settings_box(window: QWidget) -> QGroupBox:
 
     describe()
     combo.currentIndexChanged.connect(changed)
-    auto = QCheckBox("Check for updates automatically, at most once a day")
+    auto = QCheckBox("Check for updates automatically when FYPA starts")
     auto.setObjectName("updateAutoCheck")
     auto.setChecked(prefs.load_update_auto_check())
     auto.setToolTip(

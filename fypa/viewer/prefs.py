@@ -111,7 +111,8 @@ _BOARD_ONLY_WARNING_QS_KEY = "ui/show_board_only_warning"
 # They belong to this computer's copy, so Export Settings leaves them out.
 _UPDATE_CHANNEL_QS_KEY = "updates/channel"
 _UPDATE_AUTO_CHECK_QS_KEY = "updates/check_automatically"
-_UPDATE_LAST_CHECK_QS_KEY = "updates/last_check"
+_UPDATE_OFFERED_QS_KEY = "updates/offered_version"
+_UPDATE_OFFERED_AT_QS_KEY = "updates/offered_at"
 _UPDATE_SKIPPED_QS_KEY = "updates/skipped_version"
 
 # Parameter names a capacitor's manufacturer part number is read from, in
@@ -1820,16 +1821,20 @@ def save_update_auto_check(enabled: bool) -> None:
     _recent_settings().setValue(_UPDATE_AUTO_CHECK_QS_KEY, bool(enabled))
 
 
-def load_update_last_check() -> float:
-    """When FYPA last looked by itself (seconds since 1970); 0 for never."""
+def load_offered_update() -> tuple[str, float]:
+    """The version last offered, and when (seconds since 1970); 0 for never."""
+    settings = _recent_settings()
+    version = str(settings.value(_UPDATE_OFFERED_QS_KEY, "") or "")
     try:
-        return float(str(_recent_settings().value(_UPDATE_LAST_CHECK_QS_KEY, 0)))
+        return version, float(str(settings.value(_UPDATE_OFFERED_AT_QS_KEY, 0)))
     except ValueError:
-        return 0.0
+        return version, 0.0
 
 
-def save_update_last_check(when: float) -> None:
-    _recent_settings().setValue(_UPDATE_LAST_CHECK_QS_KEY, float(when))
+def save_offered_update(version: str, when: float) -> None:
+    settings = _recent_settings()
+    settings.setValue(_UPDATE_OFFERED_QS_KEY, version)
+    settings.setValue(_UPDATE_OFFERED_AT_QS_KEY, float(when))
 
 
 def load_skipped_update() -> str:

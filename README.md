@@ -53,8 +53,8 @@ and adds shortcuts to the desktop and Start menu.
 - To uninstall, use *Windows Settings > Apps > Installed apps*. Your settings,
   cached solves and example copies stay.
 
-**Updates.** An installed FYPA looks for a new version on GitHub at most once
-a day, and asks before it downloads or installs anything. *Help > Check for
+**Updates.** An installed FYPA looks for a new version on GitHub each time
+it starts, and asks before it downloads or installs anything. *Help > Check for
 updates* looks straight away. *Settings > Updates* turns the automatic check
 off and picks the channel:
 

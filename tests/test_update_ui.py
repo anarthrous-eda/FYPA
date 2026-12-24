@@ -110,15 +110,48 @@ def test_going_back_names_both_versions_and_defaults_to_keeping(ui):
 
 # --- the automatic check ------------------------------------------------------
 
-def test_automatic_check_is_at_most_daily(ui, session, qapp, monkeypatch):
+def test_later_is_asked_again_the_next_day(ui, session, qapp, monkeypatch):
     from fypa.viewer import prefs
     offered = _answer(ui, monkeypatch, ui.LATER)
     _automatic(session, qapp)
     _automatic(session, qapp)
     assert len(offered) == 1
-    prefs.save_update_last_check(time.time() - 25 * 3600)
-    _automatic(session, qapp)           # "Later" asks again the next day
+    prefs.save_offered_update(NEW.version, time.time() - 25 * 3600)
+    _automatic(session, qapp)
     assert len(offered) == 2
+    prefs.save_offered_update(NEW.version, time.time() + 25 * 3600)
+    _automatic(session, qapp)           # the clock was changed
+    assert len(offered) == 3
+
+
+def test_a_release_is_found_at_the_next_start(ui, session, qapp, monkeypatch):
+    """Not a day after the last check: 2.0.1 came out two hours after 2.0.0."""
+    offered = _answer(ui, monkeypatch, ui.LATER)
+    monkeypatch.setattr(updates, "check", lambda channel: None)
+    _automatic(session, qapp)
+    assert offered == []
+    monkeypatch.setattr(updates, "check", lambda channel: NEW)
+    _automatic(session, qapp)
+    assert len(offered) == 1
+    newer = updates.Update("2.0.1", "1.0.0", False, 1, "")
+    monkeypatch.setattr(updates, "check", lambda channel: newer)
+    _automatic(session, qapp)
+    assert len(offered) == 2
+
+
+def test_a_waiting_prompt_is_dropped_once_offered_elsewhere(
+        ui, session, qapp, monkeypatch):
+    from fypa.viewer import prefs
+    working = ["a run"]
+    monkeypatch.setattr(ui, "_own_work", lambda: working[0])
+    monkeypatch.setattr(ui, "_RETRY_PROMPT_MS", 10)
+    session._timer.setInterval(5)
+    offered = _answer(ui, monkeypatch, ui.LATER)
+    session._prompt_when_idle(NEW, "stable")
+    prefs.save_offered_update(NEW.version, time.time())     # another window
+    working[0] = ""
+    _wait(qapp, lambda: not session._tasks)
+    assert offered == []
 
 
 def test_automatic_check_can_be_switched_off(ui, session, qapp, monkeypatch):
@@ -126,7 +159,7 @@ def test_automatic_check_can_be_switched_off(ui, session, qapp, monkeypatch):
     offered = _answer(ui, monkeypatch, ui.LATER)
     prefs.save_update_auto_check(False)
     _automatic(session, qapp)
-    assert offered == [] and prefs.load_update_last_check() == 0
+    assert offered == []
 
 
 def test_a_copy_that_is_not_installed_never_checks(ui, session, monkeypatch):
@@ -177,14 +210,14 @@ def test_skip_hides_one_version_from_the_automatic_check_only(
     offered = _answer(ui, monkeypatch, ui.SKIP)
     _automatic(session, qapp)
     assert prefs.load_skipped_update() == "2.0.0"
-    prefs.save_update_last_check(0)
+    prefs.save_offered_update("", 0)
     _automatic(session, qapp)
     assert len(offered) == 1
     session.check_now(None)             # asked for: offered again
     _wait(qapp, lambda: len(offered) == 2)
     newer = updates.Update("2.0.1", "1.0.0", False, 1, "")
     monkeypatch.setattr(updates, "check", lambda channel: newer)
-    prefs.save_update_last_check(0)
+    prefs.save_offered_update("", 0)
     _automatic(session, qapp)
     assert len(offered) == 3 and ("apply", "stable", "2.0.0") not in ui.events
 
