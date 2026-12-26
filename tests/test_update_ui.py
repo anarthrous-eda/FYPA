@@ -420,8 +420,17 @@ def test_windows_that_cannot_be_listed_still_block(ui, monkeypatch):
 @pytest.fixture
 def held_back(ui, monkeypatch):
     """One other process, whose window has HTML in its title."""
+    from datetime import datetime
     window = update_guard.Window(7, 20, "<b>FYPA</b>")
     others = [_process()]
+
+    class Clock(datetime):
+        """The day _process() started, so its message gives no date."""
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 24, 9)
+
+    monkeypatch.setattr(ui, "datetime", Clock)
     monkeypatch.setattr(update_guard, "other_processes", lambda root: list(others))
     monkeypatch.setattr(update_guard, "windows_of", lambda pids: [window])
     return others
