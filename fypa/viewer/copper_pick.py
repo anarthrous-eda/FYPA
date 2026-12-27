@@ -413,6 +413,7 @@ class _CopperPickMixin:
         2: "Rectangular",
         3: "Octagonal",
         9: "Rounded Rectangle",
+        10: "Custom",
     }
 
     def _layer_name_for_id(self, layer_id) -> str:

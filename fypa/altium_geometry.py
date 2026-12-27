@@ -737,6 +737,18 @@ def _rounded_pad_radius(w: float, h: float, pct: int) -> float:
     return min(r, short / 2.0)
 
 
+def custom_pad_size(p: RawPad) -> tuple[float, float] | None:
+    """``(width, height)`` of a custom pad's own outline (mm), along the pad's
+    axes as ``width_mm`` / ``height_mm`` are; None for any other pad."""
+    poly = _pad_custom_polygon(p, None)
+    if poly is None:
+        return None
+    if p.rotation_deg:
+        poly = shapely.affinity.rotate(poly, -p.rotation_deg, origin=(p.center.x, p.center.y))
+    x0, y0, x1, y1 = poly.bounds
+    return x1 - x0, y1 - y0
+
+
 def _pad_outer_shape(p: RawPad, layer_id: int | None = None
                      ) -> shapely.geometry.Polygon | None:
     """Return the pad's outer copper outline (no drill subtraction yet).

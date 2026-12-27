@@ -61,6 +61,8 @@ from fypa.altium_geometry import (
     _batch_pad_outer_shapes,
     _is_multilayer_copper,
     _pad_outer_shape,
+    PAD_SHAPE_CUSTOM,
+    custom_pad_size,
     _plane_layer_ids,
     build_layer_geometries,
     build_per_net_geometry_layers_split,
@@ -2506,6 +2508,13 @@ def _build_overlay_records(proj: ExtractedProject, net_name_fn) -> dict:
         if ci < 0:
             continue
         comp_nets.setdefault(ci, set()).add(net_name_fn(p.net_index))
+        if getattr(p, "custom_outlines", ()):
+            # A custom pad's size is its anchor's; its outline is the pad.
+            shape = _pad_outer_shape(p)
+            if shape is not None and not shape.is_empty:
+                x0, y0, x1, y1 = shape.bounds
+                comp_pts.setdefault(ci, []).extend(((x0, y0), (x1, y1)))
+                continue
         half = 0.5 * math.hypot(p.width_mm, p.height_mm)
         comp_pts.setdefault(ci, []).extend((
             (p.center.x - half, p.center.y - half),
@@ -3678,7 +3687,7 @@ def build_solve_metadata(
             site_segments = segments_by_site.get(
                 _site_key(p.center.x, p.center.y, p.net_index), []
             )
-            diameter_mm = max(float(p.width_mm), float(p.height_mm))
+            diameter_mm = float(max(custom_pad_size(p) or (p.width_mm, p.height_mm)))
             comp_des = comp_des_by_idx.get(p.component_index, "")
             designator = (f"{comp_des}-{p.designator}" if comp_des
                           else str(p.designator))
@@ -4030,6 +4039,8 @@ def _viewer_records(loaded, enabled, _net_name, per_net_layers, stub_pieces_by_p
                     lring = shapely.get_coordinates(lext).tolist()
                     if len(lring) >= 3 and lring != ring:
                         outline_by_layer[str(lid)] = lring
+            custom_size = custom_pad_size(p)
+            pad_w, pad_h = custom_size or (p.width_mm, p.height_mm)
             comp_des = comp_des_by_idx_p.get(p.component_index, "")
             designator = (f"{comp_des}-{p.designator}" if comp_des
                           else str(p.designator))
@@ -4041,10 +4052,10 @@ def _viewer_records(loaded, enabled, _net_name, per_net_layers, stub_pieces_by_p
                 "is_smt": bool(p.is_smt),
                 "designator": designator,
                 "net": _net_name(p.net_index),
-                "width_mm": float(p.width_mm),
-                "height_mm": float(p.height_mm),
+                "width_mm": float(pad_w),
+                "height_mm": float(pad_h),
                 "hole_mm": float(p.hole_mm),
-                "shape_code": int(p.shape),
+                "shape_code": int(PAD_SHAPE_CUSTOM if custom_size else p.shape),
                 "rotation_deg": float(p.rotation_deg),
                 "corner_radius_pct": int(p.corner_radius_pct),
                 "x_mm": float(p.center.x),

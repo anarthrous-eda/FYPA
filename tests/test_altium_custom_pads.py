@@ -57,3 +57,39 @@ def test_custom_pad_outline_read_from_a_pcbdoc(tmp_path):
     g = _pad_polygon(pad, 1)
     assert g.area == pytest.approx(120 * 60 * 0.0254 ** 2, rel=1e-3)
     assert g.centroid.x == pytest.approx(1000 * 0.0254, abs=1e-3)
+
+
+def _project(pads):
+    """A bare project of one part, D1, with *pads*."""
+    from pathlib import Path
+
+    from fypa.altium.extract import ExtractedProject, RawPcbComponent
+
+    board = Path("board.PcbDoc")
+    part = RawPcbComponent(designator="D1", center=Pt2D(0.0, 0.0), rotation_deg=0.0,
+                           layer_name="TOP", footprint="LED", parameters={})
+    return ExtractedProject(
+        prjpcb_path=board, pcbdoc_path=board, tracks=(), arcs=(), vias=(), pads=tuple(pads),
+        regions=(), shape_based_regions=(), fills=(), pcb_components=(part,), nets=(),
+        stackup=(), sch_components=(), compiled_netlist=None, board_origin_mm=Pt2D(0.0, 0.0))
+
+
+def test_part_outline_is_drawn_from_the_custom_pads_not_their_anchors():
+    # The LED of FYTA's issue 1: both pads custom, their anchors on one line.
+    from fypa.altium.loader import _build_overlay_records
+
+    pads = [_custom_pad(0.0, 0.8, 1.6, 0.9), _custom_pad(0.0, -0.9, 2.6, 1.8)]
+    (part,) = _build_overlay_records(_project(pads), lambda i: "")["components"]
+    assert part["bbox"] == pytest.approx([-1.3, -1.8, 1.3, 1.25])
+
+
+def test_custom_pad_size_is_its_outlines():
+    from dataclasses import replace
+
+    from fypa.altium_geometry import custom_pad_size
+
+    pad = _custom_pad(10.0, 5.0, 2.0, 1.5)
+    assert custom_pad_size(pad) == pytest.approx((2.0, 1.5))
+    # Along the pad's own axes, as an ordinary pad's width and height are.
+    assert custom_pad_size(replace(pad, rotation_deg=90.0)) == pytest.approx((1.5, 2.0))
+    assert custom_pad_size(replace(pad, custom_outlines=())) is None
