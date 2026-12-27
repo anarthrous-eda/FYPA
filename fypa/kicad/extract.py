@@ -919,6 +919,11 @@ _PAD_SHAPE_CODE = {
     "custom": 2,      # the anchor pad; its primitives are added as copper
 }
 
+# Arc facets per quarter turn in a custom pad's outline: the copper geometry's
+# own (CIRCLE_RESOLUTION // 4), so the outline and the copper drawn for the
+# same primitives have the same edge.
+_PAD_QUAD_SEGS = 8
+
 # Altium ``ComponentKind`` FYPA uses for a Net Tie (see
 # fypa.altium.annotations.NET_TIE_COMPONENT_KINDS): the auto-bridge shorts its
 # nets. A KiCad footprint is a net tie when it lists ``net_tie_pad_groups``
@@ -1047,6 +1052,45 @@ def _footprint_body(fp: SNode, comp_index: int) -> RawComponentBody | None:
                             model_transform=xf)
 
 
+def _custom_pad_outline(
+    center: Pt2D, anchor: list[Pt2D], radius: float,
+    drawn: list[tuple[list, list, float]],
+) -> tuple[tuple[Pt2D, ...], tuple[tuple[Pt2D, ...], ...]] | None:
+    """``(outline, holes)`` of a custom pad: its anchor (a disc of *radius*, or
+    the *anchor* corners when that is 0) with the primitives *drawn* on it.
+    The anchor is often far smaller than the pad, so its size is not the
+    pad's. None when the primitives add nothing that can be used. A primitive
+    that does not touch the rest is left out; it is still copper."""
+    import shapely
+    from shapely.geometry import LineString, Point, Polygon
+    try:
+        parts = [Point(center.x, center.y).buffer(radius, quad_segs=_PAD_QUAD_SEGS)
+                 if radius > 0.0 else Polygon([(q.x, q.y) for q in anchor])]
+        for rings, segs, width in drawn:
+            parts += [Polygon([(q.x, q.y) for q in r]) for r in rings if len(r) >= 3]
+            if width > 0.0:
+                parts += [(Point(a.x, a.y) if a == b else
+                           LineString([(a.x, a.y), (b.x, b.y)])).buffer(
+                               width / 2.0, quad_segs=_PAD_QUAD_SEGS) for a, b in segs]
+        area = shapely.union_all([shapely.make_valid(p) for p in parts])
+        pieces = [p for p in shapely.get_parts(area)
+                  if p.geom_type == "Polygon" and p.area > 0.0]
+        if not pieces:
+            return None
+        at = Point(center.x, center.y)
+        pad = min(pieces, key=lambda p: (p.distance(at), -p.area))
+    except (ValueError, shapely.errors.ShapelyError) as e:
+        log.warning("KiCad custom pad at (%.3f, %.3f): its outline could not be "
+                    "built (%s); its anchor's shape is used.", center.x, center.y, e)
+        return None
+    if pad.area <= parts[0].area * (1.0 + 1e-6):
+        return None
+
+    def ring(r) -> tuple[Pt2D, ...]:
+        return tuple(Pt2D(x, y) for x, y in r.coords[:-1])
+    return ring(pad.exterior), tuple(ring(r) for r in pad.interiors)
+
+
 def _parse_footprint(
     fp: SNode,
     comp_index: int,
@@ -1148,8 +1192,9 @@ def _parse_footprint(
         shape_tok = pad.atom(2, "rect") or "rect"
         shape = _PAD_SHAPE_CODE.get(shape_tok, 2)
         if shape_tok == "custom":
-            # The anchor (rect or circle, the pad's size) is the pad; the
-            # primitives drawn on it are more copper on the pad's net.
+            # The record keeps the anchor (rect or circle, the pad's size). The
+            # primitives drawn on it are more copper on the pad's net, and the
+            # two together are the pad's outline (custom_outlines, below).
             options = pad.node("options")
             if options is not None and options.s("anchor") == "circle":
                 shape = 1
@@ -1187,7 +1232,9 @@ def _parse_footprint(
             shapes.add(_CopperShapes.ALL if is_tht else lid, pad_net,
                        [[out_xf(q) for q in outline]], [], 0.0, comp_index)
         prims = pad.node("primitives")
+        custom: tuple = ()
         if prims is not None:
+            drawn: list[tuple[list, list, float]] = []
             def pad_xf(q: Pt2D, _c=center, _r=prot) -> Pt2D:
                 rx, ry = _rotate_local(q.x, q.y, _r)
                 return Pt2D(_c.x + rx, _c.y + ry)
@@ -1195,10 +1242,15 @@ def _parse_footprint(
             for kind, tag in zip(_SHAPE_KINDS, _BOARD_SHAPES):
                 for g in prims.nodes(tag):
                     rings, segs, stroke = _shape_geometry(g, kind)
-                    shapes.add(pad_layer, pad_net,
-                               [[pad_xf(q) for q in r] for r in rings],
-                               [(pad_xf(a), pad_xf(b)) for a, b in segs], stroke,
-                               comp_index)
+                    rings = [[pad_xf(q) for q in r] for r in rings]
+                    segs = [(pad_xf(a), pad_xf(b)) for a, b in segs]
+                    shapes.add(pad_layer, pad_net, rings, segs, stroke, comp_index)
+                    drawn.append((rings, segs, stroke))
+            anchor = [pad_xf(Pt2D(x, y)) for x, y in (
+                (-w / 2, -h / 2), (w / 2, -h / 2), (w / 2, h / 2), (-w / 2, h / 2))]
+            area = _custom_pad_outline(center, anchor, w / 2 if shape == 1 else 0.0, drawn)
+            if area is not None:
+                custom = ((pad_layer, *area),)
         # FYTA: the solder mask over the pad: open on a side whose mask layer
         # the pad names, by its own margin, else the footprint's, else the
         # board's.
@@ -1213,6 +1265,7 @@ def _parse_footprint(
             "mask_open_top": bool(pad_layers & {"F.Mask", "*.Mask"}),
             "mask_open_bottom": bool(pad_layers & {"B.Mask", "*.Mask"}),
             "mask_expansion_mm": float(pad_margin),
+            "custom_outlines": custom,
             "center": center,
             "width_mm": w,
             "height_mm": h,
@@ -1818,6 +1871,8 @@ def extract_kicad_project(
     stackup = _parse_stackup(pcb, used_copper_ids)
     shapes.emit([row.layer_id for row in stackup], shape_based_regions,
                 tracks, used_copper_ids)
+    pads = [_custom_on_every_layer(p, [row.layer_id for row in stackup])
+            for p in pads]
     vias = _unconnected_via_layers(vias, via_modes, stackup, tracks, arcs,
                                    pads, shape_based_regions)
     if shapes.netless:
@@ -1877,6 +1932,17 @@ def extract_kicad_project(
     ))
 
 
+def _custom_on_every_layer(p: RawPad, copper_ids: list[int]) -> RawPad:
+    """*p* with a through-hole custom pad's outline given for each copper
+    layer (it is read before the stackup is known)."""
+    if not any(lid == _CopperShapes.ALL for lid, *_ in p.custom_outlines):
+        return p
+    from dataclasses import replace
+    return replace(p, custom_outlines=tuple(
+        (layer, outline, holes) for lid, outline, holes in p.custom_outlines
+        for layer in (copper_ids if lid == _CopperShapes.ALL else [lid])))
+
+
 def _flip_pt(p: Pt2D) -> Pt2D:
     return Pt2D(p.x, -p.y)
 
@@ -1921,7 +1987,10 @@ def _to_fypa_frame(proj: ExtractedProject) -> ExtractedProject:
                      for t in proj.tracks),
         arcs=tuple(arc(a) for a in proj.arcs),
         vias=tuple(replace(v, center=_flip_pt(v.center)) for v in proj.vias),
-        pads=tuple(replace(p, center=_flip_pt(p.center)) for p in proj.pads),
+        pads=tuple(replace(p, center=_flip_pt(p.center), custom_outlines=tuple(
+            (lid, tuple(_flip_pt(q) for q in outline),
+             tuple(tuple(_flip_pt(q) for q in h) for h in holes))
+            for lid, outline, holes in p.custom_outlines)) for p in proj.pads),
         shape_based_regions=tuple(
             replace(r, outline=tuple(vtx(v) for v in r.outline),
                     holes=tuple(tuple(_flip_pt(p) for p in h) for h in r.holes))

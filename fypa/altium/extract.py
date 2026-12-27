@@ -244,6 +244,7 @@ class RawPad:
     # one: ``(layer_id, outline, holes)``. Altium stores a custom pad as a
     # small anchor pad (often 1 mil square) with its copper drawn as a region
     # tied to it, so ``width_mm`` / ``height_mm`` say nothing about the pad.
+    # A KiCad custom pad is the same: an anchor with primitives drawn on it.
     # Empty for an ordinary pad.
     custom_outlines: tuple[
         tuple[int, tuple[Pt2D, ...], tuple[tuple[Pt2D, ...], ...]], ...] = ()
