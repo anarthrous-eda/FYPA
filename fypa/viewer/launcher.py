@@ -177,7 +177,8 @@ class LauncherWindow(_SettingsTabMixin, TitledWindow):
             centre,
             buttons=[
                 ("Open Design…", "Ctrl+O: an Altium .PrjPcb / .PcbDoc, a "
-                 "KiCad .kicad_pro / .kicad_pcb or a .fypa project",
+                 "KiCad .kicad_pro / .kicad_pcb, an Allegro "
+                 ".brd or a .fypa project",
                  lambda _b: self._on_menu_open_design(clean=False)),
                 ("Open (Clean)…", "Ctrl+Shift+L: read the design again, "
                  "without the caches or the saved setup (kept as a .bak)",
@@ -362,7 +363,7 @@ class LauncherWindow(_SettingsTabMixin, TitledWindow):
 
     def _on_menu_open_design(self, *, clean: bool = False) -> None:
         """File > Open Design[ (Clean)] and the mode cards' buttons: pick an
-        Altium or KiCad design (or, not clean, a .fypa project); the file
+        Altium, KiCad or Allegro design (or, not clean, a .fypa project); the file
         type picks the importer."""
         path = pick_design(self, "", clean=clean)
         if path is not None:

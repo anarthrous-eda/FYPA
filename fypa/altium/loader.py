@@ -3770,13 +3770,15 @@ def build_solve_metadata(
 
     from fypa.altium.variants import variant_metadata
 
+    from fypa.allegro import is_allegro_path
     from fypa.design_source import is_kicad_without_schematic
     from fypa.kicad import is_kicad_path
 
     return {
-        # "kicad" for a KiCad design; absent for Altium (the long-standing
+        # "kicad" / "allegro" for those designs; absent for Altium (the long-standing
         # default) - see fypa.design_source.source_kind.
         **({"source_kind": "kicad"} if is_kicad_path(proj.prjpcb_path) else {}),
+        **({"source_kind": "allegro"} if is_allegro_path(proj.prjpcb_path) else {}),
         # A KiCad board read without its .kicad_sch beside it (recorded here,
         # as the disk may differ when the solve is opened again later).
         **({"kicad_no_schematic": True}

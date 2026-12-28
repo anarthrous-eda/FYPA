@@ -95,6 +95,8 @@ _NO_SCHEMATIC_REASON = {
 # only the route that edits the schematic is out.
 _BOARD_ONLY_REASON = ("Needs the Altium project - this board was imported "
                       "without its .PrjPcb. Import the project to use it.")
+_ALLEGRO_REASON = ("Not for Allegro boards yet - FYPA reads the .brd only, not "
+                   "its schematic. Use one of the other ways.")
 _FYPA_STORE_NOTE_BOARD_ONLY = (
     "Saved beside the board (.board-only.fypa-setup.json) and restored when "
     "it is imported again without its project; changed parts are flagged.")
@@ -109,7 +111,7 @@ class SetupChooserDialog(QDialog):
                  on_load: bool = True, tool: str = "Altium",
                  board_only: bool = False) -> None:
         super().__init__(parent)
-        # "Altium" or "KiCad": names the schematic route and words its how-to.
+        # "Altium", "KiCad" or "Allegro": names the schematic route and words its how-to.
         self._tool = tool
         # An Altium PcbDoc imported without its project.
         self._board_only = bool(board_only)
@@ -202,6 +204,11 @@ class SetupChooserDialog(QDialog):
                 badge = "Recommended for this design"
             if store == _FYPA_STORE_NOTE:
                 store = _FYPA_STORE_NOTE_BOARD_ONLY
+        elif self._tool == "Allegro" and self._has_schematic:
+            if route == ROUTE_ALTIUM:
+                reason, badge = _ALLEGRO_REASON, ""
+            elif route == ROUTE_BOARD:
+                badge = "Recommended for this design"
         # Without a schematic the board is the only route, so it is *the*
         # recommendation rather than one of two.
         if not self._has_schematic:

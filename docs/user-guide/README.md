@@ -18,6 +18,7 @@ material, see the [parameter reference](../parameter-reference.md) and the
 10. [Importing a KiCad design](10-kicad-import.md)
 11. [AC impedance - capacitors, probes and the plane pair](11-ac-impedance.md)
 12. [Check FYPA yourself in five minutes](12-check-fypa-yourself.md)
+13. [Importing an Allegro design](13-allegro-import.md)
 
 ## Conventions
 

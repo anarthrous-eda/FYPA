@@ -2570,6 +2570,9 @@ def extract_project(prjpcb_path: str | Path,
     project, so ``pcbdoc_selector`` is ignored; the read is fast enough that
     it is not cached).
 
+    An Allegro ``.brd`` path is read by
+    :func:`fypa.allegro.extract.extract_allegro_project` in the same way.
+
     A ``.PcbDoc`` path is an Altium board imported without its project
     (:func:`fypa.design_source.is_board_only_path`): only the board is read
     (``pcbdoc_selector`` is ignored) and the schematic fields are empty.
@@ -2579,6 +2582,13 @@ def extract_project(prjpcb_path: str | Path,
     if is_kicad_path(prjpcb_path):
         from fypa.kicad.extract import extract_kicad_project
         return extract_kicad_project(prjpcb_path)
+    from fypa.allegro import is_allegro_path
+    if is_allegro_path(prjpcb_path):
+        from fypa.allegro.extract import extract_allegro_project
+        return extract_allegro_project(prjpcb_path)
+    if Path(prjpcb_path).suffix.lower() == ".brd" and Path(prjpcb_path).is_file():
+        raise ValueError(f"{Path(prjpcb_path).name} is not a Cadence Allegro board "
+                         "(Eagle also uses .brd, and FYPA does not read Eagle boards)")
     prjpcb_path = Path(prjpcb_path)
     board_only = is_board_only_path(prjpcb_path)
     if not prjpcb_path.exists():

@@ -55,8 +55,8 @@ _HELP_SECTIONS: tuple[tuple[str, str], ...] = (
   <tr><td><kbd>Shift</kbd>+<kbd>H</kbd></td><td>Cycle <i>colour scheme</i> backward</td></tr>
   <tr><td><kbd>B</kbd></td><td>Collapse / expand the side panel</td></tr>
   <tr><td><kbd>F5</kbd></td><td><i>Run</i> - the green button at the right-hand end of the tab row, on every tab</td></tr>
-  <tr><td><kbd>Ctrl</kbd>+<kbd>R</kbd></td><td><i>Reload Design</i> - read the Altium or KiCad design from disk again and solve</td></tr>
-  <tr><td><kbd>Ctrl</kbd>+<kbd>O</kbd></td><td><i>Open Design</i> - an Altium or KiCad design or a <code>.fypa</code> project; <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> for a clean open</td></tr>
+  <tr><td><kbd>Ctrl</kbd>+<kbd>R</kbd></td><td><i>Reload Design</i> - read the Altium, KiCad or Allegro design from disk again and solve</td></tr>
+  <tr><td><kbd>Ctrl</kbd>+<kbd>O</kbd></td><td><i>Open Design</i> - an Altium, KiCad or Allegro design or a <code>.fypa</code> project; <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> for a clean open</td></tr>
   <tr><td><kbd>Shift</kbd>+<kbd>B</kbd></td><td>Collapse / expand the right-hand editor panel (editor mode)</td></tr>
   <tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td><i>Find</i> a part by designator or part number, or a pad (<i>U1-1</i>) - see below</td></tr>
   <tr><td><kbd>F3</kbd> / <kbd>Shift</kbd>+<kbd>F3</kbd></td><td>Next / previous Find match</td></tr>
@@ -205,11 +205,11 @@ no one set of properties applies across roles.</p>
     <i>Show a pop-up message when a design has errors or warnings</i> in
     Settings &gt; General options.</li>
   <li><b>Design changed</b> - a <i>DESIGN CHANGED &nbsp;Reload</i> chip at
-    the right-hand end of the menu bar says the Altium or KiCad files were saved
+    the right-hand end of the menu bar says the Altium, KiCad or Allegro files were saved
     since FYPA read them (hover it for which ones). Solve keeps working
     from the design as read; click the chip, or <b>File &gt; Reload
     Design</b> (<kbd>Ctrl+R</kbd>), to read the project again and solve
-    with the same setup. Altium and KiCad designs only.</li>
+    with the same setup. Altium, KiCad and Allegro designs only.</li>
   <li><b>Board only</b> - <i>File &gt; Open Design</i> also takes a
     lone <code>.PcbDoc</code> for when you don't have the project. It has no
     schematic, so schematic <code>PDN_*</code> parameters, assembly variants
@@ -220,7 +220,9 @@ no one set of properties applies across roles.</p>
     <code>.kicad_sch</code> of the same name beside it gets a shorter
     warning under the same setting: most of what FYPA needs is on the
     board, but schematic-only fields, DNP marks and power symbols are not
-    read.</li>
+    read. An Allegro <code>.brd</code> (16.0 to 17.5) is read on its own:
+    parts, nets, copper and stack-up, with sources and sinks set up in
+    FYPA.</li>
   <li><b>Mode</b> - Voltage / Voltage Drop / Current Density /
     Power Density. Voltage Drop measures each rail from its own source
     (0 V there, negative toward the loads), so several rails shown

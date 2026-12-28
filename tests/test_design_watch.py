@@ -426,8 +426,8 @@ def test_the_properties_button_reloads_through_the_question(viewer, asked):
 
 
 @pytest.mark.parametrize("prjpcb, expect", [
-    ("gerbers/x.fypa-gerber", "come from an Altium or KiCad project"),
-    ("", "come from an Altium or KiCad project"),
+    ("gerbers/x.fypa-gerber", "come from an Altium, KiCad or Allegro project"),
+    ("", "come from an Altium, KiCad or Allegro project"),
     ("gone/away.PrjPcb", "no longer on disk"),
     # A KiCad board is a design FYPA can read again, so it gets past the
     # "not a project" refusal to the on-disk check.

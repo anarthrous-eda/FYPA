@@ -106,8 +106,8 @@ def _ask_reload_unchanged(parent, project_name: str) -> bool:
                 "board files since FYPA read them."))
     box.setInformativeText(
         "Reloading reads the design again and solves it, which gives the "
-        "result already on screen. If you changed the design in Altium or "
-        "KiCad, save it there first.")
+        "result already on screen. If you changed the design in Altium, "
+        "KiCad or Allegro, save it there first.")
     reload_btn = box.addButton("Reload Anyway",
                                QMessageBox.ButtonRole.AcceptRole)
     cancel = box.addButton(QMessageBox.StandardButton.Cancel)
@@ -166,7 +166,7 @@ class _FileMenuMixin:
         reload_design = QAction("Reload &Design", self)
         reload_design.setShortcut("Ctrl+R")
         reload_design.setStatusTip(
-            "Read the Altium or KiCad design from disk again and solve it "
+            "Read the Altium, KiCad or Allegro design from disk again and solve it "
             "with the same setup - for a design edited since FYPA read it."
         )
         reload_design.triggered.connect(
@@ -604,7 +604,7 @@ class _FileMenuMixin:
         QTimer.singleShot(0, lambda: _retire_viewer(self))
 
     def _on_menu_open_design(self, *, clean: bool = False) -> None:
-        """File > Open Design[ (Clean)]: pick an Altium or KiCad design (or,
+        """File > Open Design[ (Clean)]: pick an Altium, KiCad or Allegro design (or,
         not clean, a .fypa project); the file type picks the importer.
         Clean ignores caches; both honour the auto-solve preference."""
         from fypa.viewer.project_open import open_design_at, pick_design
@@ -1250,7 +1250,7 @@ class _FileMenuMixin:
     # Keyword-only: a button's clicked(bool) must not land on the flag.
     def _on_reload_design_info(self, *, ask_if_unchanged: bool = True) -> None:
         """File > Reload Design, the design-changed chip and the Properties
-        tab's Reload Design button: read the Altium / KiCad design from disk again
+        tab's Reload Design button: read the Altium / KiCad / Allegro design from disk again
         (ignoring the design-info cache) and solve it with the setup and
         settings this window has now. For a design edited in Altium since
         FYPA read it - a Solve alone keeps working from the design as read.
@@ -1274,8 +1274,8 @@ class _FileMenuMixin:
         from fypa.design_source import is_live_design_path
         if prjpcb_path is None or not is_live_design_path(prjpcb_path):
             self._reload_design_refused(
-                "Can't reload: this design didn't come from an Altium or "
-                "KiCad project, so there is nothing to read again.")
+                "Can't reload: this design didn't come from an Altium, "
+                "KiCad or Allegro project, so there is nothing to read again.")
             return
         if not prjpcb_path.exists():
             self._reload_design_refused(

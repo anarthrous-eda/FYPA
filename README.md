@@ -1,7 +1,7 @@
 # FYPA - FEM Y-parameter Power Analyser
 
 **Free, open-source power-delivery-network (PDN) analysis for PCBs.** FYPA
-reads an Altium or KiCad design directly and shows you where the board
+reads an Altium, KiCad or Allegro design directly and shows you where the board
 loses voltage (DC) and whether its decoupling meets its target impedance (AC).
 A Gerber package works too, for DC.
 
@@ -25,7 +25,7 @@ A Gerber package works too, for DC.
   compare with the base design.
 - A design report (HTML or PDF) with pass / fail rules, usable in CI.
 
-**AC - impedance** (Altium and KiCad designs)
+**AC - impedance** (Altium, KiCad and Allegro designs)
 
 - A capacitor check: every decoupling capacitor's mounted loop inductance,
   rated Good, Marginal or Poorly connected.
@@ -81,7 +81,7 @@ On Linux or macOS, or to work on the code, see
 ## Quick start
 
 1. **Open your design.** *File > Open Design* (an Altium `.PrjPcb` or a
-   KiCad `.kicad_pro`), or *File > Import Gerber Files*. The start
+   KiCad `.kicad_pro` or an Allegro `.brd`), or *File > Import Gerber Files*. The start
    window's **Try an example board** opens one that ships with FYPA.
 2. **Say where power comes in and goes out.** Switch to editor mode on the
    Board tab, click a part, and make it a source (a voltage) or a sink (a
@@ -179,6 +179,21 @@ example. [`ExampleDesigns/KiCad_HeavyCopper/`](ExampleDesigns/KiCad_HeavyCopper)
 is a board that shows where FYPA is least accurate: close vias in 2 oz copper.
 [`ExampleDesigns/KiCad_CapMounting/`](ExampleDesigns/KiCad_CapMounting) is for
 the AC side: one capacitor mounted five ways, with a field solver's answers.
+
+## Allegro designs
+
+Every command that takes a `.PrjPcb` also takes a Cadence Allegro board file
+(`.brd`, Allegro 16.0 to 17.5), and so does **File > Open Design...**:
+
+```sh
+python FYPA.py gui   path\to\YourBoard.brd     # solve + viewer
+```
+
+No Allegro installation is needed. The schematic is not read, so set up sources
+and sinks in FYPA: on the board, in the tables or with Auto setup. Newer files
+(18.x and later) are refused. See the
+[Allegro chapter of the user guide](docs/user-guide/13-allegro-import.md) for
+what is read and the known limits.
 
 ## Running from source
 

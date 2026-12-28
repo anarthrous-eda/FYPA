@@ -105,6 +105,21 @@ FYTA viewer and importer adaptations
   (fypa/viewer/realistic.py).
 
 --------------------------------------------------------------------------------
+allegro-brd-decoder 0.1.0 - Cadence Allegro .brd reader
+--------------------------------------------------------------------------------
+* Upstream: https://github.com/anarthrous-eda/allegro-brd-decoder
+* License:  GNU General Public License v3.0 or later; Copyright (C) 2026
+            CuTree Designs. It follows the format as KiCad's Allegro importer
+            reads it (pcbnew/pcb_io/allegro, Copyright Quilter and Copyright
+            The KiCad Developers, GPL-3.0-or-later) and carries the same
+            licence. Combined with FYPA under section 13 of the GPL and AGPL.
+* Used by:  fypa/allegro/ (git dependency pinned to a tag, unmodified)
+* fypa/allegro/ is adapted from FYSA's fysa/importers/allegro/ at 8e25e0d
+  (CuTree Designs, AGPL-3.0-or-later), itself from FYTA.
+* Not affiliated with or endorsed by Cadence. Allegro is a trademark of
+  Cadence Design Systems.
+
+--------------------------------------------------------------------------------
 cascadio - STEP to mesh conversion
 --------------------------------------------------------------------------------
 * Upstream: https://github.com/trimesh/cascadio

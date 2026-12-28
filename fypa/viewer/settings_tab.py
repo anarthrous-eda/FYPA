@@ -450,11 +450,11 @@ class _SettingsTabMixin:
         gen_box = QGroupBox("General options")
         gen_layout = QVBoxLayout(gen_box)
         self._settings_auto_solve_check = QCheckBox(
-            "Solve automatically on Altium / KiCad import")
+            "Solve automatically on Altium / KiCad / Allegro import")
         self._settings_auto_solve_check.setChecked(load_auto_solve_on_import())
         self._settings_auto_solve_check.setToolTip(
-            "When checked, Open Design runs the FEM solver immediately on an Altium or "
-            "KiCad design "
+            "When checked, Open Design runs the FEM solver immediately on an Altium, "
+            "KiCad or Allegro design "
             "(reusing the solve cache when possible). When unchecked, only "
             "design info is loaded - press Run in the viewer. Persists "
             "across launches."
@@ -1630,7 +1630,7 @@ class _SettingsTabMixin:
 
         self._settings_reload_design_btn = QPushButton("Reload Design")
         self._settings_reload_design_btn.setToolTip(
-            "Read the Altium / KiCad design from disk again (geometry + "
+            "Read the Altium / KiCad / Allegro design from disk again (geometry + "
             "annotations, ignoring the design-info cache), then solve with "
             "the same setup and the current inputs. Use this after editing "
             "the design. Also File > Reload Design (Ctrl+R)."

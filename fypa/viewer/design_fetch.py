@@ -118,12 +118,17 @@ class _DesignFetchMixin:
     def _ask_for_altium_project(self, prj: Path | None, pcb: Path | None,
                                 title: str, purpose: str):
         """Ask for the .PrjPcb (or, for a KiCad design, the .kicad_pro /
-        .kicad_pcb) when the solve's own path is missing or gone. Returns
+        .kicad_pcb, for an Allegro one the .brd) when the solve's own path is missing or gone. Returns
         ``(prjpcb, pcbdoc)``; ``(None, None)`` if cancelled."""
         from fypa.design_source import tool_name
         tool = tool_name(getattr(self, "metadata", None))
-        kicad = tool == "KiCad"
-        file_word = "board or .kicad_pro" if kicad else ".PrjPcb file"
+        file_word = {"KiCad": "board or .kicad_pro",
+                     "Allegro": ".brd file"}.get(tool, ".PrjPcb file")
+        filters = [ALTIUM_DESIGN_FILTER,
+                   "KiCad project or board (*.kicad_pro *.kicad_pcb)",
+                   "Allegro board (*.brd)"]
+        first = {"KiCad": 1, "Allegro": 2}.get(tool, 0)
+        filters.insert(0, filters.pop(first))
         where = (f"The {tool} project this solve was made from isn't at\n{prj}\n"
                  "(moved, renamed, or on another machine)." if prj is not None
                  else f"This solve doesn't record which {tool} project it came from.")
@@ -138,10 +143,7 @@ class _DesignFetchMixin:
                  else self._menu_start_dir())
         path_str, _ = QFileDialog.getOpenFileName(
             self, f"Locate the {tool} project", start,
-            ("KiCad project or board (*.kicad_pro *.kicad_pcb);;"
-             "Altium project (*.PrjPcb);;All files (*)") if kicad else
-            (f"{ALTIUM_DESIGN_FILTER};;"
-             "KiCad project or board (*.kicad_pro *.kicad_pcb);;All files (*)"),
+            ";;".join([*filters, "All files (*)"]),
             options=_file_dialog_options())
         if not path_str:
             return None, None
@@ -149,10 +151,10 @@ class _DesignFetchMixin:
         if new_prj.suffix.lower() == ".kicad_pro":
             new_prj = new_prj.with_suffix(".kicad_pcb")
         # Keep the same board in a multi-PCB project when it's beside it
-        # (a KiCad project has one board, the file just picked).
+        # (a KiCad or Allegro design has one board, the file just picked).
         new_pcb = None
         from fypa.design_source import is_board_only_path
-        if new_prj.suffix.lower() == ".kicad_pcb" or is_board_only_path(new_prj):
+        if new_prj.suffix.lower() in (".kicad_pcb", ".brd") or is_board_only_path(new_prj):
             new_pcb = new_prj
         elif pcb is not None and (new_prj.parent / pcb.name).is_file():
             new_pcb = new_prj.parent / pcb.name

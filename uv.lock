@@ -12,6 +12,11 @@ wheels = [
 ]
 
 [[package]]
+name = "allegro-brd-decoder"
+version = "0.1.0"
+source = { git = "https://github.com/anarthrous-eda/allegro-brd-decoder?tag=v0.1.0#2023e6005735d6658754975e63f97f662f00c53a" }
+
+[[package]]
 name = "altgraph"
 version = "0.17.5"
 source = { registry = "https://pypi.org/simple" }
@@ -292,6 +297,7 @@ name = "fypa"
 version = "0.0.0"
 source = { virtual = "." }
 dependencies = [
+    { name = "allegro-brd-decoder" },
     { name = "altium-monkey" },
     { name = "cascadio" },
     { name = "cryptography" },
@@ -330,6 +336,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "allegro-brd-decoder", git = "https://github.com/anarthrous-eda/allegro-brd-decoder?tag=v0.1.0" },
     { name = "altium-monkey", specifier = "==2026.11.26" },
     { name = "cascadio", specifier = "==0.1.1" },
     { name = "cryptography", specifier = "==51.0.1" },

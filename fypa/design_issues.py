@@ -48,6 +48,10 @@ _ANNOTATION_KINDS: tuple[tuple[re.Pattern, str, str, str], ...] = tuple(
         # A KiCad pour FYPA solves and KiCad may not plot.
         (r"^KiCad zone fill with no zone outline",
          "zone-no-outline", "Zone has no outline", WARNING),
+        # An Allegro board on FYPA's default stack-up, or with one that looks
+        # like it was never filled in: the thicknesses set the resistances.
+        (r"^Allegro (?:board: FYPA's default )?stack-up",
+         "stackup-check", "Check the stack-up", WARNING),
         # Copper that may really be joined, left open at DC: worth a look.
         (r"skipped auto-bridge|cannot auto-bridge|\(auto-bridge skipped\)"
          r"|\(auto-SERIES skipped\)|auto-SERIES limit but not modelled"
@@ -217,7 +221,7 @@ def collect_design_issues(metadata: dict | None, *,
             designators=_find_designators(text, designators),
             nets=found_nets))
 
-    from fypa.design_source import (GERBER, KICAD, board_only_summary,
+    from fypa.design_source import (ALLEGRO, GERBER, KICAD, board_only_summary,
                                     is_board_only, is_kicad_no_schematic,
                                     kicad_no_schematic_summary, source_kind)
     kind_now = source_kind(metadata)
@@ -228,7 +232,7 @@ def collect_design_issues(metadata: dict | None, *,
     if is_kicad_no_schematic(metadata):
         add(NOTE, "kicad-no-schematic", "No schematic",
             kicad_no_schematic_summary(str(metadata.get("prjpcb_path") or "")))
-    fix_where = {KICAD: "in KiCad", GERBER: "in the design and export the "
+    fix_where = {KICAD: "in KiCad", ALLEGRO: "in Allegro", GERBER: "in the design and export the "
                  "Gerbers again"}.get(kind_now, "in Altium")
 
     failures = [mf for mf in metadata.get("mesh_failures") or []

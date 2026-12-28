@@ -55,6 +55,14 @@ _reader_notices = [
     for item in _reader_files
     if len(item.parts) >= 3 and item.parts[1] == 'licenses'
 ]
+try:
+    _reader_notices += [
+        (str(item.locate()), 'licenses/allegro-brd-decoder')
+        for item in files('allegro-brd-decoder') or []
+        if len(item.parts) >= 3 and item.parts[1] == 'licenses'
+    ]
+except PackageNotFoundError:
+    pass
 
 # Only request extensions that match this interpreter.
 _native_kernel = [
@@ -143,6 +151,13 @@ a = Analysis(
         'fypa.kicad.extract',
         'fypa.kicad.sexpr',
         'fypa.design_source',
+        # Allegro .brd import, met the same way, and its decoder.
+        'fypa.allegro',
+        'fypa.allegro.extract',
+        'fypa.allegro.stackup',
+        'allegro_brd', 'allegro_brd.blocks', 'allegro_brd.brdfile',
+        'allegro_brd.build', 'allegro_brd.errors', 'allegro_brd.header',
+        'allegro_brd.model', 'allegro_brd.validate', 'allegro_brd.version',
         # Installer / updater, imported inside functions in fypa/updates.py.
         'velopack', 'velopack.velopack',
     ] + _altium_monkey_submodules,

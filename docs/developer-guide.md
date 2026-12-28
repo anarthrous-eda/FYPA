@@ -241,7 +241,10 @@ fypa/                    Application package:
   kicad/                 KiCad (.kicad_pcb / .kicad_sch) front-end:
     sexpr.py               Self-contained S-expression reader (no extra deps)
     extract.py             KiCad files → the shared ExtractedProject
-  design_source.py       Altium / KiCad / Gerber: wording and coordinates
+  allegro/               Cadence Allegro (.brd) front-end:
+    extract.py             allegro_brd's board model → the shared ExtractedProject
+    stackup.py             Layer thicknesses and materials from the raw blocks
+  design_source.py       Altium / KiCad / Allegro / Gerber: wording and coordinates
   altium_geometry.py     Builds per-(layer, net) Shapely MultiPolygons
   _clipper_fuse.py       Clipper2-based polygon fuse helper (fast union path)
   editor_directives.py   Editor-mode SOURCE / SINK / SERIES directives

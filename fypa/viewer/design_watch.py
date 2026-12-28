@@ -10,7 +10,7 @@ bar::
 
     File  View  Reports  Help                          DESIGN CHANGED  Reload
 
-A click reloads the design (File > Reload Design, Ctrl+R): the Altium or KiCad
+A click reloads the design (File > Reload Design, Ctrl+R): the Altium, KiCad or Allegro
 files are read again and the design is solved with the same setup.
 
 Only Altium and KiCad designs are watched - a Gerber import has no project to

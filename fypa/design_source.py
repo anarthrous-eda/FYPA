@@ -2,9 +2,9 @@
 
 A solve's metadata names its design by ``prjpcb_path`` (an Altium ``.PrjPcb``,
 an Altium ``.PcbDoc`` imported on its own - see :func:`is_board_only_path` -
-a KiCad ``.kicad_pcb`` or a Gerber import's pseudo-path) and, for the non-Altium
-kinds, a ``source_kind``. Viewer code asks here rather than testing suffixes
-itself, so the three kinds are told apart in one place.
+a KiCad ``.kicad_pcb``, an Allegro ``.brd`` or a Gerber import's pseudo-path)
+and, for the non-Altium kinds, a ``source_kind``. Viewer code asks here rather
+than testing suffixes itself, so the kinds are told apart in one place.
 
 No Qt imports: also used by the report and the CLI.
 """
@@ -14,38 +14,48 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from fypa.allegro import ALLEGRO_SUFFIXES, is_allegro_path
 from fypa.kicad import is_kicad_path
 
 ALTIUM = "altium"
 KICAD = "kicad"
 GERBER = "gerber"
+ALLEGRO = "allegro"
+
+# The design tool to name in a message. A Gerber import has no tool to go back
+# to; it is "Altium" only where callers already branch on Gerber first.
+TOOL_NAMES = {ALTIUM: "Altium", KICAD: "KiCad", ALLEGRO: "Allegro", GERBER: "Altium"}
 
 
 def kind_of_path(path: str | Path | None) -> str:
-    """``"kicad"`` for a KiCad board / project path, else ``"altium"``."""
-    return KICAD if is_kicad_path(path) else ALTIUM
+    """``"kicad"`` for a KiCad board / project path, ``"allegro"`` for an
+    Allegro ``.brd``, else ``"altium"``. A ``.brd`` that is gone from disk
+    still counts as Allegro: FYPA stores no other kind."""
+    if is_kicad_path(path):
+        return KICAD
+    if path and Path(path).suffix.lower() in ALLEGRO_SUFFIXES and (
+            is_allegro_path(path) or not Path(path).exists()):
+        return ALLEGRO
+    return ALTIUM
 
 
 def source_kind(metadata: Mapping[str, Any] | None) -> str:
-    """``"altium"``, ``"kicad"`` or ``"gerber"`` for a solve's metadata.
+    """``"altium"``, ``"kicad"``, ``"allegro"`` or ``"gerber"`` for a solve's metadata.
 
     Metadata written before KiCad support carries no ``source_kind`` for an
     Altium or KiCad design, so the path decides when the field is absent.
     """
     md = metadata or {}
     kind = md.get("source_kind")
-    if kind in (GERBER, KICAD):
+    if kind in (GERBER, KICAD, ALLEGRO):
         return kind
     return kind_of_path(md.get("prjpcb_path"))
 
 
 def tool_name(metadata: Mapping[str, Any] | None) -> str:
-    """The design tool to name in a message: ``"KiCad"`` or ``"Altium"``.
-
-    A Gerber import has no tool to go back to; it is named ``"Altium"`` only
-    where callers already branch on Gerber first.
-    """
-    return "KiCad" if source_kind(metadata) == KICAD else "Altium"
+    """The design tool to name in a message: ``"KiCad"``, ``"Allegro"`` or
+    ``"Altium"`` (see :data:`TOOL_NAMES`)."""
+    return TOOL_NAMES[source_kind(metadata)]
 
 
 def is_kicad(metadata: Mapping[str, Any] | None) -> bool:
@@ -64,13 +74,14 @@ def display_y_sign(metadata: Mapping[str, Any] | None) -> float:
 
 def is_live_design_path(path: str | Path | None) -> bool:
     """True for a design FYPA can read again from disk: an Altium ``.PrjPcb``,
-    an Altium ``.PcbDoc`` imported on its own, or a KiCad board / project.
+    an Altium ``.PcbDoc`` imported on its own, a KiCad board / project or an
+    Allegro ``.brd``.
     False for a Gerber import's pseudo-path, a bare solution and ``None``.
     Reload Design and the design-changed watch act only on these."""
     if not path:
         return False
     return (Path(path).suffix.lower() == ".prjpcb" or is_board_only_path(path)
-            or is_kicad_path(path))
+            or kind_of_path(path) in (KICAD, ALLEGRO))
 
 
 # --- an Altium board imported without its project ------------------------------
@@ -99,7 +110,7 @@ def is_board_only_path(path: str | Path | None) -> bool:
 def is_board_only(metadata: Mapping[str, Any] | None) -> bool:
     """True for a solve of an Altium board imported without its project."""
     md = metadata or {}
-    return (md.get("source_kind") not in (GERBER, KICAD)
+    return (md.get("source_kind") not in (GERBER, KICAD, ALLEGRO)
             and is_board_only_path(md.get("prjpcb_path")))
 
 

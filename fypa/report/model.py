@@ -322,7 +322,7 @@ class Report:
     rails: list[RailReport]
     design_findings: list[Finding]
     solve_stale: bool = False
-    source_kind: str = "altium"   # "altium" | "kicad" | "gerber"
+    source_kind: str = "altium"   # "altium" | "kicad" | "allegro" | "gerber"
     analyses: str = ""            # "DC IR drop, via current, …"
     # Appendix
     setup_rows: list[tuple[str, str]] = field(default_factory=list)
@@ -443,13 +443,14 @@ def report_to_json(report: Report) -> str:
 
 def design_rows(r: Report) -> list[tuple[str, str]]:
     """The report header's design rows: the project, the board when it is a
-    separate file (an Altium PcbDoc; a KiCad board, or a PcbDoc imported
+    separate file (an Altium PcbDoc; a KiCad or Allegro board, or a PcbDoc imported
     without its project, *is* the project path) and, for a design not read
     from an Altium project, where it came from."""
     rows = [("Project", r.prjpcb_path or r.project_name)]
     if r.pcbdoc_path and r.pcbdoc_path != r.prjpcb_path:
         rows.append(("PCB", r.pcbdoc_path))
-    source = {"kicad": "KiCad", "gerber": "Gerber files"}.get(r.source_kind)
+    source = {"kicad": "KiCad", "allegro": "Allegro",
+              "gerber": "Gerber files"}.get(r.source_kind)
     from fypa.design_source import is_board_only_path
     if not source and is_board_only_path(r.prjpcb_path):
         source = ("Altium PcbDoc without its project (no schematic PDN "

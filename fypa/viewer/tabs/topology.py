@@ -737,7 +737,7 @@ class _TopologyTabMixin:
             "Show a dashed \"+ SINK (n)\" tap under each rail's last load when "
             "more parts on the rail (ICs, connectors) could be a load. Click one "
             "to add a SINK there, in a panel beside the diagram. Needs the "
-            "Altium / KiCad design loaded.",
+            "Altium / KiCad / Allegro design loaded.",
             self._topology_show_add_handles,
             self._on_topology_add_handles_toggled)
         view_menu.addSeparator()

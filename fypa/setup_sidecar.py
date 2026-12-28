@@ -1171,16 +1171,17 @@ def match_saved(saved: SavedSetup, extracted, schematic_directives=()
 def load_setup_file(path: Path) -> SavedSetup | str:
     """A setup to import, read from ``path``: a ``.fypa-setup.json``, a
     ``.fypa`` project, or a ``.PcbDoc`` / ``.PrjPcb`` / ``.kicad_pcb`` /
-    ``.kicad_pro`` with a setup file beside it. Returns a sentence when there
+    ``.kicad_pro`` / Allegro ``.brd`` with a setup file beside it. Returns a sentence when there
     is nothing to import.
 
     A ``.fypa`` carries no part fingerprints, so its entries can only be
     matched by designator (and offered for review otherwise)."""
     path = Path(path)
     name = path.name.lower()
-    if name.endswith((".kicad_pcb", ".kicad_pro")):
+    if name.endswith((".kicad_pcb", ".kicad_pro", ".brd")):
         # One board per KiCad project: the sidecar sits beside the .kicad_pcb.
-        board = path.with_suffix(".kicad_pcb")
+        # An Allegro design is its .brd.
+        board = path if name.endswith(".brd") else path.with_suffix(".kicad_pcb")
         beside = sidecar_path(board, board)
         if not beside.is_file():
             return (f"{path.name} has no saved setup beside it "

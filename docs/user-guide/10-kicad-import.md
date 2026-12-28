@@ -46,7 +46,7 @@ saved beside the board.
 
 The import then behaves like an Altium one: it solves straight away if
 **Settings > General options > Solve automatically on Altium / KiCad
-import** is ticked (it is off until you tick it), and it appears in
+/ Allegro import** is ticked (it is off until you tick it), and it appears in
 **Recent** with a **KiCad** tag.
 
 A KiCad project is one folder of same-named files: `Board.kicad_pro`

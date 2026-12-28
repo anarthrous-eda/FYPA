@@ -426,6 +426,8 @@ def recent_project_label(entry: dict) -> str:
             if is_kicad_without_schematic(p) and p.exists():
                 return f"{label} [KiCad, no schematic]"
             return f"{label} [KiCad]"
+        if p.suffix.lower() == ".brd":
+            return f"{label} [Allegro]"
         if is_board_only_path(p):
             # A PcbDoc imported without its .PrjPcb: the path is the board.
             return f"{label} [board only]"

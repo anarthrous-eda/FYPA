@@ -1,4 +1,4 @@
-"""Opening projects, solutions and Altium / KiCad imports into a viewer window.
+"""Opening projects, solutions and Altium / KiCad / Allegro imports into a viewer window.
 
 A KiCad design goes through the same import path as an Altium one
 (:func:`_open_altium_project_at`): the solve worker, the caches, the setup saved
@@ -41,10 +41,12 @@ OPEN_DESIGN_CLEAN_LABEL = "Open Design (&Clean)…"
 OPEN_DESIGN_CLEAN_SHORTCUT = "Ctrl+Shift+L"
 
 _DESIGN_TYPES = ("Altium project or board (*.PrjPcb *.PcbDoc);;"
-                 "KiCad project or board (*.kicad_pro *.kicad_pcb)")
-DESIGN_FILTER = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pro *.kicad_pcb *.fypa);;"
+                 "KiCad project or board (*.kicad_pro *.kicad_pcb);;"
+                 "Allegro board (*.brd)")
+DESIGN_FILTER = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pro *.kicad_pcb *.brd "
+                 "*.fypa);;"
                  f"{_DESIGN_TYPES};;FYPA project (*.fypa);;All files (*)")
-CLEAN_DESIGN_FILTER = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pro *.kicad_pcb);;"
+CLEAN_DESIGN_FILTER = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pro *.kicad_pcb *.brd);;"
                        f"{_DESIGN_TYPES};;All files (*)")
 
 
@@ -52,7 +54,7 @@ def pick_design(parent, start_dir: str = "", *,
                 clean: bool = False) -> Path | None:
     """File dialog for File > Open Design[ (Clean)] and the launcher cards:
     an Altium ``.PrjPcb`` or ``.PcbDoc``, a KiCad ``.kicad_pro`` or
-    ``.kicad_pcb``, or (not clean) a ``.fypa`` project. ``None`` when
+    ``.kicad_pcb``, an Allegro ``.brd``, or (not clean) a ``.fypa`` project. ``None`` when
     cancelled."""
     from PySide6.QtWidgets import QFileDialog
 
@@ -69,7 +71,7 @@ def pick_design(parent, start_dir: str = "", *,
 
 def open_design_at(window, path: Path, *, clean: bool = False) -> None:
     """Open what :func:`pick_design` returned: a ``.fypa`` as a project
-    file, anything else through the Altium / KiCad import."""
+    file, anything else through the Altium / KiCad / Allegro import."""
     if path.suffix.lower() == ".fypa":
         _open_project_file_at(window, path)
     else:
@@ -79,15 +81,15 @@ def open_design_at(window, path: Path, *, clean: bool = False) -> None:
 def open_design_status_tip(auto_solve: bool, *, clean: bool = False) -> str:
     """Status tip for File > Open Design[ (Clean)]."""
     if clean:
-        pick = ("Pick an Altium .PrjPcb or .PcbDoc, or a KiCad .kicad_pro or "
-                ".kicad_pcb")
+        pick = ("Pick an Altium .PrjPcb or .PcbDoc, a KiCad .kicad_pro or "
+                ".kicad_pcb, or an Allegro .brd")
         then = ("ignore any cached design info or solution and the setup "
                 "saved beside the board (kept as a .bak), and read it again "
                 "from scratch")
         then += " and solve" if auto_solve else " (press Run when ready)"
     else:
         pick = ("Pick an Altium .PrjPcb or .PcbDoc, a KiCad .kicad_pro or "
-                ".kicad_pcb, or a .fypa project")
+                ".kicad_pcb, an Allegro .brd, or a .fypa project")
         then = ("reuse the cached solution if the design is unchanged, "
                 "otherwise read and solve" if auto_solve else
                 "load the design info, then press Run to run the simulation")
@@ -572,8 +574,8 @@ def _open_altium_project_at(
     force_solve: bool = False,
     ask_board_only: bool = True,
 ) -> None:
-    """Import an Altium ``.PrjPcb`` or ``.PcbDoc``, or a KiCad board, without
-    a file dialog when possible.
+    """Import an Altium ``.PrjPcb`` or ``.PcbDoc``, a KiCad board or an Allegro
+    ``.brd``, without a file dialog when possible.
 
     ``force_solve`` overrides the persisted "Solve automatically on Altium
     import" preference. The CLI sets it when the user passed a mesh or

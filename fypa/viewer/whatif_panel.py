@@ -1442,7 +1442,7 @@ class _WhatIfMixin(ScenariosMixin):
         if not prjpcb or not Path(prjpcb).exists():
             QMessageBox.warning(
                 self, "Can't run scenario",
-                "This result isn't linked to an Altium or KiCad project on disk, so "
+                "This result isn't linked to an Altium, KiCad or Allegro project on disk, so "
                 "the design can't be re-solved.")
             return
         settings = W.scenario_settings(self._solve_settings, s)

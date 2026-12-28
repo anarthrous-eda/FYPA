@@ -16,7 +16,7 @@
 [project]
 name = "fypa"
 version = "0.0.0"
-description = "FEM Y-parameter Power Analyser - PDN analysis for Altium and Gerber PCB designs."
+description = "FEM Y-parameter Power Analyser - PDN analysis for Altium, KiCad, Allegro and Gerber PCB designs."
 # altium_monkey pins `>=3.12,<3.13`; FYPA tracks the same window.
 requires-python = ">=3.12,<3.13"
 dependencies = [
@@ -28,6 +28,9 @@ dependencies = [
     # run the tests, and commit pyproject.toml and uv.lock together.
     # Help > About shows the version a running FYPA has loaded.
     "altium-monkey==2026.11.26",
+    # --- Allegro .brd reader (fypa/allegro), our own GPL-3.0-or-later decoder,
+    # pinned to a tag of its repository (see [tool.uv.sources]) ---
+    "allegro-brd-decoder",
     # --- Qt + GUI ---
     "PySide6==6.11.1",
     # --- Custom OpenGL viewer ---
@@ -105,6 +108,10 @@ build = [
 # (FYPA.py + sibling modules) run directly out of the working copy. Skip the
 # project build step; uv still resolves and installs all dependencies.
 package = false
+
+[tool.uv.sources]
+# No PyPI release yet: a git dependency pinned to a tag.
+allegro-brd-decoder = { git = "https://github.com/anarthrous-eda/allegro-brd-decoder", tag = "v0.1.0" }
 
 [tool.pytest.ini_options]
 # Tests import `pdnsolver` (and, for regression tests, shell out to FYPA.py),

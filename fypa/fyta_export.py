@@ -45,7 +45,7 @@ KIND_DIODE = "diode"
 
 # Board documents whose bytes identify the design. A Gerber set has no one
 # file, so its hash is null and FYTA falls back to the outline's bounds.
-_HASHED_SUFFIXES = (".pcbdoc", ".kicad_pcb")
+_HASHED_SUFFIXES = (".pcbdoc", ".kicad_pcb", ".brd")
 
 
 @dataclass

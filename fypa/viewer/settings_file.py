@@ -198,7 +198,7 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("view", "via_no_current_opacity", "View: no-current via opacity",
             prefs.load_via_no_current_opacity, prefs.save_via_no_current_opacity,
             _fraction, _percent),
-    _flag("import", "auto_solve", "Import: solve automatically on Altium / KiCad import",
+    _flag("import", "auto_solve", "Import: solve automatically on Altium / KiCad / Allegro import",
           prefs.load_auto_solve_on_import, prefs.save_auto_solve_on_import,
           NEXT_IMPORT),
     _flag("notices", "bridges_as_warnings",

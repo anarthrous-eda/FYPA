@@ -260,11 +260,11 @@ def variant_metadata(loaded) -> dict | None:
     on_board = {c.designator.upper()
                 for c in getattr(getattr(loaded, "extracted", None),
                                  "pcb_components", ()) or ()}
-    from fypa.kicad import is_kicad_path
+    from fypa.design_source import TOOL_NAMES, kind_of_path
     prj = getattr(getattr(loaded, "extracted", None), "prjpcb_path", None)
     return {
         # The design's tool, for the picker's wording ("KiCad default").
-        "tool": "KiCad" if is_kicad_path(prj) else "Altium",
+        "tool": TOOL_NAMES[kind_of_path(prj)],
         "requested": choice.requested,          # None = follow Altium
         "name": choice.name,                    # "" = base design
         "label": choice.label,

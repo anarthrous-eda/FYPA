@@ -550,7 +550,7 @@ class _SolveWorker(QThread):
         self._in_python_packaging = False
 
     def _watchable_design(self) -> bool:
-        """True for an Altium or KiCad design - the kinds the viewer can
+        """True for an Altium, KiCad or Allegro design - the kinds the viewer can
         reload, so the only kinds whose files it watches
         (fypa.viewer.design_watch)."""
         from fypa.design_source import is_live_design_path
@@ -1952,10 +1952,12 @@ def _choose_pcbdoc(parent: QWidget | None, prjpcb_path: Path,
     pre-selected (handy for re-runs of a previously-chosen board).
 
     A KiCad project has exactly one board, the ``.kicad_pcb`` itself, and so
-    does an Altium ``.PcbDoc`` imported without its project.
+    do an Altium ``.PcbDoc`` imported without its project and an Allegro
+    ``.brd``.
     """
     from fypa.design_source import is_board_only_path
-    if is_board_only_path(prjpcb_path):
+    from fypa.allegro import is_allegro_path
+    if is_board_only_path(prjpcb_path) or is_allegro_path(prjpcb_path):
         return True, prjpcb_path
     from fypa.kicad import is_kicad_path
     if is_kicad_path(prjpcb_path):

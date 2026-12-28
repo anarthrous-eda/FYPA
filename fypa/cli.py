@@ -163,8 +163,8 @@ class _VersionAction(argparse.Action):
 
 _PROJECT_ARG_HELP = ("Design to load: an Altium .PrjPcb, an Altium .PcbDoc on its "
                      "own (board only: no schematic PDN_* parameters or variants "
-                     "- use the .PrjPcb when you have it), or a KiCad .kicad_pcb "
-                     "/ .kicad_pro")
+                     "- use the .PrjPcb when you have it), a KiCad .kicad_pcb "
+                     "/ .kicad_pro, or a Cadence Allegro .brd (16.0 to 17.5)")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -424,8 +424,8 @@ def _build_parser() -> argparse.ArgumentParser:
              "Z parameters, plus <output>.ports.json naming each port - the "
              "Impedance tab's export, from the command line.")
     sp.add_argument("source", type=Path,
-                    help="The design (.PrjPcb, .PcbDoc, .kicad_pcb or "
-                         ".kicad_pro: its last solve in FYPA's cache is "
+                    help="The design (.PrjPcb, .PcbDoc, .kicad_pcb, "
+                         ".kicad_pro or Allegro .brd: its last solve in FYPA's cache is "
                          "used), a .fypa project, or a solution pickle "
                          "(from `solve`).")
     sp.add_argument("output", type=Path, nargs="?", default=None,
@@ -809,6 +809,9 @@ _DESIGN_TOOL_SOURCES: tuple[Path, ...] = (
     _PKG_DIR / "kicad" / "__init__.py",
     _PKG_DIR / "kicad" / "extract.py",
     _PKG_DIR / "kicad" / "sexpr.py",
+    _PKG_DIR / "allegro" / "__init__.py",
+    _PKG_DIR / "allegro" / "extract.py",
+    _PKG_DIR / "allegro" / "stackup.py",
 )
 
 # Additional tool-side source files whose CONTENT HASH feeds into the
@@ -1007,9 +1010,11 @@ def _project_file_fingerprints(prjpcb_path: Path) -> dict[str, tuple[float, int]
     from fypa.kicad import is_kicad_path
     if is_kicad_path(prjpcb_abs):
         return _kicad_input_fingerprints(prjpcb_abs)
+    from fypa.allegro import is_allegro_path
     from fypa.design_source import is_board_only_path
-    if is_board_only_path(prjpcb_abs):
-        # A board imported without its project: the board is the only input.
+    if is_board_only_path(prjpcb_abs) or is_allegro_path(prjpcb_abs):
+        # A board imported without its project, or an Allegro .brd: the board
+        # is the only input.
         fp = _stat_fingerprint(prjpcb_abs)
         return {str(prjpcb_abs): fp} if fp is not None else {}
     from fypa.limits import key_values
@@ -1047,10 +1052,11 @@ def _tool_source_hashes(sources: tuple[Path, ...]) -> dict[str, str | None]:
         # The install can switch parser versions without changing FYPA.
         # A top-level hit would bypass the extractor's own version check.
         from importlib.metadata import PackageNotFoundError, version
-        try:
-            hashes["altium-monkey"] = version("altium-monkey")
-        except PackageNotFoundError:
-            hashes["altium-monkey"] = None
+        for reader in ("altium-monkey", "allegro-brd-decoder"):
+            try:
+                hashes[reader] = version(reader)
+            except PackageNotFoundError:
+                hashes[reader] = None
     return hashes
 
 
@@ -2260,7 +2266,7 @@ def _restore_cli_setup(loaded):
 def _extract_cache_dir(prjpcb_path: Path, selector) -> Path | None:
     """The viewer's extract cache folder for this project and board, so a
     repeated solve or check reads unchanged files from the cache. ``None``
-    (read without caches) for a KiCad or Gerber design, or a board that
+    (read without caches) for a KiCad, Allegro or Gerber design, or a board that
     cannot be resolved."""
     from fypa.design_source import is_board_only_path
 

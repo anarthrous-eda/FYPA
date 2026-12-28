@@ -65,6 +65,7 @@ _KIND_CHIPS: dict[str, tuple[str, str]] = {
     # Not an entry kind of its own: a KiCad design is an "altium" entry (the
     # live-project import) whose path is a .kicad_pcb - see _chip_kind.
     "kicad":    ("KiCad",    "#bcd8f0"),
+    "allegro":  ("Allegro",  "#f3cfe6"),
     "gerber":   ("Gerber",   "#bfe3cc"),
     "fypa":     ("Project",  "#cdc6f2"),
     "solution": ("Solution", "#f6e2a6"),
@@ -80,7 +81,8 @@ _COL_KIND, _COL_NAME, _COL_LOAD, _COL_CLEAN = range(4)
 
 
 def _chip_kind(entry: dict) -> str:
-    """The chip to show: an "altium" entry for a KiCad board shows KiCad."""
+    """The chip to show: an "altium" entry for a KiCad or Allegro
+    board shows that tool."""
     kind = entry.get("kind", "")
     if kind == "altium":
         from fypa.design_source import kind_of_path
