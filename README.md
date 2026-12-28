@@ -39,7 +39,9 @@ A Gerber package works too, for DC.
 
 Based on [padne](https://github.com/atx/padne) (the FEM solver); uses
 [altium_monkey](https://github.com/wavenumber-eng/altium_monkey) to read
-Altium project files.
+Altium project files and
+[allegro-brd-decoder](https://github.com/anarthrous-eda/allegro-brd-decoder)
+to read Allegro board files.
 
 ## Download
 

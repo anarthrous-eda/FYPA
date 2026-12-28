@@ -29,6 +29,10 @@ example, then importing the project into FYPA.
 > [Section 10](10-kicad-import.md) covers adding them and importing the
 > design.
 
+> **Using Allegro?** FYPA does not read the Allegro schematic, so set the
+> sources and sinks up in FYPA instead; see
+> [Section 13](13-allegro-import.md).
+
 > **You will need:**
 > - An Altium project (`.PrjPcb`) that compiles cleanly.
 > - At least one component that supplies power to the board.
@@ -769,6 +773,8 @@ newest first, with a coloured tag for the type:
 | Tag | What it is | Icons |
 |---|---|---|
 | **Altium** | A `.PrjPcb` you imported (or a `.PcbDoc`, marked `[board only]`) | **Load** - import reusing the cached design info / solve; **Clean** - ignore the caches and the saved setup (kept as a `.bak`, see 2.9) and re-extract |
+| **KiCad** | A KiCad design you imported | As for Altium |
+| **Allegro** | An Allegro `.brd` you imported | As for Altium |
 | **Gerber** | A Gerber file set you imported | **Load** - re-import with the same layer mapping and stackup (no dialogs) |
 | **Project** | A `.fypa` project file you opened | **Load** - open it |
 | **Solution** | A solution `.pkl` you loaded with **Load Solution…** | **Load** - load it |
@@ -798,8 +804,9 @@ with the same setup:
   automatically on import** is on, as on import.
 
 The chip watches the `.PrjPcb` and the `.SchDoc` / `.PcbDoc` files it
-lists, and only for Altium designs - a Gerber import has no project to
-read again. Altium has to save the file for FYPA to see the change.
+lists. It works the same way for a KiCad design's files and for an Allegro
+`.brd`, but not for a Gerber import, which has no project to read again. The
+design tool has to save the file for FYPA to see the change.
 
 If you choose **Reload Design** when none of those files has changed,
 FYPA says so and asks before going ahead, since the reload would take a

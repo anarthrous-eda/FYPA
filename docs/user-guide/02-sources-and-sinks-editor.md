@@ -528,7 +528,8 @@ Save Project As…* writes to a new location.
 
 The `.fypa` is a small human-readable JSON document. It contains:
 
-- The path to the Altium `.PrjPcb` and `.PcbDoc` it was derived from.
+- The path to the design it was derived from (an Altium `.PrjPcb` and
+  `.PcbDoc`, the KiCad files or an Allegro `.brd`).
 - Paths to the design-info and solution pickles (stored relative to
   the `.fypa` when they share its drive, so a project folder is
   portable).

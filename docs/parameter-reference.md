@@ -3,7 +3,8 @@
 Every `PDN_*` parameter FYPA reads from an Altium schematic or a KiCad symbol
 field. You only need this page when you annotate the schematic; the same
 setup can be done inside FYPA with the editor mode and the Topology tab, with
-no schematic changes (see the [user guide](user-guide/README.md)).
+no schematic changes (see the [user guide](user-guide/README.md)). For an
+Allegro design that is the only way, since FYPA does not read its schematic.
 
 ## Roles
 

@@ -345,8 +345,8 @@ A `.fyheat` is a zip (deflate) holding:
    "totals_w": {"supplies": 12.0, "parts": 10.9, "copper": 0.9, "vias": 0.1}}
   ```
 
-  `design.sha256` is of the board document the run read (the `.PcbDoc` or
-  `.kicad_pcb`; null for Gerber designs); `board_bounds_mm` the board
+  `design.sha256` is of the board document the run read (the `.PcbDoc`,
+  `.kicad_pcb` or `.brd`; null for Gerber designs); `board_bounds_mm` the board
   outline's bounds (null when unknown). `layers` lists every copper layer, top
   to bottom, by the importers' layer id (the same in both tools) and name.
   `copper_temperature_c` is the copper temperature the run's resistance used

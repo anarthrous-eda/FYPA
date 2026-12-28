@@ -13,7 +13,7 @@ bar::
 A click reloads the design (File > Reload Design, Ctrl+R): the Altium, KiCad or Allegro
 files are read again and the design is solved with the same setup.
 
-Only Altium and KiCad designs are watched - a Gerber import has no project to
+Altium, KiCad and Allegro designs are watched - a Gerber import has no project to
 reload from. A design whose record is missing (a solution saved by an older FYPA)
 shows no chip: unknown is not reported as changed.
 """

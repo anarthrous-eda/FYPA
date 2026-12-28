@@ -16,9 +16,10 @@ the input changes.
 
 If you do have an Altium project, prefer [Section 1](01-sources-and-sinks.md);
 for a KiCad design, import the KiCad files instead
-([Section 10](10-kicad-import.md)). Those paths carry net names, pads,
-components, and any schematic `PDN_*` directives - Gerber carries none of
-those.
+([Section 10](10-kicad-import.md)), and for an Allegro design the `.brd`
+([Section 13](13-allegro-import.md)). Those paths carry net names, pads and
+components, and Altium and KiCad also carry any schematic `PDN_*`
+directives - Gerber carries none of those.
 
 ## 7.2 What you need
 
