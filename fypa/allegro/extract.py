@@ -28,9 +28,10 @@ What maps where:
 * **plane layers** (negative artwork): the file holds the plane shape only. Its
   copper is built here: the shape less the antipad of every pad and via of
   another net, less the void lines. Pads and vias of another net get no pad
-  ring there; those of the plane's own net join it solidly (the thermal
-  relief gaps are not drawn, so a hand-soldered pin's spokes are not in the
-  resistance). The layer then reads as ordinary copper;
+  ring there, except at the two ends of a blind or buried via; those of the
+  plane's own net join it solidly (the thermal relief gaps are not drawn, so a
+  hand-soldered pin's spokes are not in the resistance). The layer then reads
+  as ordinary copper;
 * **parts** → :class:`RawPcbComponent` with ``Value``, ``DeviceType`` and
   ``PartNumber`` parameters where the board has them;
 * **stack-up**: each layer's thickness and each dielectric's Dk and Df are
@@ -461,11 +462,16 @@ def project_from_board(board, path: Path, stack=None) -> ExtractedProject:
     for t in board.tracks:
         _track_records(t.edge, lid[t.layer], t.net, tracks, arcs)
 
-    # Vias. On a plane layer a via of another net has only its antipad.
+    # Vias. On a plane layer a via of another net has only its antipad, but a
+    # blind or buried one keeps the pads at its two ends: the next via of a
+    # stack lands on them, in an opening of the plane.
     vias: list[RawVia] = []
     for v in board.vias:
+        ends = (v.start_layer, v.end_layer)
+        if ends == (0, n - 1):
+            ends = ()
         skip = tuple(lid[i] for i in sorted(planes)
-                     if v.start_layer <= i <= v.end_layer
+                     if v.start_layer <= i <= v.end_layer and i not in ends
                      and not on_plane.joins(i, v.net, v.position))
         vias.append(RawVia(center=_pt(v.position), diameter_mm=v.diameter,
                            hole_diameter_mm=v.drill, layer_start=lid[v.start_layer],

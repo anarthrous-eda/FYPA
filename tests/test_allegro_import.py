@@ -112,6 +112,25 @@ def _small_board():
                    tracks, shapes, (), _square(0, 0, 10, 10), ())
 
 
+def test_a_microvia_stack_joins_where_it_passes_a_plane(tmp_path):
+    """The pads at a blind or buried via's own ends are copper on a plane
+    layer too, in an opening of the plane: a stack meets there."""
+    from dataclasses import replace
+
+    board = _small_board()
+    (via,) = board.vias                            # at (8, 5), in the VCC half of layer 2
+    gnd = replace(via, net=0)
+
+    def unconnected(*vias):
+        x = project_from_board(replace(board, vias=vias), tmp_path / "small.brd")
+        return [v.unconnected_layer_ids for v in x.vias]
+
+    # A GND stack through the VCC plane: 1-2 on 2-3.
+    assert unconnected(gnd, replace(gnd, index=1, start_layer=1, end_layer=2)) == [(), ()]
+    # A via that only passes the plane has no pad there: buried past it, or right through.
+    assert unconnected(replace(gnd, end_layer=2), replace(gnd, end_layer=3)) == [(2,), (2,)]
+
+
 def test_adapter_on_a_small_board(tmp_path):
     x = project_from_board(_small_board(), tmp_path / "small.brd")
     assert [s.layer_id for s in x.stackup] == [1, 2, 3, 32]
