@@ -103,6 +103,9 @@ FYTA viewer and importer adaptations
   feature meshing and the features cache (fypa/viewer/features.py), and the
   realistic board's designators and seamless pad bevels
   (fypa/viewer/realistic.py).
+* From FYSA (CuTree Designs, AGPL-3.0-or-later) at a1f55dc:
+  fypa/gpu_preference.py, and the shared part buffers in
+  fypa/viewer/board_scene.py and fypa/viewer/lit_surface.py.
 
 --------------------------------------------------------------------------------
 allegro-brd-decoder 0.1.0 - Cadence Allegro .brd reader

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from types import SimpleNamespace
 from pathlib import Path
 
@@ -14,7 +16,7 @@ from shapely.geometry import Polygon
 
 from fypa.viewer import prefs
 from fypa.viewer.features import load_or_build_features
-from fypa.viewer.lit_surface import SurfaceDraw
+from fypa.viewer.lit_surface import COLOUR_STRIDE, SurfaceDraw, merge_ranges
 from fypa.viewer.models_panel import ModelsPanel
 from fypa.viewer.component_models import Cancelled, component_meshes
 from fypa.viewer.plain_text import plain
@@ -199,6 +201,70 @@ def _face_copper_tris(md, layer_id):
             if len(t):
                 parts.append(np.asarray(t, np.float32).reshape(-1, 2))
     return np.concatenate(parts) if parts else np.zeros((0, 2), np.float32)
+
+
+#: Most vertices in one shared buffer (192 MB): a board of detailed models has
+#: several times that, more than some graphics cards take in one piece.
+MAX_BATCH_VERTICES = 4_000_000
+
+
+@dataclass
+class BodyBatch:
+    """The bodies on one side in one material, as one buffer: a board has
+    thousands of parts, and a draw for each takes far longer than drawing
+    them. More than one buffer past :data:`MAX_BATCH_VERTICES`."""
+
+    key: tuple
+    side: str
+    approx: bool
+    names: list[str]
+    verts: np.ndarray
+    first: np.ndarray
+    count: np.ndarray
+
+    def ranges(self, visible: Callable[[str], bool]) -> tuple[np.ndarray, np.ndarray]:
+        """The vertices of the bodies shown, as :class:`SurfaceDraw` takes them."""
+        on = np.array([visible(n) for n in self.names], bool)
+        return merge_ranges(self.first[on], self.count[on])
+
+
+class Bodies(dict):
+    """``{name: (side, vertices, approximate)}``, with the same bodies in as
+    few buffers as there are sides and materials (:attr:`batches`). The
+    vertices are kept once: each body's become a part of its buffer."""
+
+    def __init__(self, models):
+        super().__init__(models)
+        groups: dict[tuple[str, bool], list[list[str]]] = {}
+        sizes: dict[tuple[str, bool], int] = {}
+        for name, (side, mesh, approx) in self.items():
+            group = side, bool(approx)
+            runs = groups.setdefault(group, [])
+            if not runs or sizes[group] + len(mesh) > MAX_BATCH_VERTICES:
+                runs.append([])
+                sizes[group] = 0
+            runs[-1].append(name)
+            sizes[group] += len(mesh)
+        # Only this copy is left: each mesh goes once it is in its buffer.
+        models.clear()
+        self.batches = [self._batch(("bodies", side, approx, i), names)
+                        for (side, approx), runs in groups.items()
+                        for i, names in enumerate(runs)]
+
+    def _batch(self, key, names):
+        _, side, approx, _ = key
+        count = np.array([len(self[n][1]) for n in names], np.int32)
+        first = np.concatenate([[0], np.cumsum(count)[:-1]]).astype(np.int32)
+        verts = np.empty((int(count.sum()), COLOUR_STRIDE), np.float32)
+        for name, a, n in zip(names, first, count, strict=True):
+            part = verts[a:a + n]
+            part[:] = self[name][1]
+            self[name] = side, part, self[name][2]
+        return BodyBatch(key, side, approx, names, verts, first, count)
+
+
+def placed_bodies(md, extract, report):
+    return Bodies(component_meshes(md, extract, report))
 
 
 class BoardScene(QObject):
@@ -397,7 +463,7 @@ class BoardScene(QObject):
             features = self.data["artwork"]
             self.request("board", lambda m, x: manufactured(m, features, ids))
         if three and bodies and has_parts and "design" not in self.pending:
-            self.request("models", component_meshes, progress=True)
+            self.request("models", placed_bodies, progress=True)
         # The bodies' progress card: shown while they load, through the
         # design read they wait for; gone if they are no longer wanted
         # before they start. Once started they finish, shown or not.
@@ -475,18 +541,18 @@ class BoardScene(QObject):
             draws = board.draws(look, sides, three_d=three, styles=styles)
         if three and bodies:
             own_colours = w._model_colours_check.isChecked()
-            for name, (face, mesh, approx) in models.items():
-                if not w._models.visible(name):
+            for batch in getattr(models, "batches", ()):
+                ranges = batch.ranges(w._models.visible)
+                if not len(ranges[0]):
                     continue
-                key = ("model", name)
-                keys.append(key)
-                version = self.token, factor
-                if not gl.has_surface_geometry(key, version):
-                    vertices = mesh.copy()
-                    vertices[:, 2] /= factor
-                    gl.set_surface_geometry(key, vertices, version)
-                z = -depth if face == "bottom" else 0.0
-                colour = (0.34, 0.36, 0.4, 1.0) if approx else (0.19, 0.21, 0.24, 1.0)
-                draws.append(SurfaceDraw(key, colour, z=z, base=True, own_colours=own_colours))
+                keys.append(batch.key)
+                if not gl.has_surface_geometry(batch.key, self.token):
+                    gl.set_surface_geometry(batch.key, batch.verts, self.token)
+                z = -depth if batch.side == "bottom" else 0.0
+                colour = (0.34, 0.36, 0.4, 1.0) if batch.approx else (0.19, 0.21, 0.24, 1.0)
+                # The layer spacing stretches the board, not its parts.
+                draws.append(SurfaceDraw(batch.key, colour, z=z, base=True,
+                                         own_colours=own_colours, ranges=ranges,
+                                         z_scale=1.0 / factor))
         gl.retain_surface_geometry(keys)
         gl.set_surface_draws(draws)
