@@ -1,5 +1,6 @@
 # From FYSA (github.com/anarthrous-eda/FYSA) fysa/importers/allegro/extract.py at commit 8e25e0d, itself
-# from FYTA, adapted to FYPA's records. AGPL-3.0-or-later; see NOTICE.
+# from FYTA, adapted to FYPA's records; turn_flipped_vias is from FYSA at commit 063238e.
+# AGPL-3.0-or-later; see NOTICE.
 """Allegro ``.brd`` → :class:`~fypa.altium.extract.ExtractedProject`.
 
 The board is decoded by ``allegro_brd`` (allegro-brd-decoder,
@@ -13,7 +14,7 @@ What maps where:
   ``32`` (bottom). Boards with more than 32 copper layers are refused;
 * routed **tracks / arcs** → :class:`RawTrack` / :class:`RawArc`;
 * **vias** → :class:`RawVia` with the padstack's layer span (blind and buried
-  vias keep their span);
+  vias keep their span, turned over for a via placed mirrored);
 * **pads** → :class:`RawPad`: through-hole pads on layer 74 (Multi-Layer) with
   a per-layer entry where the padstack's shape changes; surface pads on their
   copper layer. Outlines FYPA's pad shapes can't draw (chamfered rectangles,
@@ -45,6 +46,7 @@ from __future__ import annotations
 
 import logging
 import math
+from dataclasses import replace
 from pathlib import Path
 
 from fypa.altium.extract import (
@@ -339,6 +341,68 @@ def _plane_regions(board, layer: int, layer_id: int, first_pour: int
     return out
 
 
+#: Set in a via's ETCH subclass byte when the via was placed mirrored.
+_VIA_FLIPPED = 0x20
+
+
+def _via_blocks(brd) -> list:
+    """The board's ``0x33`` via blocks in the order of ``Board.vias``: along
+    each net's chain, then the vias no net reaches."""
+    seen: set[int] = set()
+    out = []
+
+    def take(blk) -> None:
+        if blk.key not in seen:
+            seen.add(blk.key)
+            if brd.get(blk.padstack, 0x1C) is not None:
+                out.append(blk)
+
+    for net in brd.walk_list("nets"):
+        if net.type != 0x1B:
+            continue
+        for assign in brd.walk(net.assignment, net.key):
+            if assign.type == 0x04:
+                for item in brd.walk(assign.conn_item, assign.key):
+                    if item.type == 0x33:
+                        take(item)
+    for blk in brd.blocks:
+        if blk.type == 0x33:
+            owner = brd.get(blk.net_ptr)
+            if owner is None or owner.type == 0x04:
+                take(blk)
+    return out
+
+
+def turn_flipped_vias(brd, board):
+    """*board* with the layer spans of its mirrored vias turned over.
+
+    A padstack lists its layers from the top. Allegro can place one mirrored,
+    as it does under a bottom-side part, and then the same padstack counts
+    from the bottom: on 12 layers a 1-2 microvia joins 11 and 12.
+    ``allegro_brd`` 0.1.0 leaves that out and gives every via its padstack's
+    own span. The span is worked out from the padstack here, not by turning
+    the decoder's, so a decoder that does it too changes nothing."""
+    n = len(board.layers)
+    blocks = _via_blocks(brd)
+    scale = brd.header.mm_per_unit
+    if len(blocks) != len(board.vias) or any(
+            abs(b.x * scale - v.position[0]) > 1e-6 or abs(b.y * scale - v.position[1]) > 1e-6
+            for b, v in zip(blocks, board.vias, strict=True)):
+        # The decoder orders its vias some other way: better no correction than a wrong one.
+        log.warning("Allegro: could not tell which vias are mirrored")
+        return replace(board, warnings=(*board.warnings,
+                                        "Could not tell which blind and buried vias are "
+                                        "mirrored; their layers may be upside down."))
+    vias = []
+    for blk, v in zip(blocks, board.vias, strict=True):
+        ps = board.padstacks[v.padstack]
+        if blk.layer_subclass & _VIA_FLIPPED and 1 < ps.layer_count < n:
+            last = min(ps.start_layer + ps.layer_count - 1, n - 1)
+            v = replace(v, start_layer=n - 1 - last, end_layer=n - 1 - ps.start_layer)
+        vias.append(v)
+    return replace(board, vias=tuple(vias))
+
+
 def extract_allegro_project(brd_path: str | Path) -> ExtractedProject:
     """Read an Allegro ``.brd`` into an :class:`ExtractedProject`."""
     import allegro_brd
@@ -351,7 +415,7 @@ def extract_allegro_project(brd_path: str | Path) -> ExtractedProject:
     data = path.read_bytes()
     try:
         brd = allegro_brd.read_brd(data)
-        board = allegro_brd.build_board(brd)
+        board = turn_flipped_vias(brd, allegro_brd.build_board(brd))
     except allegro_brd.AllegroError as e:
         raise AllegroImportError(str(e)) from e
     stack: object
@@ -541,8 +605,6 @@ def project_from_board(board, path: Path, stack=None) -> ExtractedProject:
 
 
 def _with_width(edge, width: float):
-    from dataclasses import replace
-
     return replace(edge, width=width) if width > 0 else edge
 
 

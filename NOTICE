@@ -115,7 +115,8 @@ allegro-brd-decoder 0.1.0 - Cadence Allegro .brd reader
             licence. Combined with FYPA under section 13 of the GPL and AGPL.
 * Used by:  fypa/allegro/ (git dependency pinned to a tag, unmodified)
 * fypa/allegro/ is adapted from FYSA's fysa/importers/allegro/ at 8e25e0d
-  (CuTree Designs, AGPL-3.0-or-later), itself from FYTA.
+  (CuTree Designs, AGPL-3.0-or-later), itself from FYTA; its turn_flipped_vias
+  is from FYSA at 063238e.
 * Not affiliated with or endorsed by Cadence. Allegro is a trademark of
   Cadence Design Systems.
 

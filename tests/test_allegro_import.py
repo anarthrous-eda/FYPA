@@ -149,6 +149,43 @@ def test_adapter_on_a_small_board(tmp_path):
     assert len(sig) == 1 and len(sig[0].holes) == 1          # the shape's own void
 
 
+def _fake_brd(*vias):
+    """A decoded file whose one net carries ``(key, x, y, subclass)`` vias,
+    all of padstack 0x99."""
+    from types import SimpleNamespace as Ns
+    net = Ns(type=0x1B, key=1, assignment=2)
+    chain = Ns(type=0x04, key=2, conn_item=3)
+    blocks = [Ns(type=0x33, key=k, x=x, y=y, layer_subclass=sub, padstack=0x99, net_ptr=2)
+              for k, x, y, sub in vias]
+    index = {2: chain, 0x99: Ns(type=0x1C, key=0x99)}
+    return Ns(
+        header=Ns(mm_per_unit=0.001), blocks=blocks, walk_list=lambda _name: [net],
+        walk=lambda head, _tail: [chain] if head == 2 else blocks,
+        get=lambda key, btype=None: (b if (b := index.get(key)) is not None
+                                     and btype in (None, b.type) else None))
+
+
+def test_a_mirrored_via_joins_the_layers_counted_from_the_bottom():
+    from dataclasses import replace
+
+    from fypa.allegro.extract import turn_flipped_vias
+    board = _small_board()
+    (via,) = board.vias
+    for plain in (0x10, 0x11, 0x18):               # what vias not mirrored carry
+        assert turn_flipped_vias(_fake_brd((5, 8000, 5000, plain)), board).vias == (via,)
+    # Stacked at one place with the same padstack: only the mirrored one turns.
+    stacked = turn_flipped_vias(_fake_brd((5, 8000, 5000, 0x10), (6, 8000, 5000, 0x30)),
+                                replace(board, vias=(via, replace(via, index=1))))
+    assert [(v.start_layer, v.end_layer) for v in stacked.vias] == [(0, 1), (2, 3)]
+    turned = turn_flipped_vias(_fake_brd((5, 8000, 5000, 0x30)), board)
+    assert [(v.start_layer, v.end_layer) for v in turned.vias] == [(2, 3)]
+    # A decoder that turns them itself is not turned back.
+    assert turn_flipped_vias(_fake_brd((5, 8000, 5000, 0x30)), turned).vias == turned.vias
+    # Vias in some other order are left alone, with a warning.
+    lost = turn_flipped_vias(_fake_brd((5, 1, 1, 0x30)), board)
+    assert lost.vias == board.vias and "mirrored" in lost.warnings[-1]
+
+
 # --- public boards -------------------------------------------------------------------
 
 def test_public_two_layer_board():
@@ -169,6 +206,19 @@ def test_public_board_with_planes():
     assert {2, 5} <= plane_ids
     assert all(0.01 < s.copper_thickness_mm < 0.1 for s in x.stackup)
     assert not any("default stack-up" in n for n in x.load_notes)
+
+
+def test_public_board_with_mirrored_microvias():
+    """Two of this board's 1-2 microvias were placed mirrored: they join 7 and 8."""
+    from allegro_brd import read_board
+
+    path = _public("ABX00162_UNOQ/20250806_UNOQ.brd")
+    x = extract_allegro_project(path)
+    plain = [(layer_id_of(v.start_layer, 8), layer_id_of(v.end_layer, 8))
+             for v in read_board(path).vias]
+    spans = [(v.layer_start, v.layer_end) for v in x.vias][:len(plain)]
+    assert [(a, b) for a, b in zip(plain, spans, strict=True) if a != b] == (
+        [((LAYER_ID_TOP, 2), (7, LAYER_ID_BOTTOM))] * 2)
 
 
 def test_public_newer_board_is_refused():
