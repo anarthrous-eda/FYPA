@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from PySide6.QtGui import QSurfaceFormat
 
+from fypa.gpu_preference import prefer_fast_card
+
 _installed = False
 
 
@@ -14,6 +16,7 @@ def _install_default_surface_format() -> None:
     if _installed:
         return
     _installed = True
+    prefer_fast_card()
     fmt = QSurfaceFormat()
     fmt.setVersion(3, 3)
     fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)

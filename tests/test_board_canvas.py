@@ -125,6 +125,7 @@ def test_lit_pass_takes_coloured_buffers():
 
     lit = LitSurfacePass()
     plain = np.zeros((3, STRIDE), np.float32)
+    plain[1, 3] = 1.0           # not a flat face, which is kept as x and y alone
     lit.set_geometry("plain", plain)
     lit.set_geometry("own", with_colours(plain, np.full((3, 3), 0.5)))
     assert lit._bufs["plain"]["stride"] == STRIDE and lit._bufs["plain"]["n"] == 3

@@ -34,6 +34,12 @@ every other draw is a decal over them: depth-tested with a small pull toward
 the camera and writing none, in list order, so later decals lie over earlier
 ones and the board still hides what is behind it. In 2D nothing is
 depth-tested: list order is the picture.
+
+Speed. Each draw costs the processor far more than its triangles cost the
+graphics card, so many small meshes in one material share a buffer and a draw
+(``ranges``). A buffer whose vertices differ only in x and y, as every flat
+face's do, is kept as just those. In 3D a decal on a face turned away from the
+camera is skipped: the solid it lies on hides it, unless the camera is inside.
 """
 from __future__ import annotations
 
@@ -70,6 +76,7 @@ layout(location = 2) in vec2 a_off;
 layout(location = 3) in vec4 a_col;
 uniform mat4 u_mvp;
 uniform float u_z;
+uniform float u_zscale;
 uniform float u_nz;
 uniform float u_bevel;
 out vec3 v_pos;
@@ -79,7 +86,7 @@ void main() {
     vec3 p = a_pos;
     v_col = a_col;
     p.xy += a_off * u_bevel;
-    p.z += u_z;
+    p.z = p.z * u_zscale + u_z;
     v_pos = p;
     v_nrm = vec3(a_nrm.xy, a_nrm.z * u_nz);
     gl_Position = u_mvp * vec4(p, 1.0);
@@ -155,7 +162,9 @@ class SurfaceDraw:
     colour the reflection's tint); *gloss* 0 is matte, 1 polished; *spec*
     scales the highlight. *base*: an opaque solid that writes depth (3D).
     *own_colours*: draw a :data:`COLOUR_STRIDE` buffer's own vertex colours
-    (off: all in *rgba*)."""
+    (off: all in *rgba*). *ranges*: draw only these runs of the buffer's
+    vertices, ``(firsts, counts)``. *z_scale* multiplies the buffer's own z,
+    before *z* is added."""
     key: object
     rgba: tuple[float, float, float, float]
     z: float = 0.0
@@ -165,6 +174,8 @@ class SurfaceDraw:
     spec: float = 0.5
     base: bool = False
     own_colours: bool = True
+    ranges: tuple[np.ndarray, np.ndarray] | None = None
+    z_scale: float = 1.0
 
 
 def flat_vertices(tris_xy: np.ndarray, z: float = 0.0) -> np.ndarray:
@@ -190,6 +201,17 @@ def with_colours(verts: np.ndarray, rgb: np.ndarray | None = None) -> np.ndarray
         out[own, STRIDE:STRIDE + 3] = np.clip(rgb[own], 0.0, 1.0)
         out[own, STRIDE + 3] = 1.0
     return out
+
+
+def merge_ranges(first: np.ndarray, count: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Runs of vertices in rising order, those that touch joined into one."""
+    first, count = np.asarray(first, np.int32), np.asarray(count, np.int32)
+    if not len(first):
+        return first, count
+    end = first + count
+    new = np.r_[True, first[1:] != end[:-1]]
+    first = first[new]
+    return first, end[np.r_[new[1:], True]] - first
 
 
 def ring_segments_outward(geom) -> tuple[np.ndarray, np.ndarray]:
@@ -335,13 +357,17 @@ class LitSurfacePass:
         arr = np.ascontiguousarray(verts, dtype=np.float32)
         stride = COLOUR_STRIDE if arr.ndim == 2 and arr.shape[1] == COLOUR_STRIDE else STRIDE
         arr = arr.reshape(-1, stride)
+        rest = arr[0, 2:].copy() if len(arr) and stride == STRIDE else None
+        flat = rest is not None and bool((arr[:, 2:] == rest).all())
         buf = self._bufs.get(key)
         if buf is None:
             buf = self._bufs[key] = {"vbo": None}
         buf["n"] = int(arr.shape[0])
-        buf["stride"] = stride
+        buf["stride"] = 2 if flat else stride
+        #: What every vertex shares after x and y, for a buffer of just those.
+        buf["rest"] = [float(c) for c in rest] if flat and rest is not None else None
         buf["version"] = version
-        buf["pending"] = arr
+        buf["pending"] = np.ascontiguousarray(arr[:, :2]) if flat else arr
 
     def retain(self, keep) -> None:
         """Free every buffer whose key is not in *keep*."""
@@ -365,7 +391,7 @@ class LitSurfacePass:
             raise RuntimeError(f"lit surface shader link failed: {prog.log()}")
         self._prog = prog
         self._loc = {n: prog.uniformLocation(n) for n in (
-            "u_mvp", "u_z", "u_nz", "u_bevel", "u_color", "u_metal", "u_gloss", "u_spec",
+            "u_mvp", "u_z", "u_zscale", "u_nz", "u_bevel", "u_color", "u_metal", "u_gloss", "u_spec",
             "u_eye", "u_light", "u_right", "u_up", "u_back", "u_ortho")}
         self._vao = QOpenGLVertexArrayObject()
         self._vao.create()
@@ -431,6 +457,12 @@ class LitSurfacePass:
         return {"eye": eye, "light": light, "right": right, "up": up, "back": back,
                 "ortho": ortho, "bevel": bevel}
 
+    @staticmethod
+    def _faces_away(cam: dict, d: SurfaceDraw, exaggeration: float) -> bool:
+        """Whether the camera is behind the face the decal *d* lies on."""
+        toward = cam["back"][2] if cam["ortho"] else cam["eye"][2] - d.z * exaggeration
+        return float(toward) * d.nz < 0.0
+
     def draw(self, viewer, mvp, copper_bufs: dict, *, in_2d: bool) -> None:
         """Draw the list (see the module's note on order and depth)."""
         vao = self._vao
@@ -450,15 +482,22 @@ class LitSurfacePass:
         GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
         order = ([d for d in self.draws if d.base] + [d for d in self.draws if not d.base]
                  if not in_2d else list(self.draws))
+        zx = float(viewer.vertical_exaggeration())
+        hidden = [] if in_2d else [self._faces_away(cam, d, zx) for d in order if not d.base]
+        # From inside the board every face is turned away, and is seen.
+        skip_away = any(d.base for d in order) and not all(hidden)
         decals = False
         try:
             for d in order:
+                if skip_away and not d.base and self._faces_away(cam, d, zx):
+                    continue
                 if not in_2d and not d.base and not decals:
                     decals = True
                     GL.glDepthMask(GL.GL_FALSE)
                     GL.glDepthFunc(GL.GL_LEQUAL)
                     GL.glEnable(GL.GL_POLYGON_OFFSET_FILL)
                     GL.glPolygonOffset(-1.0, -4.0)
+                z = float(d.z)
                 if isinstance(d.key, tuple) and len(d.key) == 2 and d.key[0] == "copper":
                     buf = copper_bufs.get(d.key[1])
                     if buf is None or buf["vbo"] is None or buf["n"] <= 0:
@@ -477,8 +516,17 @@ class LitSurfacePass:
                     buf = self._bufs.get(d.key)
                     if buf is None or buf["vbo"] is None or buf["n"] <= 0:
                         continue
-                    stride = buf.get("stride", STRIDE)
-                    attribs = [(3, 0), (3, 12), (2, 24)]
+                    stride, rest = buf["stride"], buf["rest"]
+                    if rest is not None:
+                        # x and y from the buffer, the z they share added to u_z.
+                        attribs = [(2, 0)]
+                        for i in (1, 2):
+                            GL.glDisableVertexAttribArray(i)
+                        GL.glVertexAttrib3f(1, *rest[1:4])
+                        GL.glVertexAttrib2f(2, *rest[4:6])
+                        z += rest[0] * float(d.z_scale)
+                    else:
+                        attribs = [(3, 0), (3, 12), (2, 24)]
                     if stride == COLOUR_STRIDE and d.own_colours:
                         attribs.append((4, STRIDE * 4))
                     else:
@@ -492,12 +540,16 @@ class LitSurfacePass:
                     buf["vbo"].release()
                 r, g, b, a = (float(c) for c in d.rgba)
                 GL.glUniform4f(loc["u_color"], r, g, b, a)
-                GL.glUniform1f(loc["u_z"], float(d.z))
+                GL.glUniform1f(loc["u_z"], z)
+                GL.glUniform1f(loc["u_zscale"], float(d.z_scale))
                 GL.glUniform1f(loc["u_nz"], float(d.nz))
                 GL.glUniform1f(loc["u_metal"], 1.0 if d.metal else 0.0)
                 GL.glUniform1f(loc["u_gloss"], float(d.gloss))
                 GL.glUniform1f(loc["u_spec"], float(d.spec))
-                GL.glDrawArrays(GL.GL_TRIANGLES, 0, int(buf["n"]))
+                if d.ranges is None:
+                    GL.glDrawArrays(GL.GL_TRIANGLES, 0, int(buf["n"]))
+                elif len(d.ranges[0]):
+                    GL.glMultiDrawArrays(GL.GL_TRIANGLES, *d.ranges, len(d.ranges[0]))
         finally:
             if decals:
                 GL.glDisable(GL.GL_POLYGON_OFFSET_FILL)
