@@ -145,7 +145,9 @@ is automated - pushing a version tag runs
 [`.github/workflows/release.yml`](../.github/workflows/release.yml), which lints,
 tests, stamps the tag into `__version__`, builds the PyInstaller bundle, packs
 it with [Velopack](https://velopack.io), and uploads the installer, the update
-packages and `FYPA_v<version>.zip` with auto-generated release notes:
+packages and `FYPA_v<version>.zip`. A separate job prepares a GitHub summary
+and shorter notes for the update window. See [Release notes](release-process.md#release-notes)
+for previews, configuration and updating existing descriptions.
 
 ```
 git tag -a v1.7.0 -m "FYPA v1.7.0"

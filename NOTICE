@@ -106,6 +106,12 @@ FYTA viewer and importer adaptations
 * From FYSA (CuTree Designs, AGPL-3.0-or-later) at a1f55dc:
   fypa/gpu_preference.py, and the shared part buffers in
   fypa/viewer/board_scene.py and fypa/viewer/lit_surface.py.
+* From FYSA (https://github.com/anarthrous-eda/FYSA, CuTree Designs,
+  AGPL-3.0-or-later) at 51a942d, adapted for FYPA's release process:
+  packaging/release_history.py, release_notes.py and regenerate_notes.py,
+  .github/workflows/regenerate-release-notes.yml, the notes steps in
+  .github/workflows/release.yml and the related tests in tests/test_release_*.py
+  and tests/test_regenerate_*.py.
 
 --------------------------------------------------------------------------------
 allegro-brd-decoder 0.1.0 - Cadence Allegro .brd reader

@@ -1,3 +1,5 @@
+# Release notes adapted from github.com/anarthrous-eda/FYSA at 51a942d
+# for FYPA's version tags and downloads. AGPL-3.0-or-later, see NOTICE.
 name: Release
 
 # Build FYPA and publish it as a GitHub release whenever a version tag is
@@ -12,26 +14,73 @@ name: Release
 #
 # The zip is named after the tag (FYPA_v1.6.0.zip) - the underscore matches
 # every release published so far and the filename the README tells users to
-# look for - so no manual renaming, and the release is created with
-# auto-generated notes from the merged PRs since the previous tag.
+# look for. Run this workflow by hand to preview the notes without publishing.
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Preview notes for an existing version tag (e.g. v3.1.0)'
+        type: string
+        required: true
+      previous:
+        description: 'Compare from this tag (blank for the previous stable version)'
+        type: string
+        required: false
 
-# The job that runs the repository's code can only read; the one that can
+# The jobs that run the repository's code can only read. The one that can
 # publish runs none of it.
 permissions:
   contents: read
-  # Needed to see whether CI already passed on the tagged commit.
+  # Needed to see whether CI passed on the tagged commit.
   actions: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  notes:
+    name: Release notes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # An invalid preview must fail visibly. A release can use GitHub's notes.
+    continue-on-error: ${{ github.event_name == 'push' }}
+    permissions:
+      contents: read
+    outputs:
+      previous: ${{ steps.summary.outputs.previous }}
+      mode: ${{ steps.summary.outputs.mode }}
+    steps:
+      - name: Get the generator and version history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Read old tags as data. Run the generator from the default branch.
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Summarise changes for GitHub and the update prompt
+        id: summary
+        env:
+          TARGET: ${{ inputs.target || github.ref_name }}
+          PREVIOUS: ${{ inputs.previous }}
+          RELEASE_NOTES_OPENAI_API_KEY: ${{ secrets.RELEASE_NOTES_OPENAI_API_KEY }}
+          RELEASE_NOTES_MODEL: ${{ vars.RELEASE_NOTES_MODEL }}
+        run: python3 packaging/release_notes.py --previous="$PREVIOUS" --out "$RUNNER_TEMP/notes" -- "$TARGET"
+
+      - name: Save both previews
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/notes/
+          if-no-files-found: error
+          retention-days: 3
+
   build:
+    if: github.event_name == 'push'
     # Same platform rationale as ci.yml - Windows is FYPA's target platform
     # and the platform the PyInstaller spec is written for.
     runs-on: windows-latest
@@ -127,7 +176,9 @@ jobs:
           retention-days: 3
 
   publish:
-    needs: build
+    needs: [build, notes]
+    # Ignore a notes outage, never a cancelled run or failed/skipped build.
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.build.result == 'success' }}
     runs-on: windows-latest
     permissions:
       # Create the release and upload its files.
@@ -152,15 +203,48 @@ jobs:
           name: build
           path: build
 
-      - name: Write the release notes
-        # From the pull requests merged since the last tag. The update prompt
-        # shows them too, so they go into the package.
+      - name: Get the release notes
+        id: download_notes
+        if: needs.notes.outputs.mode != ''
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: summaries
+
+      - name: Prepare the release notes
+        # Only the publisher has permission to ask GitHub for its usual notes.
+        # Treat both downloaded files strictly as text.
         env:
           GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ needs.notes.outputs.previous }}
+          MODE: ${{ needs.notes.outputs.mode }}
+          DOWNLOADED: ${{ steps.download_notes.outcome }}
         run: |
           $ErrorActionPreference = 'Stop'
-          gh api "repos/$env:GH_REPO/releases/generate-notes" -f "tag_name=$env:GITHUB_REF_NAME" --jq .body > notes.md
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $tag = $env:GITHUB_REF_NAME
+          $summary = $null
+          $prompt = $null
+          if ($env:DOWNLOADED -eq 'success') {
+            $summary = Get-Content summaries/github.md -Raw -Encoding utf8 -ErrorAction SilentlyContinue
+            $prompt = Get-Content summaries/updater.txt -Raw -Encoding utf8 -ErrorAction SilentlyContinue
+          }
+          if (-not $summary -or -not $prompt -or $env:MODE -ne 'ai') {
+            $range = @(if ($env:PREVIOUS) { '-f', "previous_tag_name=$env:PREVIOUS" })
+            $native = gh api "repos/$env:GH_REPO/releases/generate-notes" -f "tag_name=$tag" @range --jq .body
+            if ($LASTEXITCODE -or -not $native) {
+              "::warning::GitHub could not generate notes. Keeping the release link and any local highlights."
+            } elseif ($summary) {
+              $summary = @($summary, '<details><summary>GitHub release notes</summary>', '') + $native + @('', '</details>')
+            } else {
+              $summary = $native
+            }
+          }
+          if (-not $summary) { $summary = "[View commits for $tag]($env:REPO_URL/commits/$tag/)" }
+          if (-not $prompt) { $prompt = "See the release notes at $env:REPO_URL/releases/tag/$tag" }
+          $summary | Set-Content github.md -Encoding utf8
+          $prompt | Set-Content notes.md -Encoding utf8
+          exit 0
 
       - name: Get the previous packages
         # Only used to make a small delta package. The first release with an
@@ -203,7 +287,8 @@ jobs:
             "You don't need the other files under *Assets*. FYPA's updater uses them."
             ""
           )
-          $page + (Get-Content notes.md -Encoding utf8) | Set-Content page.md -Encoding utf8
+          # The maintenance workflow replaces only the text inside these markers.
+          $page + '<!-- FYPA release notes -->' + '' + (Get-Content github.md -Encoding utf8) + @('', '<!-- /FYPA release notes -->') | Set-Content page.md -Encoding utf8
 
       - name: Publish GitHub release
         # A draft until every file is in place, so nobody is offered half a

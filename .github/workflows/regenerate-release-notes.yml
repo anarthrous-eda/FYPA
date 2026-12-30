@@ -1,0 +1,175 @@
+# Release notes adapted from github.com/anarthrous-eda/FYSA at 51a942d
+# for FYPA's version tags and downloads. AGPL-3.0-or-later, see NOTICE.
+name: Regenerate release notes
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: 'Preview changes, back up descriptions, or apply/restore an exact preview'
+        type: choice
+        options: [preview, backup, apply, restore]
+        default: preview
+        required: true
+      scope:
+        description: 'Releases to preview or back up (apply and restore always use the saved selection)'
+        type: choice
+        options: [all, single, range]
+        default: all
+      first:
+        description: 'Tag for a single release or first tag in a range (e.g. v1.0.0)'
+        type: string
+      last:
+        description: 'Last tag in a range, inclusive (e.g. v3.1.0)'
+        type: string
+      source:
+        description: 'Preview from reviewed files or generate new AI summaries'
+        type: choice
+        options: [reviewed, ai]
+        default: reviewed
+      preview_run:
+        description: 'Required for apply and restore. Enter the numeric run ID of the original preview.'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    if: >-
+      github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch &&
+      (inputs.operation == 'preview' || inputs.operation == 'backup')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the generator and all release tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Save the published descriptions and prepare previews
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATION: ${{ inputs.operation }}
+          SCOPE: ${{ inputs.scope }}
+          FIRST: ${{ inputs.first }}
+          LAST: ${{ inputs.last }}
+          SOURCE: ${{ inputs.source }}
+          RELEASE_NOTES_OPENAI_API_KEY: ${{ inputs.operation == 'preview' && inputs.source == 'ai' && secrets.RELEASE_NOTES_OPENAI_API_KEY || '' }}
+          RELEASE_NOTES_MODEL: ${{ vars.RELEASE_NOTES_MODEL }}
+        run: |
+          python3 packaging/regenerate_notes.py --operation="$OPERATION" --scope="$SCOPE" \
+            --first="$FIRST" --last="$LAST" --source="$SOURCE" --out="$RUNNER_TEMP/plan"
+
+      - name: Retain the original descriptions and release plan
+        # Keep the backup even if a later AI response or validation failed.
+        # Only a successful preview can be applied.
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-note-plan
+          path: ${{ runner.temp }}/plan/
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Show the preview run ID
+        if: inputs.operation == 'preview'
+        run: |
+          echo "After reviewing the release-note-plan artifact, use **$GITHUB_RUN_ID** for both apply and restore. Keep a local copy before the artifact expires." >> "$GITHUB_STEP_SUMMARY"
+
+  update:
+    if: >-
+      github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch &&
+      (inputs.operation == 'apply' || inputs.operation == 'restore')
+    runs-on: ubuntu-latest
+    concurrency:
+      group: regenerate-release-notes
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      # No checkout. Only the inline scripts run with write access. The downloaded
+      # artifact is data, and its Python modules cannot shadow standard modules.
+      - name: Verify the preview run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIEW_RUN: ${{ inputs.preview_run }}
+        run: |
+          python3 -I - <<'PY'
+          import json, os, re, subprocess
+          repo = os.environ["GITHUB_REPOSITORY"]
+          rid = os.environ["PREVIEW_RUN"]
+          if not re.fullmatch(r"[1-9][0-9]*", rid):
+              raise SystemExit("Provide the numeric preview run ID.")
+          run = json.loads(subprocess.check_output(
+              ["gh", "api", f"repos/{repo}/actions/runs/{rid}"], timeout=60))
+          if (str(run["id"]) != rid or run["repository"]["full_name"] != repo
+                  or run["head_repository"]["full_name"] != repo
+                  or run["path"] != ".github/workflows/regenerate-release-notes.yml"
+                  or run["head_branch"] != os.environ["GITHUB_REF_NAME"]
+                  or run["event"] != "workflow_dispatch" or run["conclusion"] != "success"):
+              raise SystemExit("Expected a successful run of this workflow on the default branch.")
+          PY
+
+      - name: Get the exact saved plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.preview_run }}
+          name: release-note-plan
+          path: ${{ runner.temp }}/plan
+
+      - name: Check the entire batch and edit descriptions only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATION: ${{ inputs.operation }}
+        run: |
+          python3 -I - <<'PY'
+          import json, os, re, subprocess
+          from pathlib import Path
+          repo = os.environ["GITHUB_REPOSITORY"]
+          operation = os.environ["OPERATION"]
+          plan = json.loads((Path(os.environ["RUNNER_TEMP"]) / "plan/plan.json").read_bytes())
+          if (operation not in ("apply", "restore") or plan["operation"] != "preview"
+                  or plan["repository"] != repo or not plan["releases"]):
+              raise SystemExit("Use a non-empty preview from this repository.")
+
+          def check(path, tag, number):
+              release = json.loads(subprocess.check_output(["gh", "api", path], timeout=60))
+              if (release["id"] != number or release["tag_name"] != tag
+                      or release["draft"] or release["prerelease"]):
+                  raise SystemExit(f"{tag} no longer matches the preview.")
+              return release["body"] or ""
+
+          # Preflight all entries before the first PATCH. A retry skips completed edits.
+          changes = {}
+          ids = set()
+          for item in plan["releases"]:
+              number, tag = item["id"], item["tag"]
+              before, after = item["before"], item["after"]
+              if (type(number) is not int or number <= 0 or number in ids or tag in changes
+                      or not re.fullmatch(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", tag)
+                      or not isinstance(before, str) or not isinstance(after, str) or not after.strip()):
+                  raise SystemExit("Invalid or duplicate release in plan.")
+              ids.add(number)
+              if operation == "restore":
+                  before, after = after, before
+              path = f"repos/{repo}/releases/{number}"
+              if check(path, tag, number) not in (before, after):
+                  raise SystemExit(f"{tag} was edited independently. Create a fresh preview.")
+              changes[tag] = (path, number, before, after)
+
+          for tag, (path, number, before, after) in changes.items():
+              current = check(path, tag, number)
+              if current == after:
+                  print(f"{tag} already up to date.")
+                  continue
+              if current != before:
+                  raise SystemExit(f"{tag} changed during this run. Stopped before editing it.")
+              subprocess.run(["gh", "api", path, "--method", "PATCH", "--input", "-", "--silent"],
+                             input=json.dumps({"body": after}).encode(), check=True, timeout=60)
+              if check(path, tag, number) != after:
+                  raise SystemExit(f"{tag} failed verification. Check the published description.")
+              print(f"{tag} updated and verified.")
+          PY

@@ -7,12 +7,13 @@ no manual build step, no file to version-bump, and no file to upload by hand.
 
 ## What the tag triggers
 
-The workflow fires on any pushed tag matching `v*` and runs on
-`windows-latest` (FYPA's target platform, and the platform
-`packaging/FYPA.spec` is written for). In order, it:
+When you push a `v*` tag, the workflow prepares the notes on Linux while
+building FYPA on Windows. The [release notes](#release-notes) job can
+also run by itself for a preview.
 
 | Step | Detail |
 |------|--------|
+| Summarise | Compare tags and draft two versions of the notes, one for GitHub and one for the update window |
 | Sync deps | `uv sync --group build --extra spacemouse` - adds PyInstaller, and ships `pynavlib` in the bundle |
 | Look for a CI pass | Asks GitHub whether `ci.yml` passed on this exact commit after its push to `main`, and waits if it is still running |
 | Lint | `uv run ruff check .` - skipped after a CI pass |
@@ -24,8 +25,8 @@ The workflow fires on any pushed tag matching `v*` and runs on
 | Pack | Velopack's `vpk pack` turns `dist/FYPA` into the installer and the update packages |
 | Publish | Uploads everything to a draft release titled `FYPA <tag>`, then makes it public |
 
-The last two run in a second job. It is the only one that may write to the
-repository, and it runs none of the repository's code.
+The last two steps run in a separate publishing job. Only that job may write
+to the repository. It runs none of the repository's code.
 
 Tag pushes do **not** trigger `ci.yml` (it filters on branches). A tag on a
 commit that passed CI on `main` uses that result. For any other commit, or when
@@ -53,18 +54,15 @@ gate itself rather than shipping an untested build.
   viewer, or added a dependency. The CI gate never starts the exe, so a
   missing data file or a hidden import only shows up here. Run
   `packaging\build_dist.bat`, extract `dist\FYPA.zip`, and run `FYPA.exe`.
-- **Check how the notes will read.** GitHub builds the changelog
-  from pull requests merged since the previous tag. FYPA's update prompt shows
-  it too, as plain text. Work committed straight to
-  `main` without a PR will not appear, so if the release is mostly direct
-  commits, expect a thin changelog and plan to edit the release notes on
-  GitHub afterwards.
+- **Check upgrade instructions.** Add any required actions to the documentation
+  before tagging so the release summary can include them. To try the generator
+  on two existing tags, see [Release notes](#release-notes).
 
 ## 2. Pick the version number
 
 Tags are `vMAJOR.MINOR.PATCH`. The leading `v` is required - the workflow
-filter is `tags: ["v*"]`. Released so far: `v1.0.0` … `v1.7.0`, all minor
-bumps. Use a PATCH bump for a fix-only release on top of the previous tag.
+filter is `tags: ["v*"]`.
+Use a PATCH bump for a fix-only release on top of the previous tag.
 
 A tag with a suffix, such as `v1.8.0-beta.1` or `v1.8.0-rc.1`, becomes a GitHub
 **pre-release**. Only people who chose the Pre-release channel in FYPA are
@@ -171,7 +169,8 @@ On the [Releases page](https://github.com/anarthrous-eda/FYPA/releases/latest):
   Don't delete or rename the updater's files: installed copies read them.
 - The page starts with a download table whose two links work. `release.yml`
   writes it (*Write the release page*); FYPA's update prompt leaves it out.
-- Notes list the PRs merged since the previous tag.
+- The notes link to the full comparison and cover the main user-facing changes,
+  including anything users need to do when upgrading.
 
 Then run the installer and check **Help > About** shows `v1.8.0`. That is the
 same path a user takes, including the SmartScreen warning (the installer is
@@ -180,6 +179,96 @@ should offer the new one.
 
 The release **publishes live immediately** - it is not a draft. If you would
 rather review before it is public, see *Variations* below.
+
+## Release notes
+
+### Preview a release
+
+Open **Actions → Release → Run workflow** on GitHub. Enter a target tag
+such as `v3.1.0`. The generator starts with the highest earlier stable version
+reachable from that tag, even when the target is a pre-release. To use a
+different base, enter a previous tag in that history, such as `v3.0.0`.
+For the first release the comparison covers the whole tagged tree.
+
+Read the run summary or download the **release-notes** artifact within three
+days. `github.md` is the page summary with a link to the full comparison.
+`updater.txt` is a shorter plain-text version for installed copies, with any
+upgrade instructions first. A manual preview neither builds nor publishes.
+The separate `latest-commit` workflow keeps its own build notice.
+
+To preview locally from a full checkout with tags, run
+
+```sh
+python packaging/release_notes.py v3.1.0 --previous v3.0.0 --offline
+```
+
+The files appear in `build/release-notes/`. This reads the two tagged versions,
+including merged branches and direct commits. It ignores later changes, local
+edits and the archived notes under `docs/release-notes/`.
+
+### Enable generated summaries
+
+To group related changes by what users can do, add the repository secret
+`RELEASE_NOTES_OPENAI_API_KEY` under **Settings → Secrets and variables →
+Actions**. Each preview or tagged release with the key makes a billable
+OpenAI Responses API request when there are changes. The model defaults
+to `gpt-5-mini`. To change it, set the Actions variable `RELEASE_NOTES_MODEL`
+to a model that supports structured outputs. For local use, supply the key
+as an environment variable and omit `--offline`.
+
+The request includes up to 60,000 characters of commit messages, changed
+file names and new Markdown from the README, docs and example designs.
+It prioritises upgrade instructions and excludes source code and binary
+file contents. The generator sets `store` to `false` and provides no tools.
+It checks the format and evidence references. Review the wording for accuracy,
+particularly when users must change settings or regenerate files.
+
+Without the key, or if generation fails, the previews show up to five
+selected commit subjects. The publishing job adds GitHub's own notes in
+a collapsible section when available. If the entire notes job fails,
+the publisher uses GitHub's notes or a link to the commits, and the update
+window points to the release page. A failed build always stops publication.
+
+### Update existing release descriptions
+
+Open **Actions → Regenerate release notes → Run workflow** on the default
+branch. This only changes descriptions on GitHub. It leaves the release
+names, tags, download files and notes in existing installers alone.
+
+| Operation | Result |
+|---|---|
+| `preview` (default) | Back up the originals and prepare complete pages for review. |
+| `backup` | Save the current descriptions without generating new ones. |
+| `apply` | Publish the exact pages from a successful preview. |
+| `restore` | Put the original descriptions from that preview back. |
+
+1. Choose `single` and enter a tag in **first**, or choose `range` and enter
+   **first** and **last**, both inclusive. For `all`, leave both blank.
+   Only published stable versions count. The workflow skips drafts,
+   pre-releases and `latest-commit`.
+2. For a preview, choose `reviewed` to use the [reviewed pages](release-notes/)
+   without an API key. Each selected tag needs its own Markdown file. Choose
+   `ai` to generate a fresh summary for each tag with a separate API request.
+   A missing file or failed generation stops the preview.
+3. Check the run summary and download **release-note-plan**. The artifact
+   contains `backup/` with the originals and, for previews, `preview/` with
+   the complete proposed descriptions. Keep a local copy beyond the 30-day
+   retention period if you might need to paste the originals back later.
+4. Run `apply` with the numeric **preview_run** ID from that preview. Use
+   the same ID with `restore` to undo the batch. Neither operation changes
+   the selection or regenerates text. A `backup` run has no edits to apply.
+
+The workflow checks every description before starting the batch, rechecks
+before each edit and verifies each change afterwards. If a description
+changed independently, create a fresh preview. If a run is interrupted,
+retry it with the same preview ID. It skips completed edits.
+
+Keep downloads and permanent instructions outside the comments
+`<!-- FYPA release notes -->` and `<!-- /FYPA release notes -->`.
+For v1.0.0 through v1.3.0 the workflow recognises the original short
+descriptions by exact text. On later pages without markers, the summary
+replaces the **Full Changelog** line and appears before any pull requests
+and contributor credits. The workflow stops if it cannot identify the notes.
 
 ## Recovering from a failed run
 
@@ -250,6 +339,10 @@ the `latest-commit` release and tag. Releases don't depend on it.
 | File | Role in a release |
 |------|-------------------|
 | [`.github/workflows/release.yml`](../.github/workflows/release.yml) | The whole pipeline: gate, stamp, build, zip, pack, publish |
+| [`.github/workflows/regenerate-release-notes.yml`](../.github/workflows/regenerate-release-notes.yml) | Preview, back up, apply and restore release descriptions |
+| [`packaging/release_history.py`](../packaging/release_history.py) | Select the previous tag and read changes between tags |
+| [`packaging/release_notes.py`](../packaging/release_notes.py) | Format the release page and the update prompt |
+| [`packaging/regenerate_notes.py`](../packaging/regenerate_notes.py) | Prepare a read-only plan for existing releases |
 | [`.github/workflows/latest-commit.yml`](../.github/workflows/latest-commit.yml) | The rolling build of `main` |
 | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | Lint + `ty` + test on `main` and PRs. Does not run on tags |
 | [`packaging/FYPA.spec`](../packaging/FYPA.spec) | PyInstaller recipe - bundled assets, hidden imports, exclusions |

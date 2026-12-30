@@ -1,3 +1,5 @@
+# Release notes adapted from github.com/anarthrous-eda/FYSA at 51a942d
+# for FYPA's version tags and downloads. AGPL-3.0-or-later, see NOTICE.
 """How release and latest-commit builds are numbered."""
 import importlib.util
 import re
@@ -136,3 +138,32 @@ def test_scripts_take_no_interpolated_input(name):
         if re.match(r"\s*(- )?run:", line):
             script, depth = True, indent
         assert not (script and "${{" in line), line
+
+
+@pytest.mark.parametrize("name", ["release.yml", "latest-commit.yml"])
+def test_only_the_publishing_job_may_write(name):
+    text = _workflow(name)
+    build, publish = text.split("\n  publish:\n")
+    assert "contents: write" not in build and "contents: read" in build
+    assert "contents: write" in publish and "actions/checkout" not in publish
+    if name == "release.yml":
+        assert build.index("uv run pytest") < build.index("pyinstaller")
+        assert "needs: [build, notes]" in publish
+        assert "!cancelled() && github.event_name == 'push' && needs.build.result == 'success'" in publish
+    else:
+        assert "needs: build" in publish
+    assert "concurrency:" in build
+
+
+def test_release_preview_is_read_only_and_never_builds():
+    before, rest = _workflow("release.yml").split("\n  build:\n")
+    build, publish = rest.split("\n  publish:\n")
+    assert "workflow_dispatch:" in before and "fetch-depth: 0" in before
+    assert "packaging/release_notes.py" in before and "persist-credentials: false" in before
+    assert "secrets.RELEASE_NOTES_OPENAI_API_KEY" in before
+    assert "OPENAI_API_KEY" not in rest
+    assert "if: github.event_name == 'push'" in build
+    assert "github.event_name == 'push'" in publish
+    assert "name: release-notes" in before and "name: release-notes" in publish
+    assert "summaries/updater.txt" in publish and "Get-Content github.md" in publish
+    assert "releases/generate-notes" in publish
