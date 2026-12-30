@@ -143,16 +143,15 @@ def _local(history: History) -> tuple[str, str]:
         return "No file changes between these tags.", "No file changes between these tags."
     topics: dict[str, list[str]] = {}
     for raw in history["subjects"]:
-        raw = re.sub(r" \(#\d+\)$", "", raw)
-        if re.search(r"^(chore|ci|docs?|lint|merge|revert)\b|"
-                     r"\b(tests?|pytest|ruff|github actions)\b", raw, re.I):
+        raw = re.sub(r" \((?:issue )?#\d+\)$", "", raw, flags=re.I)
+        if re.search(r"^(chore|ci|docs?|lint|merge|revert|pin .*(?:commit|version))\b|"
+                     r"\b(tests?|pytest|ruff|github actions|FYPA_branches)\b", raw, re.I):
             continue
         try:
             subject = _plain(raw, 160)
         except ValueError:
             continue
-        if ": " not in subject:
-            subject = re.sub(" [–—] ", ": ", subject, count=1)
+        subject = re.sub(r"^(.{1,72}?)(?: [–—]|:)\s+", r"\1: ", subject)
         topic = subject.partition(": ")[0].casefold()
         topics.setdefault(topic, []).append(subject)
 

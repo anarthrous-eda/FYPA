@@ -116,9 +116,11 @@ def test_local_highlights_use_colons_and_skip_maintenance(notes):
     history = dict(HISTORY, subjects=[
         "Docs: list supported formats",
         "Stop the update test failing after its first run",
+        "Find the main copy's Python from the FYPA_branches folder in FYPA-Sandbox.cmd",
+        "Pin the importer to its current commit",
         "Trace width — add units",
         "Trace width: support mm",
-        "Open custom pads",
+        "Open custom pads (issue #123)",
     ])
     mode, page, prompt = notes.generate(history, "owner/FYPA", "")
     assert mode == "local"
