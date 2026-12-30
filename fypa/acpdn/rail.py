@@ -18,7 +18,7 @@ from typing import Any
 
 import numpy as np
 
-from fypa.acpdn import network, targets
+from fypa.acpdn import network, ports, targets
 from fypa.acpdn.cavity import CavityError, CavityModel, Physics, PortSpec, \
     build_cavity
 from fypa.acpdn.setup import Case, Probe, RailAc
@@ -190,6 +190,43 @@ class RailResult:
     # What the optimiser works on (fypa.acpdn.optimise): the reduced network
     # on a coarse grid and how each capacitor and probe maps onto it.
     opt_base: dict | None = None
+
+    # The untouched PCB and a snapshot of the ICs for reference-plane
+    # comparisons. A lumped rail stores its admittance, even if open.
+    port_models: list[ports.Port] = field(default_factory=list)
+    board_z: np.ndarray | None = None
+    board_y: np.ndarray | None = None
+    # Each bank is (frequency, excited probe), positive towards a 1 A load.
+    _banks: dict[str, np.ndarray] = field(default_factory=dict)
+
+    def matrix(self, reference_plane: str = "selected",
+               board_only: bool = False) -> np.ndarray:
+        """Complex Z[f, observation, excitation] in ohms, all probes in curve order."""
+        w = 2 * np.pi * self.freqs_hz
+        if board_only:
+            if self.board_y is not None:
+                n = len(self.port_models)
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    z = np.where(self.board_y == 0, np.inf, 1 / self.board_y)
+                base = np.broadcast_to(z[:, None, None], (w.size, n, n))
+            else:
+                base = self.board_z
+            if base is None:
+                raise ValueError("Board model unavailable")
+            return ports.board_matrix(base, w, self.port_models, reference_plane)
+        if reference_plane == "selected" and self.transfer is not None:
+            return self.transfer
+        if self.board_y is not None:
+            return ports.lumped(self.board_y, w, self.port_models, reference_plane)[0]
+        if self.board_z is None:
+            raise ValueError("Board model unavailable")
+        return ports.loaded_matrix(self.board_z, w, self.port_models, reference_plane)
+
+    def bank_currents(self, excite: int = 0) -> dict[str, np.ndarray]:
+        """Signed complex contributions for a 1 A withdrawal at the given tap."""
+        if not 0 <= excite < len(self.curves):
+            raise ValueError("Choose an existing excitation port")
+        return {name: values[:, excite] for name, values in self._banks.items()}
 
     def curve(self, probe_id: str) -> ProbeCurve | None:
         for c in self.curves:
@@ -421,6 +458,46 @@ def _finish_curve(result: RailResult, probe: Probe, z: np.ndarray,
                                     note))
 
 
+def _port_models(result, shown):
+    seen = set()
+    for probe, port in shown:
+        model = ports.Port(port.l_via_h if port else 0., probe.package_r_ohm,
+                           probe.package_l_h, probe.package_c_f, probe.reference_plane)
+        result.port_models.append(model)
+        if probe.label and model.package_c_f:
+            key = (probe.label, probe.terminal)
+            if key in seen:
+                result.notes.append(
+                    f"{probe.label}: multiple probes add separate die capacitors. "
+                    "Use one shunt per physical load and the plane comparison "
+                    "to inspect it at different locations.")
+            seen.add(key)
+
+
+def _bank_names(caps, branches):
+    """Use the same banks as Capacitor Models. Ungrouped parts keep their names."""
+    keys = {c.designator: c.group_key for c in caps}
+    members = {}
+    for b in branches:
+        key = keys.get(b.name) or b.name
+        members.setdefault(key, []).append(b.name)
+    names = {}
+    for key, group in members.items():
+        ids = ", ".join(group[:3])
+        if len(group) > 3:
+            ids += f" +{len(group)-3}"
+        label = ids if key == ids else f"{ids} ({key.replace('|', ' / ')})"
+        for name in group:
+            names[name] = label
+    return names
+
+
+def _die_banks(result, shunts):
+    for k, current in shunts.items():
+        p = result.curves[k].probe
+        result._banks[f"Die {k+1} - {p.name or p.label}"] = current
+
+
 def _analyse_lumped(inputs: RailInputs, rail_ac: RailAc,
                     caps: list[CapInput], probes, vrm: VrmModel | None,
                     result: RailResult, omega: np.ndarray,
@@ -450,54 +527,50 @@ def _analyse_lumped(inputs: RailInputs, rail_ac: RailAc,
         y += 1j * omega * inputs.c_plane_f
         y_novrm += 1j * omega * inputs.c_plane_f
         y_fixed += 1j * omega * inputs.c_plane_f
-    with np.errstate(divide="ignore", invalid="ignore"):
-        z = np.where(y == 0, np.inf + 0j, 1.0 / y)
-        z_open = np.where(y_novrm == 0, np.inf + 0j, 1.0 / y_novrm)
     result.branches = branches
     if not probes:
         probes = [(Probe(name=inputs.rail, label=""), None)]
-    # One node: every probe sees the same network impedance, so the transfer
-    # impedance between any two probes is that node's (the probes' own via
-    # and package sit only on their diagonal, added to each curve below).
-    result.transfer = np.repeat(z[:, None, None], len(probes), axis=1).repeat(
-        len(probes), axis=2)
-    for probe, port in probes:
-        zp = z
-        if port is not None and port.l_via_h > 0:
-            zp = zp + 1j * omega * port.l_via_h
-        zp = network.series_package(zp, omega, probe.package_l_h,
-                                    probe.package_c_f)
-        _finish_curve(result, probe, zp)
-        result.open_loop[probe.id] = network.series_package(
-            z_open + (1j * omega * port.l_via_h if port is not None else 0),
-            omega, probe.package_l_h, probe.package_c_f)
+    _port_models(result, probes)
+    result.board_y = y
+    shunts = {}
+    result.transfer, plane_v = ports.lumped(y, omega, result.port_models, shunts=shunts)
+    no_vrm = ports.lumped(y_novrm, omega, result.port_models, diagonal_only=True)[0]
+    for k, (probe, port) in enumerate(probes):
+        _finish_curve(result, probe, result.transfer[:, k, k])
+        result.open_loop[probe.id] = no_vrm[:, k]
+    names = _bank_names(caps, branches)
+    bank_y = {}
+    for name, zb in result.cap_traces:
+        key = names[name]
+        bank_y[key] = bank_y.get(key, 0) + 1.0 / zb
+    if vrm is not None and not vrm.is_open:
+        bank_y["VRM"] = y - y_novrm
+    if rail_ac.include_plane_c and inputs.c_plane_f > 0:
+        bank_y["Plane capacitance"] = 1j * omega * inputs.c_plane_f
+    result._banks = {k: val[:, None] * plane_v for k, val in bank_y.items()}
+    _die_banks(result, shunts)
     with np.errstate(divide="ignore", invalid="ignore"):
         z_fixed = np.where(y_fixed == 0, 1e12 + 0j, 1.0 / y_fixed)
     _store_opt_base(result, omega, z_fixed[:, None, None],
                     {b.name: 0 for b in branches},
                     {c.designator: c for c in caps},
-                    [0] * len(result.curves), [None] * len(result.curves),
+                    [0] * len(result.curves), [port for _, port in probes],
                     [cv.probe for cv in result.curves], distributed=False)
     if inputs.series:
         result.notes.append(
             f"{len(inputs.series)} series part(s) in the rail "
             "(beads, sense resistors) are modelled only by the quasi-static "
             "and plane levels; the lumped level treats the rail as one net.")
-    first_port = probes[0][1] if probes else None
     if with_effect and result.curves:
-        _lumped_tolerance(result, caps, y - y_caps_only(branches, omega),
-                          omega, result.curves[0].probe, first_port)
-    if with_effect and result.curves:
+        _lumped_tolerance(result, caps, y_fixed, omega)
         cv = result.curves[0]
         band = _band(result, cv.probe)
         for b in branches:
             zb = b.impedance(omega)
             if zb is None:
                 continue
-            y2 = y - 1.0 / zb
-            with np.errstate(divide="ignore", invalid="ignore"):
-                z2 = np.where(y2 == 0, np.inf + 0j, 1.0 / y2)
-            z2 = _at_probe(z2, omega, cv.probe, first_port)
+            z2, _ = ports.lumped(y - 1.0 / zb, omega, result.port_models,
+                                  first_only=True)
             result.effect.append(_effect(b.name, np.abs(cv.z), np.abs(z2),
                                          band, result.freqs_hz,
                                          cv.probe.target.f_cutoff_hz))
@@ -555,15 +628,6 @@ def _store_opt_base(result: RailResult, omega: np.ndarray, zr: np.ndarray,
     }
 
 
-def y_caps_only(branches, omega) -> np.ndarray:
-    y = np.zeros(np.size(omega), dtype=np.complex128)
-    for b in branches:
-        z = b.impedance(omega)
-        if z is not None:
-            y += 1.0 / z
-    return y
-
-
 _TOL_ESR = 0.2      # ± spread applied to ESR in the tolerance envelope
 
 
@@ -577,21 +641,8 @@ def _samples(caps: list[CapInput], n: int, seed: int = 7):
     return cs, es
 
 
-def _at_probe(z: np.ndarray, omega: np.ndarray, probe: Probe,
-              port: PortInput | None) -> np.ndarray:
-    """What a probe reads from the network impedance at its port: its own
-    via inductance in series, then its package - as the probe's curve is
-    built, so envelopes and effects compare like with like."""
-    l_via = port.l_via_h if port is not None else 0.0
-    if l_via > 0:
-        z = z + 1j * omega * l_via
-    return network.series_package(z, omega, probe.package_l_h,
-                                  probe.package_c_f)
-
-
 def _lumped_tolerance(result: RailResult, caps: list[CapInput],
                       y_rest: np.ndarray, omega: np.ndarray,
-                      probe: Probe, port: PortInput | None,
                       n: int = 40) -> None:
     usable = [c for c in caps if _cap_branch_l(c, False) is not None]
     if not usable:
@@ -605,9 +656,8 @@ def _lumped_tolerance(result: RailResult, caps: list[CapInput],
                            cs[k, j], es[k, j]).impedance(omega)
             if z is not None:
                 y += 1.0 / z
-        with np.errstate(divide="ignore", invalid="ignore"):
-            zs = np.where(y == 0, np.inf + 0j, 1.0 / y)
-        mags.append(np.abs(_at_probe(zs, omega, probe, port)))
+        zs, _ = ports.lumped(y, omega, result.port_models, first_only=True)
+        mags.append(np.abs(zs))
     m = np.asarray(mags)
     result.tolerance = (result.freqs_hz, m.min(axis=0), m.max(axis=0))
 
@@ -968,16 +1018,37 @@ def _analyse_distributed(inputs: RailInputs, rail_ac: RailAc,
     # regulator's low impedance is what removes it - attaching it first
     # keeps the small matrix well conditioned for the capacitors.
     import dataclasses as _dc
-    keep = sorted(set(probe_ports) | {b.port for b in branches})
+    keep = sorted(set(probe_ports) | {b.port for b in branches}
+                  | ({vrm_branch.port} if vrm_branch is not None else set()))
     remap = {p: i for i, p in enumerate(keep)}
-    fixed = series_branches + link_branches         + ([vrm_branch] if vrm_branch is not None else [])
+    fixed = series_branches + link_branches + ([vrm_branch] if vrm_branch else [])
     if progress is not None and (series_branches or link_branches):
         progress("Joining the plane pairs")
     zr = network.reduce_fixed(z, fixed, keep, omega)
     branches_r = [_dc.replace(b, port=remap[b.port]) for b in branches]
-    vrm_r: list[network.Branch] = []
     probes_r = [remap[p] for p in probe_ports]
-    zp = network.reduce_to_probes(zr, branches_r, probes_r, omega)
+    _port_models(result, shown)
+    # The regulator is already attached in zr. Observe its voltage in the
+    # same solve as the capacitor voltages, without stamping it twice.
+    names = _bank_names(caps, branches)
+    measure = branches_r.copy()
+    if vrm_branch is not None:
+        measure.append(_dc.replace(vrm_branch, port=remap[vrm_branch.port]))
+    bank_y = {}
+    for b in measure:
+        zb = b.impedance(omega)
+        if zb is not None:
+            label = names.get(b.name, b.name)
+            key = (label, b.port)
+            bank_y[key] = bank_y.get(key, 0) + 1.0 / zb
+            if label not in result._banks:
+                result._banks[label] = np.zeros((omega.size, len(shown)), complex)
+
+    def observe(sel, volts):
+        for (label, node), admittance in bank_y.items():
+            result._banks[label][sel] += volts[:, node, :] * admittance[sel, None]
+
+    zp = network.reduce_to_probes(zr, branches_r, probes_r, omega, observe=observe)
     _store_opt_base(result, omega, zr,
                     {b.name: b.port for b in branches_r},
                     {c.designator: c for c in caps}, probes_r,
@@ -986,17 +1057,22 @@ def _analyse_distributed(inputs: RailInputs, rail_ac: RailAc,
     # Without the regulator (the overlay): one full solve.
     zp_open = network.reduce_to_probes(
         z, [b for b in all_branches if b.kind != "vrm"], probe_ports, omega)
-    result.transfer = zp
+    result.board_z = zp
+    result.transfer, shunts = ports.load_ports(zp, omega, result.port_models)
+    no_vrm = ports.loaded_matrix(zp_open, omega, result.port_models)
     for k, (probe, port) in enumerate(shown):
-        zz = zp[:, k, k] + 1j * omega * port.l_via_h
-        zz = network.series_package(zz, omega, probe.package_l_h,
-                                    probe.package_c_f)
-        note = "; ".join(x for x in (port.note, island_note.get(k, ""))
-                         if x)
-        _finish_curve(result, probe, zz, probe_ports[k], note)
-        zo = zp_open[:, k, k] + 1j * omega * port.l_via_h
-        result.open_loop[probe.id] = network.series_package(
-            zo, omega, probe.package_l_h, probe.package_c_f)
+        note = "; ".join(x for x in (port.note, island_note.get(k, "")) if x)
+        _finish_curve(result, probe, result.transfer[:, k, k], probe_ports[k], note)
+        result.open_loop[probe.id] = no_vrm[:, k, k].copy()
+    if shunts is not None:
+        active = [i for i, m in enumerate(result.port_models) if m.package_c_f]
+        for values in result._banks.values():
+            values -= np.einsum("fi,fij->fj", values[:, active], shunts)
+        _die_banks(result, {k: shunts[:, j, :] for j, k in enumerate(active)})
+    # Series and inter-plane link currents cancel in the whole-rail sum.
+    # The balance is the net current in the distributed plane model.
+    result._banks["Planes (balance)"] = 1.0 - sum(
+        result._banks.values(), np.zeros((omega.size, len(shown)), complex))
 
     # The plane the first probe sits on carries the map and the loop
     # inductances.
@@ -1014,26 +1090,29 @@ def _analyse_distributed(inputs: RailInputs, rail_ac: RailAc,
         result.loop_l[b.name] = float(loop + b.l_h + l_ic)
 
     if with_effect and branches_r:
-        _distributed_effect(result, zr, branches_r + vrm_r, branches_r,
-                            probes_r[0], shown[0], omega)
-        _distributed_tolerance(result, zr, caps, branches_r, vrm_r,
-                               probes_r[0], shown[0], omega, m0)
+        # Only the first probe is read. Keep other taps only when they
+        # actually load the board, avoiding a large RHS in tolerance solves.
+        take = [i for i, p in enumerate(result.port_models) if not i or p.package_c_f]
+        nodes = [probes_r[i] for i in take]
+        taps = [result.port_models[i] for i in take]
+        _distributed_effect(result, zr, branches_r, nodes, taps, omega)
+        _distributed_tolerance(result, zr, caps, branches_r, nodes, taps, omega)
 
 
-def _distributed_effect(result: RailResult, z: np.ndarray, all_branches,
-                        cap_branches, probe_port: int, shown, omega) -> None:
-    """Rise in the first probe's in-band peak when each capacitor is taken
-    out, by a rank-one update of the loaded network (no re-solve)."""
-    probe, port = shown
+def _distributed_effect(result, z, cap_branches, probe_ports, taps, omega):
+    """Exact rank-one removal at each bank's port. Include all IC shunts
+    before applying the update, retaining the first tap as an extra port."""
+    probe = result.curves[0].probe
     f = result.freqs_hz
     sel = np.unique(np.linspace(0, f.size - 1, min(f.size, 160)).astype(int))
     fs, ws = f[sel], omega[sel]
-    zs = z[sel]
-    n = zs.shape[1]
-    ybm = network._admittance_matrix(all_branches, n, ws)
-    eye = np.eye(n, dtype=np.complex128)
-    zl = np.linalg.solve(eye[None] + zs @ ybm, zs)   # full loaded Z
-    base = np.abs(_at_probe(zl[:, probe_port, probe_port], ws, probe, port))
+    n = z.shape[1]
+    cols = list(range(n)) + probe_ports
+    models = [ports.Port()] * n + taps
+    zl = network.reduce_fixed(z[sel], cap_branches, cols, ws)
+    zl = ports.loaded_matrix(zl, ws, models)
+    probe_port = n
+    base = np.abs(zl[:, n, n])
     band = (fs >= max(result.check_from_hz, fs[0])) & \
         (fs <= probe.target.f_cutoff_hz)
     for b in cap_branches:
@@ -1045,19 +1124,17 @@ def _distributed_effect(result: RailResult, z: np.ndarray, all_branches,
         zcp = zl[:, b.port, probe_port]
         zcc = zl[:, b.port, b.port]
         zpp = zl[:, probe_port, probe_port] - dy * zpc * zcp / (1 + dy * zcc)
-        without = np.abs(_at_probe(zpp, ws, probe, port))
+        without = np.abs(zpp)
         result.effect.append(_effect(b.name, base, without, band, fs,
                                      probe.target.f_cutoff_hz))
     result.effect.sort(key=lambda e: -e.peak_change_ohm)
 
 
 def _distributed_tolerance(result: RailResult, z, caps, cap_branches,
-                           other_branches, probe_port: int, shown, omega,
-                           model, n: int = 40) -> None:
+                           probe_ports, taps, omega, n: int = 40) -> None:
     """|Z| envelope at the first probe with every capacitor drawn within
     its tolerance - the cached port matrix re-reduced per sample on a
     coarse frequency grid."""
-    _probe, port = shown
     by_name = {c.designator: c for c in caps}
     used = [(b, by_name[b.name]) for b in cap_branches if b.name in by_name]
     if not used:
@@ -1069,9 +1146,10 @@ def _distributed_tolerance(result: RailResult, z, caps, cap_branches,
     mags = []
     for k in range(n):
         br = [cap_branch(c, b.port, b.l_h, cs[k, j], es[k, j])
-              for j, (b, c) in enumerate(used)] + list(other_branches)
-        zp = network.reduce_to_probes(zs, br, [probe_port], ws)[:, 0, 0]
-        mags.append(np.abs(_at_probe(zp, ws, _probe, port)))
+              for j, (b, c) in enumerate(used)]
+        zp = network.reduce_to_probes(zs, br, probe_ports, ws)
+        loaded = ports.loaded_matrix(zp, ws, taps)
+        mags.append(np.abs(loaded[:, 0, 0]))
     m = np.asarray(mags)
     result.tolerance = (f[sel], m.min(axis=0), m.max(axis=0))
 
@@ -1086,8 +1164,18 @@ def map_field(result: RailResult, probe_id: str, freq_hz: float
     if cset is None or cv is None or cv.port is None:
         return None
     z1 = cset.z_matrix(np.asarray([freq_hz]), result.level)[0]
-    i = network.branch_currents(z1, result.branches, cv.port,
-                                2.0 * math.pi * freq_hz)
+    w = np.array([2.0 * math.pi * freq_hz])
+    if any(p.package_c_f for p in result.port_models):
+        # Map from injections at the plane ports to net bare-cavity currents.
+        pp = np.asarray([c.port for c in result.curves], dtype=np.intp)
+        currents = network.probe_currents(z1, result.branches, pp, w[0])
+        zp = z1[pp] @ currents
+        _, shunts = ports.load_ports(zp[None], w, result.port_models)
+        active = [k for k, p in enumerate(result.port_models) if p.package_c_f]
+        excite = next(k for k, c in enumerate(result.curves) if c is cv)
+        i = currents[:, excite] - currents[:, active] @ shunts[0, :, excite]
+    else:
+        i = network.branch_currents(z1, result.branches, cv.port, w[0])
     model, _local = cset.model_of_port(cv.port)
     k = int(cset.port_cavity[cv.port])
     o = cset.offsets[k]

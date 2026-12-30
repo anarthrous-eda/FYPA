@@ -13,6 +13,9 @@ Nothing is placed or moved. The result is a case the user reviews.
 **How it stays fast.** The rail's network is already reduced to the ports
 that carry a capacitor or a probe, with the fixed parts (via links, series
 parts, the regulator) attached (:func:`fypa.acpdn.network.reduce_fixed`).
+The fixed package shunts are attached together before any capacitor trials.
+This retains the coupling from each board capacitor to each selected probe
+location, even for several ICs on a single lumped board node.
 With every capacitor attached the loaded matrix ``Z_L`` is computed once;
 removing or changing one capacitor changes one port's shunt admittance by
 ``dy``, and the probes then see
@@ -46,7 +49,7 @@ from typing import Any
 
 import numpy as np
 
-from fypa.acpdn import network
+from fypa.acpdn import network, ports
 
 
 @dataclass
@@ -79,6 +82,8 @@ class OptProblem:
     probe_package: list[tuple[float, float]]
     limits: np.ndarray          # (P, F) allowed |Z|, inf where not judged
     caps: list[OptCap]
+    probe_r_ohm: list[float] = field(default_factory=list)
+    probe_planes: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -111,12 +116,55 @@ class OptResult:
 
 # --- the state --------------------------------------------------------------------
 
+@dataclass(frozen=True)
+class _FixedPorts:
+    z: np.ndarray               # reduced board, then loaded package probes
+    indices: list[int]          # selected measurement port for each probe
+    series: np.ndarray          # (P, F) series drops for probes without a shunt
+
+
+def _fixed_ports(prob: OptProblem, omega: np.ndarray) -> _FixedPorts:
+    """Load packages once. Board ports stay put so a trial can vary a cap
+    even when it shares a plane node with one or more package branches."""
+    m = prob.zr.shape[1]
+    nodes = list(range(m))
+    models = [ports.Port()] * m
+    indices = list(prob.probe_ports)
+    series = np.zeros((len(indices), omega.size), dtype=np.complex128)
+    for i, node in enumerate(prob.probe_ports):
+        l_h, c_f = prob.probe_package[i]
+        port = ports.Port(via_l_h=prob.probe_l_via_h[i],
+                          package_r_ohm=prob.probe_r_ohm[i] if prob.probe_r_ohm else 0.0,
+                          package_l_h=l_h, package_c_f=c_f,
+                          reference_plane=prob.probe_planes[i] if prob.probe_planes else "die")
+        if c_f > 0:
+            indices[i] = len(nodes)
+            nodes.append(node)
+            models.append(port)
+        else:
+            # No path to ground. Only this probe's diagonal sees the
+            # selected series elements, so keep the board matrix small.
+            series[i] = port.series(omega)
+    z = prob.zr
+    if len(nodes) > m:
+        if m == 1 and np.all(z[:, 0, 0] != 0):
+            # With an open regulator the fixed board impedance can reach
+            # 1e12 ohm. Work in admittance to avoid catastrophic subtraction.
+            z, _ = ports.lumped(1.0 / z[:, 0, 0], omega, models)
+        else:
+            idx = np.asarray(nodes)
+            z = ports.loaded_matrix(z[:, idx[:, None], idx], omega, models)
+    return _FixedPorts(z, indices, series)
+
+
 class _State:
     """Which variant each capacitor uses (-1 = off) and the loaded matrix."""
 
-    def __init__(self, prob: OptProblem, choice: list[int]):
+    def __init__(self, prob: OptProblem, choice: list[int],
+                 fixed: _FixedPorts | None = None):
         self.prob = prob
         self.omega = 2.0 * math.pi * prob.freqs_hz
+        self.fixed = fixed or _fixed_ports(prob, self.omega)
         self.lf = np.log10(prob.freqs_hz)
         self.choice = list(choice)
         self._ys = [[_y(v.branch, self.omega) for v in c.variants]
@@ -127,8 +175,14 @@ class _State:
             if self.choice[k] >= 0:
                 y[:, c.port] += self._ys[k][self.choice[k]]
         eye = np.eye(m, dtype=np.complex128)
-        self.zl = np.linalg.solve(eye[None] + prob.zr * y[:, None, :],
-                                  prob.zr)
+        # Only board nodes carry variable shunts. Solve their rows, then
+        # recover the measurement rows from the same capacitor currents.
+        z = self.fixed.z
+        self.zl = np.linalg.solve(eye[None] + z[:, :m, :m] * y[:, None, :],
+                                  z[:, :m, :])
+        if z.shape[1] > m:
+            extra = z[:, m:, :] - (z[:, m:, :m] * y[:, None, :]) @ self.zl
+            self.zl = np.concatenate((self.zl, extra), axis=1)
         self.evals = 0
 
     def dy(self, k: int, new: int) -> np.ndarray:
@@ -140,15 +194,8 @@ class _State:
 
     def probe_z(self, zl: np.ndarray | None = None) -> np.ndarray:
         zl = self.zl if zl is None else zl
-        p = self.prob
-        out = np.empty((len(p.probe_ports), self.omega.size),
-                       dtype=np.complex128)
-        for i, (port, lv, pkg) in enumerate(zip(p.probe_ports,
-                                                p.probe_l_via_h,
-                                                p.probe_package)):
-            z = zl[:, port, port] + 1j * self.omega * lv
-            out[i] = network.series_package(z, self.omega, pkg[0], pkg[1])
-        return out
+        idx = self.fixed.indices
+        return zl[:, idx, idx].T + self.fixed.series
 
     def trial_ratio(self, k: int, new: int) -> float:
         """Worst |Z| / limit if capacitor ``k`` moved to variant ``new``."""
@@ -159,13 +206,10 @@ class _State:
         denom = 1.0 + d * zl[:, c, c]
         p = self.prob
         worst = 0.0
-        for i, (port, lv, pkg) in enumerate(zip(p.probe_ports,
-                                                p.probe_l_via_h,
-                                                p.probe_package)):
+        for i, port in enumerate(self.fixed.indices):
             zpp = zl[:, port, port] - d * zl[:, port, c] * zl[:, c, port] \
                 / denom
-            z = network.series_package(zpp + 1j * self.omega * lv,
-                                       self.omega, pkg[0], pkg[1])
+            z = zpp + self.fixed.series[i]
             worst = max(worst, _worst(np.abs(z), p.limits[i], self.lf))
         return worst
 
@@ -344,7 +388,7 @@ def optimise(prob: OptProblem, settings: OptSettings | None = None,
                 break
             if progress is not None:
                 progress(f"Trying {lab} for {g}")
-            t = _State(prob, best_choice)
+            t = _State(prob, best_choice, st.fixed)
 
             def _pick(c, lab=lab):
                 for i, v in enumerate(c.variants):
@@ -369,7 +413,7 @@ def optimise(prob: OptProblem, settings: OptSettings | None = None,
         removed = [k for k, ch in enumerate(best_choice) if ch < 0]
         if not removed:
             break
-        t = _State(prob, best_choice)
+        t = _State(prob, best_choice, st.fixed)
         k = int(rng.choice(removed))
         t.apply(k, 0)
         _greedy_remove(t, prob, s, cancel)
@@ -384,11 +428,10 @@ def optimise(prob: OptProblem, settings: OptSettings | None = None,
     if s.tolerance and best_ratio <= 1.0:
         if progress is not None:
             progress("Checking the tolerance envelope")
-        best_choice = _restore_for_tolerance(prob, best_choice, notes)
-        best_ratio = _State(prob, best_choice).ratio()
+        best_choice = _restore_for_tolerance(prob, best_choice, notes, st.fixed)
 
     # A final full re-evaluation (no accumulated rank-one round-off).
-    final = _State(prob, best_choice)
+    final = _State(prob, best_choice, st.fixed)
     best_ratio = final.ratio()
     n1, cost1, uniq1 = _measures(prob, best_choice)
     removed_names = [c.name for c, ch in zip(prob.caps, best_choice)
@@ -408,7 +451,7 @@ def optimise(prob: OptProblem, settings: OptSettings | None = None,
 
 
 def _tolerance_ratio(prob: OptProblem, choice: list[int], n: int = 24,
-                     seed: int = 11) -> float:
+                     seed: int = 11, fixed: _FixedPorts | None = None) -> float:
     """Worst ratio over ``n`` draws of every fitted capacitor within its
     tolerance (ESR within ±20 %)."""
     import dataclasses as _dc
@@ -431,22 +474,22 @@ def _tolerance_ratio(prob: OptProblem, choice: list[int], n: int = 24,
         sub = _dc.replace(prob, caps=caps)
         ch0 = [0 if ch >= 0 else -1 for ch in choice]
         # Variant 0 now holds the sampled branch of the chosen variant.
-        st = _State(sub, ch0)
+        st = _State(sub, ch0, fixed)
         worst = max(worst, st.ratio())
     return worst
 
 
 def _restore_for_tolerance(prob: OptProblem, choice: list[int],
-                           notes: list[str]) -> list[int]:
+                           notes: list[str], fixed: _FixedPorts) -> list[int]:
     choice = list(choice)
-    r = _tolerance_ratio(prob, choice)
+    r = _tolerance_ratio(prob, choice, fixed=fixed)
     added = 0
     while r > 1.0:
         removed = [k for k, ch in enumerate(choice) if ch < 0]
         if not removed:
             break
         best = None
-        st = _State(prob, choice)
+        st = _State(prob, choice, fixed)
         for k in removed:
             rr = st.trial_ratio(k, 0)
             if best is None or rr < best[0]:
@@ -455,7 +498,7 @@ def _restore_for_tolerance(prob: OptProblem, choice: list[int],
             break
         choice[best[1]] = 0
         added += 1
-        r = _tolerance_ratio(prob, choice)
+        r = _tolerance_ratio(prob, choice, fixed=fixed)
     if added:
         notes.append(f"{added} capacitor(s) kept back so the tolerance "
                      "envelope passes too.")
@@ -553,6 +596,8 @@ def build_problem(result, rows_by_name: dict, setup, locked: set[str]
         probe_names=[p.name for p in probes],
         probe_l_via_h=list(base["l_via"]),
         probe_package=[(p.package_l_h, p.package_c_f) for p in probes],
+        probe_r_ohm=[p.package_r_ohm for p in probes],
+        probe_planes=[p.reference_plane for p in probes],
         limits=base["limits"], caps=caps)
 
 

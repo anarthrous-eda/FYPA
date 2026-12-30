@@ -19,6 +19,7 @@ import uuid
 from dataclasses import dataclass, field
 
 from fypa.acpdn.library import GroupModel
+from fypa.acpdn.ports import PLANES
 from fypa.acpdn.targets import TargetMask
 from fypa.acpdn.vrm import VrmModel
 
@@ -62,6 +63,8 @@ class Probe:
     # Which side of the directive: "" = its load / output terminal, "IN" =
     # a regulator's input (a load on the rail that feeds it).
     terminal: str = ""
+    package_r_ohm: float = 0.0
+    reference_plane: str = "die"  # plane, pad, or die (legacy observation)
 
     def to_dict(self) -> dict:
         return {"id": self.id, "name": self.name, "label": self.label,
@@ -70,7 +73,8 @@ class Probe:
                 "enabled": self.enabled, "target": self.target.to_dict(),
                 "auto": self.auto, "package_l_h": self.package_l_h,
                 "package_c_f": self.package_c_f,
-                "terminal": self.terminal}
+                "terminal": self.terminal, "package_r_ohm": self.package_r_ohm,
+                "reference_plane": self.reference_plane}
 
     @classmethod
     def from_dict(cls, d: dict) -> Probe:
@@ -88,6 +92,9 @@ class Probe:
         p.auto = bool(d.get("auto", False))
         p.package_l_h = float(d.get("package_l_h") or 0.0)
         p.package_c_f = float(d.get("package_c_f") or 0.0)
+        p.package_r_ohm = float(d.get("package_r_ohm") or 0.0)
+        ref = d.get("reference_plane")
+        p.reference_plane = ref if ref in PLANES else "die"
         p.terminal = "IN" if d.get("terminal") == "IN" else ""
         return p
 

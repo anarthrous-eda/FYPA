@@ -130,3 +130,37 @@ def test_export_z_finds_the_solve(tmp_path, monkeypatch):
     assert sol == pkl and loaded is not None
     with pytest.raises(FileNotFoundError, match="Not found"):
         cli._export_z_solution(tmp_path / "missing.PrjPcb", None)
+
+
+def test_export_z_joint_and_board_only_cli(tmp_path, monkeypatch, ac, capsys):
+    import fypa.cli as cli
+    import fypa.viewer.headless_ac as headless
+
+    saved = tmp_path / "solution.pkl"
+    saved.touch()
+    monkeypatch.setattr(cli, "_load_solution_pickle", lambda *a, **kw:
+                        (None, {"prjpcb_path": str(saved)}))
+    monkeypatch.setattr(cli, "load_design_info", lambda *a, **kw: None)
+    monkeypatch.setattr(headless, "HeadlessAc", lambda *a: ac)
+    args = ["export-z", str(saved), str(tmp_path / "rail.txt"), "--rail", "+3V3"]
+    parser = cli._build_parser()
+
+    def run(*options):
+        return cli.do_export_z(parser.parse_args([*args, *options]))
+
+    ts = tmp_path / "rail.s2p"
+    ports = tmp_path / "rail.ports.json"
+    for collision in (ts, ports):
+        assert run("--bank-currents", str(collision)) == 2
+        assert "separate path" in capsys.readouterr().err
+        assert not collision.exists()
+    banks = tmp_path / "banks.csv"
+    assert run("--bank-currents", str(banks), "--excite-port", "2") == 0
+    assert "port 2 U9" in banks.read_text(encoding="utf-8")
+    assert ts.exists()
+    assert json.loads(ports.read_text(encoding="utf-8"))["model"] == "joint"
+    assert run("--board-only") == 0
+    doc = json.loads(ports.read_text(encoding="utf-8"))
+    assert doc["model"] == "board_only" and doc["reference_plane"] == "pad"
+    assert run("--board-only", "--reference-plane", "die") == 2
+    assert "plane or pad" in capsys.readouterr().err

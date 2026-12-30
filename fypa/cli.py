@@ -438,6 +438,16 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="lumped (default): one node, fast. quasi / plane: "
                          "the plane-pair model, with position-dependent "
                          "transfer impedance between probes.")
+    sp.add_argument("--reference-plane", choices=("selected", "plane", "pad", "die"),
+                    help="Set every port to one reference. Defaults to each probe's "
+                         "selection, or pad for --board-only.")
+    sp.add_argument("--board-only", action="store_true",
+                    help="Remove the IC packages and die capacitors. Use plane or pad.")
+    sp.add_argument("--bank-currents", type=Path, metavar="CSV",
+                    help="Also write complex bank currents at the configured probe "
+                         "references for a 1 A load (joint model only).")
+    sp.add_argument("--excite-port", type=int, default=1,
+                    help="1-based port for --bank-currents (default 1).")
     sp.add_argument("--case", default=None,
                     help="An AC impedance case saved in the project (name or id). "
                          "Default: as designed.")
@@ -2668,7 +2678,28 @@ def do_export_z(args: argparse.Namespace) -> int:
     if output.suffix.lower() != ext:
         # Touchstone v1 readers take the port count from the extension.
         print(f"  note: {n} port(s), so the file is written as {ext}")
-    ts, ports = write_touchstone_z(result, output)
+        output = output.with_suffix(ext)
+    board_only = getattr(args, "board_only", False)
+    ref = getattr(args, "reference_plane", None) or ("pad" if board_only else "selected")
+    csv_path = getattr(args, "bank_currents", None)
+    try:
+        if csv_path:
+            from fypa.acpdn.exports import bank_currents_csv, ports_json_path
+            from fypa.atomic_write import write_text
+            if ref != "selected" or board_only:
+                raise ValueError("Bank currents require the selected joint references.")
+            if csv_path.resolve() in (output.resolve(), ports_json_path(output).resolve()):
+                raise ValueError("Choose a separate path for the bank-current CSV.")
+            csv_text = bank_currents_csv(result, args.excite_port - 1)
+        ts, ports = write_touchstone_z(result, output, reference_plane=ref,
+                                       board_only=board_only)
+        if csv_path:
+            csv_path.parent.mkdir(parents=True, exist_ok=True)
+            write_text(csv_path, csv_text)
+            print(_shown(f"Wrote {csv_path}"))
+    except (ValueError, OSError) as e:
+        print(str(e), file=sys.stderr)
+        return 2
     print(_shown(
         f"{args.rail} ({result.level}, {result.case_name}): {n} port(s) "
         f"- {', '.join(cv.probe.name or cv.probe.label for cv in result.curves)}"))
