@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
 )
 
 from fypa.viewer.numeric import _numeric_validator
+from fypa.viewer.plain_text import plain
 from fypa.viewer.theme import _T
 
 
@@ -215,8 +216,8 @@ class ImpedancePorts(QWidget):
         matrix = mode == "matrix"
         self._sense_label.setVisible(matrix)
         self.sense.setVisible(matrix)
-        self.drive.setToolTip(self.drive.currentText())
-        self.sense.setToolTip(self.sense.currentText())
+        self.drive.setToolTip(plain(self.drive.currentText()))
+        self.sense.setToolTip(plain(self.sense.currentText()))
         self._traces = {}
         self._lines = []
         ax = self.axes
