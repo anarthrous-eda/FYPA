@@ -59,6 +59,19 @@ A **probe** is where impedance is read. FYPA makes one per SINK on the rail,
 at the device's power pins. **Add…** places others: a pin group, a pin pair,
 or a point on the plane.
 
+Choose the point where FYPA applies the test current and measures voltage
+on each probe. **PCB plane** is the connection to the copper, **IC supply
+pad** adds the supply via, and **IC die** also includes package resistance
+and inductance. Existing setups default to the die with zero package
+resistance. Enter the package resistance in milliohms, inductance in nH
+and die capacitance in nF. Zero leaves that element out.
+
+Each enabled probe with die capacitance adds a physical load to the rail.
+All those loads stay connected when you change the observation point.
+Enter a given die capacitance once. To see three views of one device, use
+the comparison under **Ports**. Adding three copies of the device would
+triple the load.
+
 Each probe has a target. The rail default is
 `Z_target = V · ripple % / I_transient`, checked up to the cut-off frequency
 (above it, package and die capacitance take over and board capacitors stop
@@ -84,7 +97,7 @@ the shading goes. **Advanced** adds:
 
 | Level | What it is | When to use it |
 |---|---|---|
-| Lumped | Every part in parallel. Instant. The same curve everywhere on the rail. | Picking capacitor values. |
+| Lumped | One shared board node. Individual packages can give different die impedances. | Picking capacitor values. |
 | Quasi-static | The plane pair's inductance and resistance between every part and each probe. | Seeing where a capacitor helps; per-probe curves below the first plane resonance. |
 | Plane solve | The plane pair as a lossy cavity, with its resonances. | Sign-off; the Map and the Resonances list. |
 
@@ -97,6 +110,18 @@ and targets update at once.
 - **Impedance**: a curve per probe, with its target, the worst peaks and
   their Q. A peak above 1.57× the target is flagged: a load that switches at
   that frequency can exceed the noise budget even when a step does not.
+- **Ports** shows the **Transfer matrix** at a chosen frequency. Select
+  **Excite** for the current source (column) and **Observe** for the voltage
+  measurement (row). The plot follows that entry over the sweep. Select the
+  same probe twice for self impedance. **Plane / pad / die** overlays the
+  three self impedances. The quick lumped analysis has no via geometry, so
+  the plane and pad coincide. Run a plane model for the via contribution.
+- **Bank currents** under **Ports** shows the current supplied by each
+  capacitor group, the regulator, the planes and each die capacitor for a
+  1 A sinusoidal load at **Excite**. Add the complex contributions to get
+  1 A. Magnitudes can exceed 1 A near a resonance when currents oppose one
+  another. In a plane model, the plane contribution is the balance after
+  the other contributions have been subtracted.
 - **Map**: |Z| from a probe to every point of the plane pair at a chosen
   frequency. Click a resonance to see its mode shape.
 - **Resonances**: the plane pair's modes and each probe's peaks.
@@ -123,10 +148,23 @@ writes what a case changes.
 
 ## 8. Export
 
-**Export** writes the curves as CSV, the probes' impedance matrix as a
-Touchstone file (`# Hz Z RI R 1`), or the case's BOM changes. The design
-report includes the lumped result per rail and the per-probe verdicts of the
-last plane run.
+**Export** writes curves, bank currents or the case's BOM changes. The bank
+CSV includes real and imaginary current, magnitude and phase for the selected
+excitation. The design report lists the probe references and verdicts and
+identifies the worst ratio to the target within the checked band.
+
+Under **Probe impedance as Touchstone**, choose the network for the next tool.
+
+- **Loaded** keeps all ICs attached. Keep each probe's selected point to
+  match the displayed curves, or move all ports to the plane, pad or die.
+- **Board only** removes package R and L and die C at every port. Choose
+  the pad to retain the supply via or the plane to omit it. Use this option
+  if the next tool will add the package and die.
+
+Keep the Touchstone file (`# Hz Z RI R 1`) and its `.ports.json` together.
+FYSA uses the map to identify the devices, reference points and elements
+already present. Re-export older multiport files that used die capacitance.
+Their transfer values did not include the same loading as their self values.
 
 ## Model depth: derating, ESR, vendor models, series parts
 

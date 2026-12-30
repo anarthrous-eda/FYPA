@@ -226,6 +226,31 @@ electrolytic - where the picker has nothing to offer.
 Overrides live on the same per-designator record as the include and target
 choices, so setting one never disturbs another.
 
+## Probe locations and package loading
+
+A probe can sit at the PCB plane, supply pad or die. Via inductance lies
+between plane and pad. Series package R and L connect pad to die. The die
+capacitor shunts the die to the return. Every enabled probe defines an
+independent branch. Choosing another point moves the stimulus and voltage
+measurement while keeping the physical load in place.
+
+Let `Z` be the board matrix at the plane connections, `S` the diagonal
+series impedances from plane to each chosen point and `D` the diagonal
+series impedances all the way to the dies. With diagonal die admittances
+`Y`, the die currents `J` for unit port injections satisfy
+
+```text
+[I + Y (Z + D)] J = Y (Z + S)
+Z_loaded = (Z + S) (I - J)
+```
+
+A row is the observed voltage and a column is the current injection.
+All entries use this same circuit, including transfers between different
+reference points. The solver works with the active capacitor rows, even
+when probes share a plane node. The lumped solver uses the corresponding
+single-node reduction. A board-only export omits the IC branches and
+retains only the series path up to the chosen board reference.
+
 ## What is not modelled
 
 * **Plane resonances** (lumped level). The lumped model cannot see the board
@@ -240,7 +265,9 @@ choices, so setting one never disturbs another.
   guide, *Model depth*); temperature and ageing losses are 0 unless entered
   per group. Override `C (µF)` on the part, or enter the vendor's figure on
   Capacitor Models, when the estimate is not good enough.
-* **The IC's package and die capacitance**, which take over above F_MAX.
+* **Internal IC detail** beyond the entered package R and L and shunt die
+  capacitance. Mutual coupling between packages and distributed on-die
+  networks are outside this model.
 * The regulator defaults to a series R + L preset for its type, marked
   *assumed* (the band below its loop bandwidth is not judged). The Impedance
   tab's *Advanced* VRM settings add phases, the four-element model and an

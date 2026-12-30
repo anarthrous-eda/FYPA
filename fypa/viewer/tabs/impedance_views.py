@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 
 from fypa.safe_paths import file_name
 from fypa.viewer.plain_text import plain
+from fypa.viewer.tabs.impedance_ports import probe_label
 from fypa.viewer.theme import _T
 from fypa.viewer.widgets import (
     _esc,
@@ -38,7 +39,7 @@ log = logging.getLogger(__name__)
 _IMP_MAX_LEGEND_BRANCHES = 8
 
 _LEVELS = (("lumped", "Lumped - instant, no position"),
-           ("quasi", "Quasi-static - per probe, below resonances"),
+           ("quasi", "Quasi-static - below resonances"),
            ("plane", "Plane solve - resonances and maps"))
 _ACCURACY = (("speed", "Speed"), ("balanced", "Balanced"),
              ("accuracy", "Accuracy"))
@@ -202,6 +203,8 @@ class _ImpedanceViewsMixin:
         t = _T()
 
         if not rail:
+            self._imp_result = self._imp_lumped = None
+            self._redraw_imp_secondary()
             ax.set_axis_off()
             self._style_impedance_axes(ax)
             ax.text(0.5, 0.5, self._impedance_empty_reason(),
@@ -221,6 +224,7 @@ class _ImpedanceViewsMixin:
                 res is None or res.rail != rail
                 or getattr(self, "_imp_result_level", None) != level):
             self._draw_imp_needs_run(ax, rail, level)
+            self._redraw_imp_secondary()
             return
         if level == "lumped" or res is None:
             self._replot_impedance_lumped(rail)
@@ -277,9 +281,16 @@ class _ImpedanceViewsMixin:
             unlabelled_branches = max(
                 0, len(result.branches) - _IMP_MAX_LEGEND_BRANCHES)
 
+        lumped = getattr(self, "_imp_lumped", None)
+        # With a package at any port, the solved self curves can differ
+        # even though the board itself has just one node.
+        if lumped and any(cv.probe.package_r_ohm or cv.probe.package_l_h
+                          or cv.probe.package_c_f or not cv.probe.auto
+                          for cv in lumped.curves):
+            self._replot_impedance_distributed(rail, lumped)
+            return
         ax.loglog(freqs, result.z_mag, lw=1.8, color=t["accent"],
                   label=f"|Z| - {rail}", zorder=3)
-        lumped = getattr(self, "_imp_lumped", None)
         if self.imp_open_loop_check.isChecked() and lumped is not None \
                 and lumped.curves:
             zo = lumped.open_loop.get(lumped.curves[0].probe.id)
@@ -291,6 +302,7 @@ class _ImpedanceViewsMixin:
         self._draw_compare_lumped(ax, rail, freqs)
         if lumped is not None:
             self._draw_tolerance(ax, lumped)
+            self._draw_imp_transfer(ax, lumped)
 
         z_t = result.target.z_target_ohm
         if math.isfinite(z_t):
@@ -314,8 +326,7 @@ class _ImpedanceViewsMixin:
 
         ax.set_xlabel("Frequency (Hz)")
         ax.set_ylabel("|Z| (Ω)")
-        ax.set_title(f"PDN impedance - {rail} (lumped: every part in "
-                     "parallel, not tied to a location)", fontsize=9)
+        ax.set_title(f"PDN impedance - {rail} (lumped, shared board node)", fontsize=9)
         ax.set_xlim(freqs[0], freqs[-1])
         ax.grid(True, which="both", alpha=0.25)
         legend_ncol = 1
@@ -361,14 +372,15 @@ class _ImpedanceViewsMixin:
             if res.curves:
                 ax.loglog(res.freqs_hz, np.abs(res.curves[0].z), lw=1.2,
                           ls="--", color=colors[k % len(colors)],
-                          label=f"case {c.name}", zorder=3)
+                          label=f"case {c.name} at {probe_label(res.curves[0].probe)}",
+                          zorder=3)
 
     def _draw_tolerance(self, ax, res) -> None:
         tol = getattr(res, "tolerance", None)
         if tol is None or not self._ac_setup().show_tolerance:
             return
         f, lo, hi = tol
-        name = res.curves[0].probe.name if res.curves else ""
+        name = probe_label(res.curves[0].probe) if res.curves else ""
         ax.fill_between(f, lo, hi, color=_T()["accent"], alpha=0.15,
                         zorder=1, label=f"tolerance envelope {name}".strip())
 
@@ -386,9 +398,8 @@ class _ImpedanceViewsMixin:
     def _imp_level_note(self, level: str) -> str:
         t = _T()
         txt = {
-            "lumped": "Lumped model: one curve for the whole rail - choose "
-                      "Quasi-static or Plane solve for impedance at each "
-                      "probe.",
+            "lumped": "Lumped model: one shared board node, no probe via inductance. "
+                      "Choose Quasi-static or Plane solve to include the layout.",
             "quasi": "Quasi-static: static plane inductance and "
                      "capacitance between every port; no plane resonances.",
             "plane": "Plane solve: lossy plane-pair cavity with its "
@@ -396,18 +407,29 @@ class _ImpedanceViewsMixin:
         }[level]
         return f"<br><span style='color:{t['fg_muted']};'>{txt}</span>"
 
+    def _draw_imp_transfer(self, ax, res) -> None:
+        if not self.imp_transfer_check.isChecked() or not res.curves or res.transfer is None:
+            return
+        src, dst = self.imp_ports.pair(res)
+        start = probe_label(res.curves[src].probe)
+        end = probe_label(res.curves[dst].probe)
+        ax.loglog(res.freqs_hz, np.abs(res.transfer[:, dst, src]), lw=1.4,
+                  color=_T()["fg_muted"], ls="-.",
+                  label=f"Z[{dst + 1}, {src + 1}] {start} → {end}", zorder=3)
+
     def _replot_impedance_distributed(self, rail: str, res) -> None:
         ax = self._imp_axes
         t = _T()
         freqs = res.freqs_hz
         colors = _probe_colors(max(len(res.curves), 1))
-        self.imp_plane_label.setText(
-            f"{res.c_plane_f * 1e9:.3g} nF plane pair (from the mesh)")
+        if res.level != "lumped":
+            self.imp_plane_label.setText(
+                f"{res.c_plane_f * 1e9:.3g} nF plane pair (from the mesh)")
         shown = 0
         for k, cv in enumerate(res.curves):
             col = colors[k % len(colors)]
             ax.loglog(freqs, np.abs(cv.z), lw=1.8, color=col,
-                      label=f"|Z| at {cv.probe.name}", zorder=3)
+                      label=f"|Z| at {probe_label(cv.probe)}", zorder=3)
             shown += 1
             if self.imp_open_loop_check.isChecked():
                 zo = res.open_loop.get(cv.probe.id)
@@ -421,6 +443,9 @@ class _ImpedanceViewsMixin:
                 ax.loglog(freqs, mm, ls="--", lw=1.2, color=col, alpha=0.9,
                           label=f"target {cv.probe.target.describe()}",
                           zorder=4)
+            # On a busy rail the resonance table is the legible peak list.
+            if len(res.curves) > 3:
+                continue
             inband = [p for p in cv.peaks
                       if p.freq_hz <= cv.probe.target.f_cutoff_hz]
             for peak in sorted(inband, key=lambda p: -p.z_ohm)[:3]:
@@ -433,21 +458,20 @@ class _ImpedanceViewsMixin:
                             (peak.freq_hz, peak.z_ohm),
                             textcoords="offset points", xytext=(6, 6),
                             fontsize=7, color=t["fg"])
-        if self.imp_transfer_check.isChecked() and res.transfer is not None \
-                and res.transfer.shape[1] >= 2:
-            ax.loglog(freqs, np.abs(res.transfer[:, 0, 1]), lw=1.2,
-                      color=t["fg_muted"], ls="-.",
-                      label=f"transfer {res.curves[0].probe.name} → "
-                            f"{res.curves[1].probe.name}", zorder=3)
-        ccolors = _probe_colors(len(self._imp_compare) + 3)[3:]
+        self._draw_imp_transfer(ax, res)
+        comparisons = self._imp_compare
+        if self.imp_level_combo.currentData() == "lumped":
+            comparisons = {}
+            self._draw_compare_lumped(ax, rail, freqs)
+        ccolors = _probe_colors(len(comparisons) + 3)[3:]
         setup = self._ac_setup()
-        for k, (cid, other) in enumerate(self._imp_compare.items()):
+        for k, (cid, other) in enumerate(comparisons.items()):
             c = setup.case(cid)
             if other.curves:
                 ax.loglog(freqs, np.abs(other.curves[0].z), lw=1.2, ls="--",
                           color=ccolors[k % len(ccolors)],
                           label=f"case {c.name if c else cid} at "
-                                f"{other.curves[0].probe.name}", zorder=3)
+                                f"{probe_label(other.curves[0].probe)}", zorder=3)
         self._draw_tolerance(ax, res)
         if res.check_from_hz > freqs[0]:
             ax.axvspan(freqs[0], min(res.check_from_hz, freqs[-1]),
@@ -460,15 +484,25 @@ class _ImpedanceViewsMixin:
                                zorder=1)
         ax.set_xlabel("Frequency (Hz)")
         ax.set_ylabel("|Z| (Ω)")
-        lvl = "quasi-static" if res.level == "quasi" else "plane solve"
+        lvl = dict(_LEVELS)[res.level].split(" - ")[0].lower()
         where = ", ".join(cv.probe.name for cv in res.curves[:3])
         ax.set_title(f"PDN impedance - {rail} ({lvl}; self-impedance at "
                      f"{where}{'…' if len(res.curves) > 3 else ''}; "
                      f"case {res.case_name})", fontsize=9)
         ax.set_xlim(freqs[0], freqs[-1])
         ax.grid(True, which="both", alpha=0.25)
+        summary = self._imp_distributed_summary(res)
         if shown:
-            ax.legend(loc="upper left", fontsize=7,
+            handles, labels = ax.get_legend_handles_labels()
+            if len(labels) > 12:
+                # Prioritise the selected transfer even if many probes and
+                # individual target masks precede it.
+                keep = sorted(range(len(labels)), key=lambda i: not labels[i].startswith("Z["))
+                keep = sorted(keep[:12])
+                summary += (f"<br>Legend shows 12 of {len(labels)} traces. "
+                            "Inspect any probe in Ports and see peaks in Resonances.")
+                handles, labels = [handles[i] for i in keep], [labels[i] for i in keep]
+            ax.legend(handles, labels, loc="upper left", fontsize=7,
                       ncol=2 if len(ax.lines) > 8 else 1)
         else:
             ax.text(0.5, 0.5, "No probe lands on the plane pair - see the "
@@ -481,14 +515,14 @@ class _ImpedanceViewsMixin:
             self.imp_ztarget_label.setText(
                 plain("-" if not math.isfinite(z_t) else f"{z_t * 1e3:.4g} mΩ "
                 f"({res.curves[0].probe.name})"))
-        self.imp_summary_label.setText(self._imp_distributed_summary(res))
+        self.imp_summary_label.setText(summary)
 
     def _imp_distributed_summary(self, res) -> str:
         t = _T()
         parts = []
         for cv in res.curves:
             v = cv.verdict
-            name = _esc(cv.probe.name)
+            name = _esc(probe_label(cv.probe))
             if not v.has_target:
                 parts.append(f"<b>{name}</b>: no target set.")
             elif v.passes:
@@ -599,11 +633,19 @@ class _ImpedanceViewsMixin:
     def _imp_active_result(self):
         level = self.imp_level_combo.currentData() or "lumped"
         if level == "lumped":
-            return getattr(self, "_imp_lumped", None)
-        return self._imp_result
+            res = getattr(self, "_imp_lumped", None)
+        elif level == getattr(self, "_imp_result_level", None):
+            res = self._imp_result
+        else:
+            return None
+        return res if res is not None and res.rail == self._imp_current_rail() else None
 
     def _on_imp_view_changed(self, _i: int) -> None:
-        self._redraw_imp_secondary()
+        self.imp_summary_scroll.setVisible(self.imp_views.currentWidget() is not self.imp_ports)
+        if _i == 0 and self.imp_transfer_check.isChecked():
+            self._replot_impedance()
+        else:
+            self._redraw_imp_secondary()
 
     def _redraw_imp_secondary(self) -> None:
         idx = self.imp_views.currentIndex() if _qt_widget_alive(
@@ -616,6 +658,8 @@ class _ImpedanceViewsMixin:
             self._fill_imp_caps_view()
         elif idx == 4:
             self._redraw_imp_noise()
+        elif idx == 5:
+            self.imp_ports.set_result(self._imp_active_result())
 
     def _imp_map_freq(self) -> float:
         res = self._imp_result
@@ -638,7 +682,7 @@ class _ImpedanceViewsMixin:
         fig.clear()
         ax = self._imp_map_axes = fig.add_subplot(111)
         t = _T()
-        res = self._imp_result
+        res = self._imp_active_result()
         self.imp_map_freq_label.setText(f"{self._imp_map_freq() / 1e6:.3g} MHz")
         if res is None or res.cavity is None:
             ax.set_axis_off()
@@ -671,7 +715,7 @@ class _ImpedanceViewsMixin:
                 self._style_impedance_axes(ax, fig)
                 self._imp_map_canvas.draw_idle()
                 return
-            name = next((cv.probe.name for cv in res.curves
+            name = next((probe_label(cv.probe) for cv in res.curves
                          if cv.probe.id == pid), "")
             title = (f"|Z| from {name} at {f / 1e6:.3g} MHz "
                      f"({'plane solve' if res.level == 'plane' else 'quasi-static'}"
@@ -730,7 +774,7 @@ class _ImpedanceViewsMixin:
                         note.append("over 1.57× target")
                     if p.freq_hz > cv.probe.target.f_cutoff_hz:
                         note.append("above cut-off")
-                    rows.append((f"Peak at {cv.probe.name}",
+                    rows.append((f"Peak at {probe_label(cv.probe)}",
                                  f"{p.freq_hz / 1e6:.4g}",
                                  f"{p.z_ohm * 1e3:.3g} mΩ"
                                  + (f", Q {p.q:.2g}" if p.q else ""),
@@ -851,10 +895,10 @@ class _ImpedanceViewsMixin:
                                       worst_peak=worst)
             ax.plot(est.times_s * 1e6, -est.response_v * 1e3,
                     color=colors[k % len(colors)], lw=1.4,
-                    label=f"{cv.probe.name}: {i_step:g} A step")
+                    label=f"{probe_label(cv.probe)}: {i_step:g} A step")
             v = cv.probe.target.voltage_v
             budget = v * cv.probe.target.ripple_pct / 100.0 if v else None
-            line = (f"<b>{_esc(cv.probe.name)}</b>: {i_step:g} A step "
+            line = (f"<b>{_esc(probe_label(cv.probe))}</b>: {i_step:g} A step "
                     f"({rise * 1e9:.3g} ns) → droop "
                     f"{est.step_droop_v * 1e3:.3g} mV, recovery overshoot "
                     f"{est.step_overshoot_v * 1e3:.3g} mV")
@@ -888,16 +932,34 @@ class _ImpedanceViewsMixin:
         menu = QMenu(self)
         menu.addAction("Curves as CSV…").triggered.connect(
             lambda: self._imp_export("csv"))
-        menu.addAction("Probe impedance as Touchstone…").triggered.connect(
-            lambda: self._imp_export("touchstone"))
+        res = self._imp_active_result()
+        if res is not None and res.curves:
+            src, _ = self.imp_ports.pair(res)
+            label = probe_label(res.curves[src].probe).replace("&", "&&")
+            menu.addAction(f"Bank currents for {label} as CSV…").triggered.connect(
+                lambda: self._imp_export("banks"))
+        ts = menu.addMenu("Probe impedance as Touchstone")
+        for only_board, choices in (
+                (False, (("selected", "Each probe’s selected point"), ("plane", "PCB plane"),
+                         ("pad", "IC supply pad"), ("die", "IC die"))),
+                (True, (("plane", "PCB plane"), ("pad", "IC supply pad")))):
+            if only_board:
+                ts.addSeparator()
+            model = "Board only (no IC packages)" if only_board else "Loaded"
+            for ref, label in choices:
+                ts.addAction(f"{model} — {label}…").triggered.connect(
+                    lambda _checked=False, r=ref, b=only_board:
+                    self._imp_export("touchstone", reference_plane=r, board_only=b))
         menu.addAction("BOM change list for this case…").triggered.connect(
             lambda: self._imp_export("bom"))
         menu.addAction("Copy the summary").triggered.connect(
             lambda: self._imp_export("copy"))
         from PySide6.QtGui import QCursor
         menu.exec(QCursor.pos())
+        menu.deleteLater()
 
-    def _imp_export(self, what: str) -> None:
+    def _imp_export(self, what: str, *, reference_plane: str = "selected",
+                    board_only: bool = False) -> None:
         from pathlib import Path
 
         from fypa.acpdn import exports
@@ -938,16 +1000,34 @@ class _ImpedanceViewsMixin:
         if res is None or not res.curves:
             QMessageBox.information(self, "Export", "Nothing to export yet.")
             return
-        if what == "csv":
-            text, ext, filt = exports.curves_csv(res), ".csv", "CSV (*.csv)"
+        name = file_name(res.rail)
+        if what == "banks":
+            src, _ = self.imp_ports.pair(res)
+            name += f"-bank-currents-port-{src + 1}.csv"
+        elif what == "csv":
+            name += "-impedance.csv"
         else:
-            text, ext = exports.touchstone_z(res)
-            filt = f"Touchstone (*{ext})"
-        path, _ = QFileDialog.getSaveFileName(
-            self, "Export", f"{file_name(res.rail)}-impedance{ext}", filt)
-        if path and what == "csv":
-            Path(path).write_text(text, encoding="utf-8")
-        elif path:
-            # The port map beside it (which part each port is on) lets
-            # another tool, such as FYSA, map the ports with no setup.
-            exports.write_touchstone_z(res, path)
+            model = "board" if board_only else "loaded"
+            name += f"-{model}-{reference_plane}.s{len(res.curves)}p"
+        filt = (f"Touchstone (*.s{len(res.curves)}p)" if what == "touchstone"
+                else "CSV (*.csv)")
+        path, _ = QFileDialog.getSaveFileName(self, "Export", name, filt)
+        if not path:
+            return
+        try:
+            if what == "touchstone":
+                # Write the plane and included components into the companion map.
+                exports.write_touchstone_z(res, path, reference_plane=reference_plane,
+                                           board_only=board_only)
+            else:
+                text = (exports.bank_currents_csv(res, excite=src) if what == "banks"
+                        else exports.curves_csv(res))
+                Path(path).write_text(text, encoding="utf-8")
+        except OSError as exc:
+            QMessageBox.warning(self, "Export failed", plain(str(exc)))
+        except (ValueError, np.linalg.LinAlgError) as exc:
+            message = str(exc)
+            if what == "touchstone":
+                message += ("\nCheck that the VRM or board capacitors provide a return "
+                            "path across the sweep. Board-only exports omit die capacitance.")
+            QMessageBox.warning(self, "Export failed", plain(message))

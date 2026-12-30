@@ -1,8 +1,7 @@
 """The Impedance tab: where on the board impedance is read (probes), the
 regulator model, cases, and Z(f) at three levels of model.
 
-* **Lumped** - every element in parallel (:mod:`fypa.caploop.impedance`).
-  Instant, the same for every probe: it says nothing about *where*.
+* **Lumped** - one shared board node with individual probe packages.
 * **Quasi-static** - the plane pair's static inductance between every port
   plus its capacitance (:mod:`fypa.acpdn.cavity`): each probe gets its own
   curve. Valid below the first plane resonance.
@@ -65,6 +64,7 @@ from fypa.viewer.tabs.impedance_cases import _ImpedanceCasesMixin
 from fypa.viewer.tabs.impedance_dialogs import (
     _AcWorker, _set_combo, _TargetDialog,
 )
+from fypa.viewer.tabs.impedance_ports import ImpedancePorts, probe_label
 from fypa.viewer.tabs.impedance_views import (
     _ACCURACY, _ImpBranch,
     _ImpedanceViewsMixin, _LEVELS,
@@ -108,8 +108,8 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
         for key, label in _LEVELS:
             self.imp_level_combo.addItem(label, key)
         self.imp_level_combo.setToolTip(
-            "Lumped: every part in parallel, the same everywhere on the "
-            "rail. Quasi-static: the plane pair's inductance between every "
+            "Lumped: one board node with separate IC packages and no probe via inductance. "
+            "Quasi-static: the plane pair's inductance between every "
             "part and each probe, so each probe gets its own curve; valid "
             "below the first plane resonance. Plane solve: adds the plane "
             "pair's resonances, losses and the spatial map.")
@@ -160,8 +160,9 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
         self.imp_probe_list.setMaximumHeight(110)
         self.imp_probe_list.setToolTip(
             "Each probe is a device's power pins (or a point on the plane). "
-            "Ticked probes are plotted; each has its own target. Made from "
-            "every SINK on the rail - add, remove or edit them here.")
+            "Ticked probes and their package loads are included in the solve. "
+            "Double-click a probe to edit its target, measurement point and "
+            "package. Compare plane, pad and die in Ports.")
         self.imp_probe_list.itemChanged.connect(self._on_imp_probe_toggled)
         self.imp_probe_list.itemDoubleClicked.connect(
             lambda _i: self._on_imp_probe_target())
@@ -172,9 +173,8 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
                  "Add a probe at a device, a pin group, a pin pair or a "
                  "point."),
                 ("Remove", self._on_imp_probe_remove, "Remove the probe."),
-                ("Target…", self._on_imp_probe_target,
-                 "Edit this probe's target: flat, bands or points, cut-off, "
-                 "and the calculator.")):
+                ("Edit probe…", self._on_imp_probe_target,
+                 "Edit target, measurement point and package R, L and C.")):
             b = QPushButton(text)
             b.setToolTip(plain(tip))
             b.clicked.connect(slot)
@@ -327,8 +327,10 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
             "the VRM model contributes.")
         self.imp_open_loop_check.toggled.connect(self._replot_impedance)
         plane_layout.addWidget(self.imp_open_loop_check)
-        self.imp_transfer_check = QCheckBox("Transfer impedance between the "
-                                            "first two probes")
+        self.imp_transfer_check = QCheckBox("Overlay transfer selected in Ports")
+        self.imp_transfer_check.setToolTip(
+            "Set the excitation column and observation row in Ports. "
+            "Enable this option to include that curve in the Impedance graph.")
         self.imp_transfer_check.toggled.connect(self._replot_impedance)
         plane_layout.addWidget(self.imp_transfer_check)
         self.imp_tol_check = QCheckBox("Tolerance envelope")
@@ -378,11 +380,11 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
 
         side_wrap = QWidget()
         side_wrap.setLayout(side)
-        side_wrap.setMaximumWidth(380)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setWidget(side_wrap)
+        scroll.setMinimumWidth(min(400, max(320, side_wrap.minimumSizeHint().width() + 20)))
         scroll.setMaximumWidth(400)
         outer.addWidget(scroll)
 
@@ -541,6 +543,12 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
         self.imp_noise_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         nl.addWidget(self.imp_noise_label)
         self.imp_views.addTab(npage, "Noise")
+        self.imp_ports = ImpedancePorts(self)
+        self.imp_views.addTab(self.imp_ports, "Ports")
+        self.imp_views.setTabToolTip(
+            self.imp_views.indexOf(self.imp_ports),
+            "Inspect the transfer matrix, compare plane, pad and die, "
+            "or plot the current supplied by each capacitor bank.")
         self.imp_views.currentChanged.connect(self._on_imp_view_changed)
         right.addWidget(self.imp_views, 1)
 
@@ -549,10 +557,18 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
         self.imp_summary_label.setWordWrap(True)
         self.imp_summary_label.setTextInteractionFlags(
             Qt.TextSelectableByMouse)
-        bottom.addWidget(self.imp_summary_label, 1)
+        # A verdict for every probe must not push the plot off screen.
+        self.imp_summary_scroll = QScrollArea()
+        self.imp_summary_scroll.setFrameShape(QFrame.NoFrame)
+        self.imp_summary_scroll.setWidgetResizable(True)
+        self.imp_summary_scroll.setWidget(self.imp_summary_label)
+        self.imp_summary_scroll.setMinimumHeight(110)
+        self.imp_summary_scroll.setMaximumHeight(150)
+        bottom.addWidget(self.imp_summary_scroll, 1)
         export_btn = ChevronPushButton("Export")
-        export_btn.setToolTip("Curves as CSV, the probes' impedance matrix "
-                              "as Touchstone, or the case's BOM changes.")
+        export_btn.setToolTip("Save impedance curves or bank currents as CSV, "
+                              "a loaded or board-only Touchstone network and its "
+                              "port map, or the case's BOM changes.")
         export_btn.clicked.connect(self._on_imp_export_menu)
         bottom.addWidget(export_btn, 0, Qt.AlignTop)
         right.addLayout(bottom)
@@ -895,9 +911,7 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
         z = None
         try:
             if lumped is None or not lumped.curves:
-                from fypa.acpdn.setup import Probe
-                lumped = self._imp_lumped_analyse(
-                    rail, self._imp_case_for_run(), probes=[Probe(name=rail)])
+                lumped = self._imp_lumped_analyse(rail, self._imp_case_for_run())
             if lumped.curves:
                 z = lumped.curves[0].z
         except Exception:  # noqa: BLE001 - keep the classic curve
@@ -1015,26 +1029,40 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
 
     def _fill_imp_probe_list(self, r) -> None:
         from fypa.acpdn.setup import PORT_KIND_LABELS
+
         lst = self.imp_probe_list
+        selected = lst.currentItem().data(Qt.UserRole) if lst.currentItem() else None
         lst.blockSignals(True)
         lst.clear()
         for p in r.probes:
             item = QListWidgetItem(
-                f"{p.name}  - {p.target.describe()}")
+                f"{probe_label(p)}  - {p.target.describe()}")
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
             item.setCheckState(Qt.Checked if p.enabled else Qt.Unchecked)
             item.setData(Qt.UserRole, p.id)
             item.setToolTip(plain(PORT_KIND_LABELS.get(p.kind, p.kind)
-                            + (f": {', '.join(p.pins)}" if p.pins else "")))
+                            + (f": {', '.join(p.pins)}" if p.pins else "")
+                            + f"\nMeasure at {p.reference_plane}"
+                            + f"\nPackage {p.package_r_ohm * 1e3:g} mΩ, "
+                            + f"{p.package_l_h * 1e9:g} nH, "
+                            + f"{p.package_c_f * 1e9:g} nF"))
             lst.addItem(item)
         lst.blockSignals(False)
         if lst.count():
-            lst.setCurrentRow(0)
+            lst.setCurrentRow(next((i for i, p in enumerate(r.probes)
+                                    if p.id == selected), 0))
+        self._fill_imp_map_probes(r)
+
+    def _fill_imp_map_probes(self, r) -> None:
         combo = self.imp_map_probe
+        selected = combo.currentData()
         combo.blockSignals(True)
         combo.clear()
         for p in r.probes:
-            combo.addItem(p.name, p.id)
+            if p.enabled:
+                combo.addItem(probe_label(p), p.id)
+        if selected is not None and combo.findData(selected) >= 0:
+            combo.setCurrentIndex(combo.findData(selected))
         combo.blockSignals(False)
 
     def _fill_imp_cases(self) -> None:
@@ -1354,7 +1382,21 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
             if p.id == pid:
                 p.enabled = item.checkState() == Qt.Checked
         self._ac_setup_changed()
+        self._refresh_imp_probes(rail, toggled=True)
+
+    def _refresh_imp_probes(self, rail: str, *, toggled: bool = False) -> None:
+        """Package and port changes affect every column, including other probes."""
+        rerun = self._imp_result is not None and self.imp_level_combo.currentData() != "lumped"
+        self._imp_result = None
+        self._imp_compare = {}
+        if toggled:
+            # Avoid deleting the QListWidgetItem that emitted itemChanged.
+            self._fill_imp_map_probes(self._imp_rail_ac(rail))
+        else:
+            self._fill_imp_probe_list(self._imp_rail_ac(rail))
         self._replot_impedance()
+        if rerun:
+            self._on_imp_run()
 
     def _on_imp_probe_add(self) -> None:
         from fypa.acpdn.inputs import rail_directives
@@ -1425,9 +1467,8 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
         p.target.recompute()
         r.probes.append(p)
         self._ac_setup_changed()
-        self._fill_imp_probe_list(r)
-        self._imp_result = None
-        self._replot_impedance()
+        self._refresh_imp_probes(rail)
+        self.imp_probe_list.setCurrentRow(len(r.probes) - 1)
 
     def _on_imp_probe_remove(self) -> None:
         rail = self._imp_current_rail()
@@ -1442,9 +1483,7 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
             p.enabled = False
             r.probes = [p]
         self._ac_setup_changed()
-        self._fill_imp_probe_list(r)
-        self._imp_result = None
-        self._replot_impedance()
+        self._refresh_imp_probes(rail)
 
     def _on_imp_probe_target(self) -> None:
         p = self._imp_selected_probe()
@@ -1452,9 +1491,7 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
             return
         if _TargetDialog(self, p).exec() == QDialog.Accepted:
             self._ac_setup_changed()
-            self._fill_imp_probe_list(self._imp_rail_ac(
-                self._imp_current_rail()))
-            self._replot_impedance()
+            self._refresh_imp_probes(self._imp_current_rail())
 
     # --- VRM helpers ---------------------------------------------------------------
 
@@ -1648,8 +1685,8 @@ class _ImpedanceTabMixin(_ImpedanceCasesMixin, _ImpedanceViewsMixin):
     def _imp_lumped_analyse(self, rail: str, case, probes=None,
                             with_effect: bool = False):
         """Run the engine's lumped level for ``case`` (the active one, a
-        compared one, or None for as designed). ``probes`` defaults to the
-        rail's own; every probe reads the same curve at this level."""
+        compared one, or None for as designed). All probes share a board
+        node, but their package paths can give different self-impedances."""
         from fypa.acpdn.rail import analyse
 
         rail_ac = self._imp_rail_ac(rail)

@@ -368,6 +368,8 @@ def _impedance_cell(rail: RailReport) -> str:
         return '<td class="nolimit">-</td>'
     if not dec.analysed:
         return '<td class="nolimit">Not analysed</td>'
+    if dec.meets_target is None:
+        return '<td class="nolimit">No target</td>'
     if dec.meets_target:
         return "<td>Meets</td>"
     return f'<td class="bad">Misses @ {fmt_hz(dec.worst_f_hz)}</td>'
@@ -468,7 +470,7 @@ def _condensed(rail: RailReport) -> str:
                      f"({rail.vias_total} via"
                      f"{'s' if rail.vias_total != 1 else ''}).")
     dec = rail.decoupling
-    if dec is not None and dec.analysed:
+    if dec is not None and dec.analysed and dec.meets_target is not None:
         parts.append("Impedance meets its "
                      f"{fmt_ohm(dec.target_ohm)} target." if dec.meets_target
                      else "Impedance misses its target.")
@@ -792,6 +794,25 @@ def _sec_series(rail: RailReport, r: Report) -> str:
     return "\n".join(out)
 
 
+_PROBE_HEADINGS = ["Probe", "Point", "Via L (nH)", "Pkg R (mOhm)", "Pkg L (nH)",
+                   "Die C (nF)", "Max |Z|/target", "Verdict"]
+
+
+def _probe_rows(dec) -> list[list[str]]:
+    """Plain cells shared by both renderers. Each escapes its own markup."""
+    rows = []
+    for p in dec.probe_results:
+        ratio = p["worst_ratio"]
+        verdict = "No target"
+        if p["passes"] is not None:
+            verdict = "Meets" if p["passes"] else f'Misses from {fmt_hz(p["first_breach_hz"])}'
+        rows.append([f'{p["port"]}. {p["name"]}', p["reference_plane"],
+                     f'{p["via_l_h"] * 1e9:.4g}', f'{p["package_r_ohm"] * 1e3:.4g}',
+                     f'{p["package_l_h"] * 1e9:.4g}', f'{p["package_c_f"] * 1e9:.4g}',
+                     "-" if ratio is None else f"{ratio:.4g}", verdict])
+    return rows
+
+
 def _sec_decoupling(rail: RailReport, r: Report) -> str:
     dec = rail.decoupling
     if rail.kind != "supply" or dec is None:
@@ -803,6 +824,8 @@ def _sec_decoupling(rail: RailReport, r: Report) -> str:
         cap = (f"|Z(f)| against the {fmt_ohm(dec.target_ohm)} target up to "
                f"{fmt_hz(dec.f_max_hz)}. The shaded band is where the target "
                "is breached.")
+        if dec.probe_results:
+            cap = "Probe impedances with dashed targets where assessed. Summary uses the worst ratio."
         fig = f"<figure>{img(dec.z_png, 'Impedance plot')}<figcaption>{esc(cap)}</figcaption></figure>"
     rows = [("Capacitors on the rail", str(dec.n_caps)),
             ("Modelled", str(dec.n_modelled)),
@@ -818,7 +841,14 @@ def _sec_decoupling(rail: RailReport, r: Report) -> str:
         f'{"caution" if k == "Flagged" and dec.flagged else ""}">{esc(v)}</td></tr>'
         for k, v in rows) + "</tbody></table>")
     note = f'<p class="note">{esc(dec.tier_note)}</p>' if dec.tier_note else ""
-    return f'<div class="figs">{fig}<div>{table}{note}</div></div>'
+    out = f'<div class="figs">{fig}<div>{table}{note}</div></div>'
+    if dec.probe_results:
+        head = "".join(f"<th>{esc(h)}</th>" for h in _PROBE_HEADINGS)
+        body = "".join("<tr>" + "".join(f"<td>{esc(v)}</td>" for v in row) + "</tr>"
+                       for row in _probe_rows(dec))
+        out += (f'<div class="scroll"><table><thead><tr>{head}</tr></thead>'
+                f'<tbody>{body}</tbody></table></div>')
+    return out
 
 
 def _sec_thermal(rail: RailReport, r: Report) -> str:

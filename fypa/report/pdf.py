@@ -425,6 +425,8 @@ class _Builder:
                 imp = "-"
             elif not dec.analysed:
                 imp = "Not analysed"
+            elif dec.meets_target is None:
+                imp = "No target"
             elif dec.meets_target:
                 imp = "Meets"
             else:
@@ -697,6 +699,8 @@ class _Builder:
         out = []
         fig = self.captioned(
             dec.z_png,
+            "Probe impedances with dashed targets where assessed. Summary uses the worst ratio."
+            if dec.probe_results else
             f"|Z(f)| against the {H.fmt_ohm(dec.target_ohm)} target up to "
             f"{H.fmt_hz(dec.f_max_hz)}. The shaded band is where the target "
             "is breached.", FRAME_W * 0.8, 90 * mm)
@@ -714,6 +718,10 @@ class _Builder:
         out.append(self.kv_table(rows, 45 * mm))
         if dec.tier_note:
             out.append(self.note(dec.tier_note))
+        if dec.probe_results:
+            out.append(self.table(
+                H._PROBE_HEADINGS, [[e(v) for v in row] for row in H._probe_rows(dec)],
+                [18, 8, 10, 12, 10, 10, 13, 19], right={2, 3, 4, 5, 6}, compact=True))
         return out
 
     def sec_thermal(self, rail: RailReport) -> list:

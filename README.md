@@ -300,6 +300,14 @@ pickle from `solve` works too. `--level quasi|plane` gives the plane-pair
 model with position-dependent transfer impedance, `--case` a saved AC impedance case.
 Omit `--rail` to list the rails.
 
+The default export uses each probe's saved reference point with all die
+capacitors connected. Keep the matching `.ports.json` beside the file for
+FYSA. To attach IC models in another tool, export the board at the pads
+with `--board-only` or at the planes with `--board-only --reference-plane plane`.
+Use `--reference-plane plane|pad|die` alone for a loaded network with all
+ports at the same point. For bank currents at the saved points, use
+`--bank-currents banks.csv --excite-port 2` (ports start at 1).
+
 A lone Altium `.PcbDoc` is accepted in place of the `.PrjPcb` when you
 don't have the project (board only: no schematic `PDN_*` parameters or
 assembly variants - FYPA logs what is missing and names the project if it

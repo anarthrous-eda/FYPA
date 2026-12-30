@@ -235,6 +235,7 @@ class DecouplingResult:
     # Appendix rows: designator, C (F), package, L best (nH), flags.
     cap_rows: list[dict] = field(default_factory=list)
     z_png: bytes | None = None
+    probe_results: list[dict] = field(default_factory=list)
 
 
 @dataclass

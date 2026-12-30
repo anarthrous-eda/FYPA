@@ -1345,6 +1345,22 @@ Across 600 points from 1 MHz to 2 GHz the two curves differ by at most
 | (2,1) | 1880.58 MHz | 1881.92 MHz | -0.07 % |
 | (3,0) | 2164.90 MHz | 2168.59 MHz | -0.17 % |
 
+### Package and die loading at multiple ports
+
+[test_acpdn_joint.py](../tests/test_acpdn_joint.py) uses a 10 milliohm
+rail with one die behind 350 pH and a second probe at the board. At
+100 MHz the transfer magnitude is 10 milliohms with no die capacitance
+and 0.375030 milliohms with 200 nF. The expected complex transfer is
+`R / (1 + s C (R + s L))`, with `s = j 2 pi f`. The test checks both
+directions, both self terms and the exported file.
+
+A separate eight-node circuit includes three packages on two linked board
+nodes. The tests compare all complex entries and die currents against a
+direct nodal solve at mixed and uniform reference points. They also cover
+coincident plane connections, an ideal series resonance, capacitor removal
+and regulator disconnection. These checks verify the circuit equations.
+They do not establish the accuracy of a particular device's package data.
+
 ### Transfer impedance between the two ports
 
 Reference: the cavity double sum over 120 x 120 modes with the same loss

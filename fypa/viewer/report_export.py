@@ -278,7 +278,6 @@ class _ReportExportMixin:
         """``(results by rail, note)`` from the Capacitors / Impedance tabs'
         data. GUI thread: the impedance model reads the Impedance tab's
         plane-capacitance checkbox."""
-        from fypa.report.figures import impedance_png
         from fypa.report.model import DecouplingResult
 
         rows = getattr(self, "_caps_rows_cache", None) or []
@@ -296,24 +295,21 @@ class _ReportExportMixin:
         for rail in self._impedance_rails():
             rail_rows = [r for r in rows if r["rail"] == rail]
             try:
-                res = self._compute_rail_impedance(rail)
+                active = getattr(self, "_imp_active_result", lambda: None)()
+                if active is None or active.rail != rail:
+                    run = getattr(self, "_imp_lumped_analyse", None)
+                    active = run(rail, self._imp_case_for_run()) if run else None
+                if active is not None and active.curves:
+                    from fypa.report.impedance import probe_summary
+                    dec = probe_summary(active)
+                else:
+                    dec = _classic_impedance(self._compute_rail_impedance(rail))
             except Exception:
                 log.warning("Impedance for %s failed in the report", rail,
                             exc_info=True)
+                out[rail] = DecouplingResult(analysed=False, flag_missing=True,
+                                              reason="Could not compute the rail impedance.")
                 continue
-            f = res.freqs_hz
-            z = res.z_mag
-            f_max = res.target.f_max_hz
-            band = f <= f_max
-            worst = None
-            if band.any():
-                i = int(np.argmax(np.where(band, z, -np.inf)))
-                worst = (float(f[i]), float(z[i]))
-            meets = res.meets_target()
-            target = res.target.z_target_ohm
-            peak = res.worst_peak
-            shown = worst if not meets else (
-                (peak.freq_hz, peak.z_ohm) if peak else None)
             cap_rows, flagged, under = [], [], 0
             for r in rail_rows:
                 l_best = self._cap_l_best_nh(r)
@@ -335,75 +331,24 @@ class _ReportExportMixin:
                         f"loop L {l_best:.2g} nH")
                     flagged.append((r["designator"], why, l_best))
             summary = rollup.get(rail)
-            z_png = impedance_png(f, z, target if math.isfinite(target)
-                                  else None, f_max, shown)
-            probe_png = getattr(self, "_report_probe_png", None)
-            if probe_png is not None:
-                z_png = probe_png(rail) or z_png
-            probe_note = getattr(self, "_report_probe_note", None)
-            rail_note = tier_note + (probe_note(rail) if probe_note else "")
-            out[rail] = DecouplingResult(
-                analysed=True,
-                target_ohm=target if math.isfinite(target) else None,
-                f_max_hz=f_max, meets_target=meets,
-                worst_z_ohm=worst[1] if worst else None,
-                worst_f_hz=worst[0] if worst else None,
-                reached_hz=None if meets else res.reached_frequency_hz(),
-                n_caps=len(rail_rows), n_modelled=len(res.branches),
-                n_under_1nh=under,
-                parallel_l_nh=(summary.parallel_h * 1e9
-                               if summary is not None
-                               and getattr(summary, "parallel_h", None)
-                               else None),
-                tier_note=rail_note, flagged=flagged,
-                skipped=list(res.skipped), cap_rows=cap_rows,
-                z_png=z_png,
-            )
+            dec.n_caps = len(rail_rows)
+            dec.n_under_1nh = under
+            if summary is not None and getattr(summary, "parallel_h", None):
+                dec.parallel_l_nh = summary.parallel_h * 1e9
+            dec.tier_note = (tier_note + " " + dec.tier_note).strip()
+            dec.flagged = flagged
+            dec.cap_rows = cap_rows
+            out[rail] = dec
         return out, ""
 
     def _report_probe_png(self, rail: str) -> bytes | None:
-        """The per-probe figure of the last quasi-static or plane run on
-        this rail (each probe with its own target), else None."""
-        res = getattr(self, "_imp_result", None)
-        if res is None or res.rail != rail or res.level == "lumped" \
-                or not res.curves:
-            return None
-        from fypa.report.figures import impedance_probes_png
-        lvl = "plane solve" if res.level == "plane" else "quasi-static"
-        try:
-            return impedance_probes_png(
-                res.freqs_hz,
-                [(cv.probe.name, np.abs(cv.z), cv.mask) for cv in res.curves],
-                title=f"{rail} - {lvl}, case {res.case_name}")
-        except Exception:  # noqa: BLE001 - the lumped figure stands in
-            log.warning("Per-probe report figure failed", exc_info=True)
-            return None
+        """Plot the current joint result only if it belongs to this rail."""
+        from fypa.report.impedance import probe_summary
 
-    def _report_probe_note(self, rail: str) -> str:
-        """The per-probe verdicts of the last quasi-static or plane run on
-        this rail, for the report (the plot above is the lumped model)."""
-        res = getattr(self, "_imp_result", None)
-        if res is None or res.rail != rail or res.level == "lumped":
-            return ""
-        lvl = "plane solve" if res.level == "plane" else "quasi-static"
-        parts = []
-        for cv in res.curves:
-            v = cv.verdict
-            if not v.has_target:
-                parts.append(f"{cv.probe.name}: no target")
-            elif v.passes:
-                parts.append(f"{cv.probe.name}: meets target to "
-                             f"{cv.probe.target.f_cutoff_hz / 1e6:.3g} MHz")
-            else:
-                parts.append(f"{cv.probe.name}: misses target from "
-                             f"{(v.first_breach_hz or 0) / 1e6:.3g} MHz "
-                             f"({v.worst_ratio:.2f}x at worst)")
-        extra = ""
-        if res.level == "plane" and res.modes:
-            extra = (f" First plane resonance "
-                     f"{res.modes[0][0] / 1e6:.3g} MHz.")
-        return (f" Per-probe impedance ({lvl}, case {res.case_name}): "
-                + "; ".join(parts) + "." + extra)
+        res = self._imp_active_result()
+        if res is None or res.rail != rail or not res.curves:
+            return None
+        return probe_summary(res).z_png
 
     def _write_report(self, path: Path, fmt: str, settings: ReportSettings,
                       decoupling, decoupling_note: str, json_sidecar: bool,
@@ -467,3 +412,28 @@ class _ReportExportMixin:
             self, _work, _ok, _fail, title="Generate Report",
             label="Building the design report…\n"
                   "Sampling the solution and drawing the figures.")
+
+
+def _classic_impedance(res):
+    """Single-curve fallback for viewers with no AC probe setup."""
+    from fypa.report.figures import impedance_png
+    from fypa.report.model import DecouplingResult
+
+    f, z = res.freqs_hz, res.z_mag
+    f_max = res.target.f_max_hz
+    band = f <= f_max
+    worst = None
+    if band.any():
+        i = int(np.argmax(np.where(band, z, -np.inf)))
+        worst = (float(f[i]), float(z[i]))
+    meets = res.meets_target()
+    target = res.target.z_target_ohm
+    target = target if math.isfinite(target) else None
+    peak = res.worst_peak
+    shown = worst if not meets else ((peak.freq_hz, peak.z_ohm) if peak else None)
+    return DecouplingResult(
+        analysed=True, target_ohm=target, f_max_hz=f_max, meets_target=meets,
+        worst_z_ohm=worst[1] if worst else None, worst_f_hz=worst[0] if worst else None,
+        reached_hz=None if meets else res.reached_frequency_hz(),
+        n_modelled=len(res.branches), skipped=list(res.skipped),
+        z_png=impedance_png(f, z, target, f_max, shown))

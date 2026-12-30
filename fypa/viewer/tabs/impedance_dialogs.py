@@ -24,7 +24,9 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
+    QWidget,
 )
 
 from fypa.viewer.numeric import _numeric_validator
@@ -240,8 +242,13 @@ class _TargetDialog(QDialog):
         self._viewer = viewer
         self._probe = probe
         m = probe.target
-        self.setWindowTitle(f"Target - {probe.name}")
-        lay = QVBoxLayout(self)
+        self.setWindowTitle(f"Probe settings — {probe.name}")
+        outer = QVBoxLayout(self)
+        tabs = QTabWidget()
+        outer.addWidget(tabs)
+        target = QWidget()
+        tabs.addTab(target, "Target")
+        lay = QVBoxLayout(target)
         form = QFormLayout()
         self.kind = QComboBox()
         self.kind.addItem("Flat", "flat")
@@ -299,19 +306,42 @@ class _TargetDialog(QDialog):
         load = QPushButton("Load points from CSV…")
         load.clicked.connect(self._load_csv)
         lay.addWidget(load)
-        pkg = QFormLayout()
+        package = QWidget()
+        tabs.addTab(package, "Measurement and package")
+        pkg = QFormLayout(package)
+        self.plane = QComboBox()
+        self.plane.addItem("PCB plane", "plane")
+        self.plane.addItem("IC supply pad", "pad")
+        self.plane.addItem("IC die", "die")
+        self.plane.setCurrentIndex(self.plane.findData(probe.reference_plane))
+        pkg.addRow("Measure at", self.plane)
+        note = QLabel(
+            "The selected point sets the target check and load injection. "
+            "The pad includes the via path in distributed models. Lumped omits "
+            "the probe via inductance. The die is beyond the package "
+            "resistance and inductance. The die capacitance loads the whole "
+            "rail at all three measurement points.")
+        note.setWordWrap(True)
+        pkg.addRow(note)
+        self.pkg_r = _edit(probe.package_r_ohm * 1e3,
+                           "IC package series resistance (mΩ), optional")
         self.pkg_l = _edit(probe.package_l_h * 1e9,
                            "IC package series inductance (nH), optional")
         self.pkg_c = _edit(probe.package_c_f * 1e9,
                            "On-package / die capacitance (nF), optional")
+        pkg.addRow("Package R (mΩ)", self.pkg_r)
         pkg.addRow("Package L (nH)", self.pkg_l)
         pkg.addRow("Package / die C (nF)", self.pkg_c)
-        lay.addLayout(pkg)
+        tip = QLabel(
+            "Enter each physical package once. Set unused values to zero. "
+            "Use Ports to compare all three points without adding probes.")
+        tip.setWordWrap(True)
+        pkg.addRow(tip)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self._accept)
         bb.rejected.connect(self.reject)
-        lay.addWidget(bb)
-        self.resize(460, 620)
+        outer.addWidget(bb)
+        self.resize(470, 550)
 
     def _num(self, e) -> float:
         return self._viewer._parse_settings_value(e.text())
@@ -368,8 +398,11 @@ class _TargetDialog(QDialog):
             dc = self._num(self.dc)
             z = self._num(self.z) * 1e-3
             cut = self._num(self.cut) * 1e6
+            pkg_r = self._num(self.pkg_r) * 1e-3
             pkg_l = self._num(self.pkg_l) * 1e-9
             pkg_c = self._num(self.pkg_c) * 1e-9
+            if any(not math.isfinite(x) or x < 0 for x in (pkg_r, pkg_l, pkg_c)):
+                raise ValueError("Package R, L and C must be finite and non-negative.")
         except ValueError as e:
             QMessageBox.warning(self, "Invalid value", plain(str(e)))
             return
@@ -404,6 +437,8 @@ class _TargetDialog(QDialog):
         m.derived = math.isfinite(calc) and abs(calc - z) <= 1e-9 * max(
             calc, 1e-12) * 1e3
         m.z_ohm = z if z > 0 else math.inf
+        self._probe.reference_plane = self.plane.currentData()
+        self._probe.package_r_ohm = pkg_r
         self._probe.package_l_h = pkg_l
         self._probe.package_c_f = pkg_c
         self._probe.auto = False
