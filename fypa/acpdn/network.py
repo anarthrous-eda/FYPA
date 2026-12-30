@@ -107,31 +107,39 @@ def port_branch_impedance(branches: list[Branch], n_ports: int,
     return {p: 1.0 / yy for p, yy in y.items()}
 
 
-def _admittance_matrix(branches: list[Branch], n_ports: int,
-                       omega: np.ndarray) -> np.ndarray:
+def _link_impedances(branches: list[Branch], omega: np.ndarray
+                    ) -> dict[tuple[int, int], np.ndarray]:
+    """Combine parallel links so a cluster of vias costs one unknown."""
+    links = {}
+    for b in branches:
+        if b.port2 < 0 or b.port == b.port2:
+            continue
+        zb = b.impedance(omega)
+        if zb is None:
+            continue
+        key = (min(b.port, b.port2), max(b.port, b.port2))
+        if key in links:
+            old = links[key]
+            with np.errstate(divide="ignore", invalid="ignore"):
+                zb = np.where((old == 0) | (zb == 0), 0., old * zb / (old + zb))
+        links[key] = zb
+    return links
+
+
+def _admittance_matrix(shunts, links, sel) -> np.ndarray:
     """(F, n, n) admittance stamped by every branch: shunt branches on the
     diagonal, series elements as the usual two-terminal stamp."""
-    w = np.asarray(omega)
-    yb = np.zeros((w.size, n_ports, n_ports), dtype=np.complex128)
+    nf, n_ports = shunts[sel].shape
+    yb = np.zeros((nf, n_ports, n_ports), dtype=np.complex128)
     idx = np.arange(n_ports)
-    yb[:, idx, idx] = _admittance_vector(branches, n_ports, w)
-    for b in branches:
-        if b.port2 < 0:
-            continue
-        z = b.impedance(w)
-        if z is None:
-            continue
-        y = 1.0 / z
-        a, c = b.port, b.port2
+    yb[:, idx, idx] = shunts[sel]
+    for (a, c), z in links.items():
+        y = 1.0 / z[sel]
         yb[:, a, a] += y
         yb[:, c, c] += y
         yb[:, a, c] -= y
         yb[:, c, a] -= y
     return yb
-
-
-def _has_series(branches: list[Branch]) -> bool:
-    return any(b.port2 >= 0 for b in branches)
 
 
 def _admittance_vector(branches: list[Branch], n_ports: int,
@@ -202,32 +210,81 @@ class SeriesModel:
         return m
 
 
+def _strong_links(z, links):
+    """Frequencies where a link's admittance would swamp the identity in
+    I + ZY. The ratio compares its impedance with the impedance on either
+    side. At 1e7 even roundoff can already cost seven decimal digits."""
+    strong = np.zeros(len(z), dtype=bool)
+    for (a, b), zb in links.items():
+        end = np.maximum(abs(z[:, a, a]), abs(z[:, b, b]))
+        strong |= end >= 1e7 * abs(zb)
+    return strong
+
+
+def _linked_currents(z, shunts, links, pp, sel):
+    """Solve for net plane currents I and link currents J without dividing
+    by tiny link impedances. B is the incidence of the links, Y the shunt
+    admittance diagonal, D the link impedances and E the port excitations.
+
+        (1 + Y Z) I + B J = E
+           B.T Z I - D J = 0
+
+    Only ill-conditioned parts of a sweep need the extra unknowns.
+    """
+    z = z[sel]
+    n = z.shape[1]
+    m = n + len(links)
+    eye = np.eye(m, dtype=complex)
+    a = np.zeros((len(z), m, m), dtype=complex)
+    a[:, :n, :n] = eye[:n, :n] + shunts[sel, :, None] * z
+    for k, ((left, right), zb) in enumerate(links.items(), n):
+        a[:, left, k] = 1.
+        a[:, right, k] = -1.
+        a[:, k, :n] = z[:, left, :] - z[:, right, :]
+        a[:, k, k] = -zb[sel]
+    return np.linalg.solve(a, eye[:, pp])[:, :n, :]
+
+
 def reduce_to_probes(z: np.ndarray, branches: list[Branch],
                      probe_ports: list[int], omega: np.ndarray,
-                     chunk: int = 32) -> np.ndarray:
+                     chunk: int = 32, *, observe=None) -> np.ndarray:
     """(F, P, P) impedance at the probe ports with every branch attached.
 
     The branches load the network as shunt admittances ``Y_b``:
     ``V = Z (I_ext − Y_b V)``, so ``Z_loaded = (1 + Z·Y_b)⁻¹ Z``, of which
     only the probe columns are solved for. A branch sitting on a probe port
-    is handled by the same expression."""
+    is handled by the same expression. Optional observe(slice, volts)
+    consumes all node voltages for these excitations, in bounded chunks."""
     f_n, n, _ = z.shape
     pp = np.asarray(probe_ports, dtype=np.int64)
     out = np.empty((f_n, pp.size, pp.size), dtype=np.complex128)
     eye = np.eye(n, dtype=np.complex128)
-    series = _has_series(branches)
-    if series:
-        ybm = _admittance_matrix(branches, n, omega)
-    else:
-        yb = _admittance_vector(branches, n, omega)
-    for s in range(0, f_n, chunk):
-        e = min(s + chunk, f_n)
-        if series:
-            a = eye[None, :, :] + z[s:e] @ ybm[s:e]
-        else:
-            a = eye[None, :, :] + z[s:e] * yb[s:e, None, :]
-        x = np.linalg.solve(a, z[s:e][:, :, pp])
-        out[s:e] = x[:, pp, :]
+    links = _link_impedances(branches, omega)
+    yb = _admittance_vector(branches, n, omega)
+    strong = _strong_links(z, links)
+    # Split at changes in conditioning so the solution is independent of
+    # chunk size. Shrink batches with extra unknowns to bound peak memory.
+    cuts = [0, *(np.flatnonzero(strong[:-1] != strong[1:]) + 1), f_n]
+    for start, stop in zip(cuts, cuts[1:]):
+        if stop == start:
+            continue
+        step = chunk
+        if strong[start]:
+            step = max(1, chunk * n**2 // (n + len(links))**2)
+        for s in range(start, stop, step):
+            e = min(s + step, stop)
+            sel = slice(s, e)
+            if strong[start]:
+                x = z[sel] @ _linked_currents(z, yb, links, pp, sel)
+            else:
+                if links:
+                    a = eye + z[sel] @ _admittance_matrix(yb, links, sel)
+                else:
+                    a = eye + z[sel] * yb[sel, None, :]
+                x = np.linalg.solve(a, z[sel][:, :, pp])
+            out[sel] = x[:, pp, :]
+            if observe is not None:
+                observe(sel, x)
     return out
 
 
@@ -241,16 +298,22 @@ def reduce_fixed(z: np.ndarray, fixed: list[Branch], keep: list[int],
     kk = np.asarray(keep, dtype=np.int64)
     if not fixed:
         return z[:, kk][:, :, kk].copy()
-    f_n, n, _ = z.shape
-    out = np.empty((f_n, kk.size, kk.size), dtype=np.complex128)
-    eye = np.eye(n, dtype=np.complex128)
-    ybm = _admittance_matrix(fixed, n, omega)
-    for s in range(0, f_n, chunk):
-        e = min(s + chunk, f_n)
-        a = eye[None, :, :] + z[s:e] @ ybm[s:e]
-        x = np.linalg.solve(a, z[s:e][:, :, kk])
-        out[s:e] = x[:, kk, :]
-    return out
+    return reduce_to_probes(z, fixed, keep, omega, chunk)
+
+
+def probe_currents(z_one: np.ndarray, branches: list[Branch],
+                   probe_ports: list[int] | np.ndarray, omega_one: float) -> np.ndarray:
+    """Net bare-plane currents for one ampere at each probe in turn."""
+    w = np.asarray([omega_one])
+    pp = np.asarray(probe_ports, dtype=np.int64)
+    n = z_one.shape[0]
+    yb = _admittance_vector(branches, n, w)
+    links = _link_impedances(branches, w)
+    if _strong_links(z_one[None], links)[0]:
+        return _linked_currents(z_one[None], yb, links, pp, slice(None))[0]
+    y = _admittance_matrix(yb, links, slice(None))[0]
+    eye = np.eye(n)
+    return np.linalg.solve(eye + y @ z_one, eye[:, pp])
 
 
 def branch_currents(z_one: np.ndarray, branches: list[Branch],
@@ -259,13 +322,7 @@ def branch_currents(z_one: np.ndarray, branches: list[Branch],
     """Net port current vector (A) at one frequency for ``i_probe`` injected
     at ``probe_port``: the injection minus what flows into every branch.
     Feeds :meth:`CavityModel.node_voltages` for maps."""
-    n = z_one.shape[0]
-    ybm = _admittance_matrix(branches, n, np.asarray([omega_one]))[0]
-    a = np.eye(n, dtype=np.complex128) + z_one @ ybm
-    ext = np.zeros(n, dtype=np.complex128)
-    ext[probe_port] = i_probe
-    v = np.linalg.solve(a, z_one @ ext)
-    return ext - ybm @ v
+    return i_probe * probe_currents(z_one, branches, [probe_port], omega_one)[:, 0]
 
 
 def series_package(z: np.ndarray, omega: np.ndarray, l_h: float,
