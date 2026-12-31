@@ -322,8 +322,10 @@ git push origin :refs/tags/v1.8.0  # remote
 ## The latest-commit build
 
 [`latest-commit.yml`](../.github/workflows/latest-commit.yml) builds every push
-to `main` that changes more than documentation, after ruff, `ty` and pytest
-pass. People who chose the *Latest commit* channel in FYPA are offered it.
+to `main` that changes more than documentation. It doesn't repeat the checks and
+tests: it makes the build while `ci.yml` runs, then waits for that to pass on the
+same commit ([`packaging/ci_passed.py`](../packaging/ci_passed.py)). Without a pass
+nothing is published. Only the SpaceMouse tests, which CI skips, run here. People who chose the *Latest commit* channel in FYPA are offered it.
 
 There is only ever **one** such release: a pre-release tagged `latest-commit`,
 which each build replaces. Velopack reads a repository's ten newest releases

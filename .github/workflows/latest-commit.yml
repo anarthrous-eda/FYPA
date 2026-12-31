@@ -18,6 +18,8 @@ on:
 # publish runs none of it.
 permissions:
   contents: read
+  # Needed to see whether CI passed on this commit.
+  actions: read
 
 jobs:
   build:
@@ -53,16 +55,9 @@ jobs:
         # PyInstaller, the spacemouse extra ships pynavlib in the bundle.
         run: uv sync --group build --extra spacemouse
 
-      # The same checks as ci.yml, whose result this workflow can't wait for.
-      - name: Lint (ruff)
-        run: uv run ruff check .
-
-      - name: Type check (ty)
-        run: uv run ty check
-
-      - name: Test (pytest)
-        timeout-minutes: 30
-        run: uv run pytest
+      - name: Test what CI skips (SpaceMouse)
+        # CI does not install the spacemouse extra, so it skips these.
+        run: uv run pytest tests/test_spacemouse_nav.py
 
       - name: Stamp version from the commit
         id: version
@@ -76,6 +71,15 @@ jobs:
 
       - name: Create zip
         run: Compress-Archive -Path dist/FYPA -DestinationPath dist/FYPA.zip
+
+      - name: Wait for CI to pass on this commit
+        # ci.yml started on the same push and runs the checks and tests, so they
+        # are not repeated here. Anything but a pass fails this job, and then
+        # nothing is published. Last, so that the build is made meanwhile.
+        timeout-minutes: 50
+        run: uv run python packaging/ci_passed.py --required
+        env:
+          GH_TOKEN: ${{ github.token }}
 
       - name: Hand the build to the publish job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -132,6 +136,13 @@ jobs:
           $old = gh release list --limit 100 --json tagName --jq '.[] | select(.tagName == "latest-commit") | .tagName'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ($old) {
+            # Re-running an old build must not put it in place of a newer one.
+            $status = gh api "repos/$env:GH_REPO/compare/latest-commit...$env:GITHUB_SHA" --jq .status
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            if ($status -eq 'behind') {
+              "::error::The published build is of a newer commit, so it stays."
+              exit 1
+            }
             gh release delete latest-commit --cleanup-tag --yes
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }

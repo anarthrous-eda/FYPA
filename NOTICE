@@ -117,6 +117,10 @@ FYTA viewer and importer adaptations
   .github/workflows/ci.yml, which share the tests out over parallel jobs.
 * From FYTA (CuTree Designs, AGPL-3.0-or-later) at 62be4d8: the fixture
   _without_the_test_runners_threads in tests/test_update_ui.py.
+* From FYTA (CuTree Designs, AGPL-3.0-or-later) at b2ab0a4:
+  packaging/ci_passed.py, tests/test_ci_passed.py and, in
+  .github/workflows/latest-commit.yml, the wait for CI and the check that an
+  older commit does not replace a newer one.
 
 --------------------------------------------------------------------------------
 allegro-brd-decoder 0.1.0 - Cadence Allegro .brd reader

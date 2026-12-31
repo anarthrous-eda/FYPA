@@ -152,6 +152,9 @@ def test_only_the_publishing_job_may_write(name):
         assert "!cancelled() && github.event_name == 'push' && needs.build.result == 'success'" in publish
     else:
         assert "needs: build" in publish
+        # Nothing reaches the publishing job without a CI pass on the commit.
+        assert "actions: read" in build
+        assert build.index("ci_passed.py --required") < build.index("actions/upload-artifact")
     assert "concurrency:" in build
 
 
