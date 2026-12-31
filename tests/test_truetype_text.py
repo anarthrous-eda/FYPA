@@ -17,8 +17,18 @@ def _qapp():
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     if sys.platform == "win32":
         os.environ.setdefault("QT_QPA_FONTDIR", r"C:\Windows\Fonts")
+    from PySide6.QtGui import QFontDatabase
     from PySide6.QtWidgets import QApplication
-    yield QApplication.instance() or QApplication([])
+    app = QApplication.instance() or QApplication([])
+    # The folder above is not read again once Qt has looked for its fonts, and off
+    # screen it then has none: every letter is an empty box. So hand it Arial,
+    # whichever test file this process ran before.
+    arial = -1
+    if sys.platform == "win32":
+        arial = QFontDatabase.addApplicationFont(r"C:\Windows\Fonts\arial.ttf")
+    yield app
+    if arial != -1:
+        QFontDatabase.removeApplicationFont(arial)
 
 
 def _rec(**kw):
