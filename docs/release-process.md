@@ -196,6 +196,11 @@ days. `github.md` is the page summary with a link to the full comparison.
 upgrade instructions first. A manual preview neither builds nor publishes.
 The separate `latest-commit` workflow keeps its own build notice.
 
+GitHub and the update window use the same emoji headings. The generator
+asks for British English, short labels and a single warning for each shared
+limitation. The update window shows every upgrade step, then up to four
+highlights from different areas. It omits empty sections and Markdown.
+
 To preview locally from a full checkout with tags, run
 
 ```sh

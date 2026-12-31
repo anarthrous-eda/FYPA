@@ -28,8 +28,11 @@ def _step(name):
     ("ai", False, 1),
 ])
 def test_release_page_and_updater(tmp_path, mode, downloaded, api_status):
-    page_text = "## Highlights\n\nNew layout checks $(throw 'executed')"
-    updater_text = "Short update — layout checks $(throw 'executed')"
+    title = "🚀 What's new in FYPA v1.5.0"
+    page_text = (f"## {title}\n\n### ⚠️ Before you upgrade\n\n- **Settings**: Save a copy.\n\n"
+                 "### ✨ New features\n\n- **Layout checks**: New checks $(throw 'executed')")
+    updater_text = (f"{title}\n\n⚠️ Before you upgrade\n- Settings: Save a copy.\n\n"
+                    "✨ New features\n- Layout checks: Short update $(throw 'executed')")
     if downloaded:
         files = tmp_path / "summaries"
         files.mkdir()

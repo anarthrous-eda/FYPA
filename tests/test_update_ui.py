@@ -90,6 +90,18 @@ def test_prompt_shows_what_and_how_big(ui):
     assert prompt.choice == ui.LATER
 
 
+def test_update_prompt_preserves_emoji_headings(ui):
+    notes = ("🚀 What's new in FYPA v2.0.0\n\n"
+             "⚠️ Before you upgrade\n- Settings: Save a copy.\n\n"
+             "✨ New features\n- Layout checks: Check board geometry.\n\n"
+             "🔧 Improvements\n- Reports: Choose the output folder.\n\n"
+             "🐛 Fixes\n- Imports: Keep layer names.\n\n"
+             "📚 Examples and tutorials\n- Boards: Try the new example.")
+    update = updates.Update("2.0.0", "1.0.0", False, 1, notes)
+    prompt = ui.UpdatePrompt(None, update, updates.CHANNELS["stable"])
+    assert prompt.notes.toPlainText() == notes
+
+
 def test_release_notes_are_text_only(ui):
     evil = "<img src='file://server/x'><a href='http://x'>go</a>\n![i](file:///c:/x)"
     prompt = ui.UpdatePrompt(None, updates.Update("<b>2</b>", "1", False, 1, evil),

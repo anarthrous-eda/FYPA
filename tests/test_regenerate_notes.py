@@ -95,7 +95,9 @@ def test_preview_all_reviewed_pages(notes, monkeypatch, tmp_path):
     for record, row in zip(plan["releases"], rows, strict=True):
         tag, body = row["tag_name"], row["body"]
         page = (notes.REVIEWED / f"{tag}.md").read_text(encoding="utf-8").strip()
-        assert page.startswith(f"## What's new in FYPA {tag}\n") and "\n### " in page
+        assert page.startswith(f"## 🚀 What's new in FYPA {tag}\n")
+        headings = {line for line in page.splitlines() if line.startswith("### ")}
+        assert headings and headings <= {notes.section_heading(name) for name in notes.SECTIONS}
         bullets = [line for line in page.splitlines() if line.startswith("- ")]
         assert bullets and all(re.match(r"- \*\*[^*]+\*\*: \S", line) for line in bullets), tag
         assert page.endswith(f"]({body.split()[-1]})") and page in summary
@@ -103,6 +105,25 @@ def test_preview_all_reviewed_pages(notes, monkeypatch, tmp_path):
         assert record == {"id": row["id"], "tag": tag, "before": body, "after": expected}
         assert (out / "backup" / f"{tag}.md").read_bytes() == body.encode()
         assert (out / "preview" / f"{tag}.md").read_bytes() == expected.encode()
+        assert notes.splice(expected, page, tag, REPO) == expected
+
+
+def test_legacy_reviewed_headings_are_upgraded_once(notes, monkeypatch, tmp_path):
+    tag = "v1.1.0"
+    title = f"## What's new in FYPA {tag}"
+    text = f"- **Downloads**: Use the installer.\n\n[Full changelog]({BASE}/compare/v1.0.0...{tag})\n"
+    legacy = f"{title}\n\n### Improvements\n\n{text}"
+    updated = f"## 🚀 What's new in FYPA {tag}\n\n### 🔧 Improvements\n\n{text}"
+    monkeypatch.setattr(notes, "REVIEWED", tmp_path)
+    for page in (legacy, updated):
+        (tmp_path / f"{tag}.md").write_text(page, encoding="utf-8")
+        assert notes.summary(tag, REPO, "reviewed", "") == updated
+    credits = f"\r\n\r\n## New Contributors\r\n* @user in {BASE}/pull/9"
+    original = HEADER + LINK + credits + FOOTER
+    marked = notes.splice(original, legacy, tag, REPO)
+    after = notes.splice(marked, updated, tag, REPO)
+    assert after == notes.splice(original, updated, tag, REPO)
+    assert after.startswith(HEADER) and after.endswith(credits + FOOTER)
 
 
 def test_only_the_changelog_changes_and_repeated_edits_are_stable(notes):
@@ -147,6 +168,7 @@ def test_ambiguous_or_unsafe_descriptions_are_rejected(notes):
     start, end = notes.START, notes.END
     for old in ("Custom release", LINK + "\n" + LINK, LINK.replace(REPO, "other/FYPA"),
                 LINK.replace("v1.1.0", "v1.2.0"), "## What's new in FYPA v1.1.0\n" + LINK,
+                "## 🚀 What's new in FYPA v1.1.0\n" + LINK,
                 start + LINK, end + LINK, end + start, start + start + end, start + end + end,
                 start + HEADER + end, start + "/releases/download/v1.1.0/file" + end):
         with pytest.raises(ValueError):
