@@ -112,6 +112,11 @@ FYTA viewer and importer adaptations
   .github/workflows/regenerate-release-notes.yml, the notes steps in
   .github/workflows/release.yml and the related tests in tests/test_release_*.py
   and tests/test_regenerate_*.py.
+* From FYSA (CuTree Designs, AGPL-3.0-or-later) at 0468bec:
+  packaging/ci_part.py, tests/test_ci_part.py and the test step in
+  .github/workflows/ci.yml, which share the tests out over parallel jobs.
+* From FYTA (CuTree Designs, AGPL-3.0-or-later) at 62be4d8: the fixture
+  _without_the_test_runners_threads in tests/test_update_ui.py.
 
 --------------------------------------------------------------------------------
 allegro-brd-decoder 0.1.0 - Cadence Allegro .brd reader

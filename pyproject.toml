@@ -9,7 +9,7 @@
 #   uv sync                  # runtime + dev deps (default)
 #   uv sync --no-default-groups  # runtime only (what end-users build from)
 #   uv sync --group build    # adds PyInstaller for packaging
-#   uv run pytest
+#   uv run pytest -n 4 --dist loadfile
 #   uv run ruff check .
 #   uv run ty check
 
@@ -94,6 +94,7 @@ spacemouse = [
 # Installed by default with `uv sync`. Test + lint tooling.
 dev = [
     "pytest==9.0.3",
+    "pytest-xdist==3.9.0",   # pytest -n 4: test files in parallel
     "ruff==0.15.13",
     "ty>=0.0.79",
 ]

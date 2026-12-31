@@ -45,7 +45,7 @@ gate itself rather than shipping an untested build.
   ```sh
   uv run ruff check .
   uv run ty check
-  uv run pytest
+  uv run pytest -n 4 --dist loadfile
   ```
 
   Note the release workflow runs **ruff + pytest only** - `ty check` is

@@ -235,7 +235,7 @@ Day-to-day commands:
 
 ```sh
 uv run python FYPA.py gui path\to\YourBoard.PrjPcb   # run the app
-uv run pytest -m "not slow"                          # fast test suite
+uv run pytest -n 4 --dist loadfile                   # tests, four files at a time
 uv run ruff check .                                  # lint
 ```
 

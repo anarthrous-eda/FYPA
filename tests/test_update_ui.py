@@ -1,6 +1,7 @@
 """The update prompt, its choices, and what holds an update back."""
 from __future__ import annotations
 
+import sys
 import time
 
 import pytest
@@ -19,6 +20,21 @@ def qapp():
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
     yield QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(autouse=True)
+def _without_the_test_runners_threads(monkeypatch):
+    """Hide the thread through which pytest -n talks to each of its workers. It
+    never ends and FYPA has none like it, so it would count as work."""
+    def of_the_runner(frame):
+        while frame is not None:
+            if frame.f_globals.get("__name__", "").startswith("execnet."):
+                return True
+            frame = frame.f_back
+        return False
+    real = sys._current_frames
+    monkeypatch.setattr(sys, "_current_frames", lambda: {
+        ident: frame for ident, frame in real().items() if not of_the_runner(frame)})
 
 
 @pytest.fixture

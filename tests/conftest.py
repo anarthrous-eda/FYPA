@@ -14,6 +14,13 @@ import gc
 import os
 import sys
 
+# In parallel (pytest -n 4) one solver thread per worker: with a full set each,
+# the workers' threads wait on one another and the solver tests take twice as
+# long. Set outright, as the workers inherit the four below from the process that
+# starts them. The regression tests are also run on their own, with every thread.
+if "PYTEST_XDIST_WORKER" in os.environ:
+    for _name in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS"):
+        os.environ[_name] = "1"
 # As fypa/__init__.py: four OpenBLAS threads, set before numpy is imported.
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "4")
 
